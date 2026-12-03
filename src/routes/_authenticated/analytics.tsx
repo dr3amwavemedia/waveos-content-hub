@@ -1,9 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { BarChart3, Search, TrendingUp } from "lucide-react";
+import { BarChart3, ChevronDown, Search, TrendingUp } from "lucide-react";
 
 import { EmptyState } from "@/components/app/empty-state";
-import { OceanHeader, OceanPage, OceanPanel } from "@/components/app/ocean-ui";
+import { OceanDisclosure, OceanHeader, OceanPage, OceanPanel } from "@/components/app/ocean-ui";
 import { RequireFeature } from "@/components/app/require-feature";
 import { useWorkspace } from "@/components/app/workspace-context";
 import { AnalyticsCheckup, type ObservedCount } from "@/components/social/analytics-checkup";
@@ -64,6 +64,8 @@ function AnalyticsPage() {
   const { activeWorkspace } = useWorkspace();
   const workspaceId = activeWorkspace?.id ?? null;
   const [view, setView] = useState<"social" | "seo">("social");
+  const [expandedWorkspace, setExpandedWorkspace] = useState<string | null>(null);
+  const expanded = !!workspaceId && expandedWorkspace === workspaceId;
   const items = useContentItems(workspaceId, ["published"]);
   const connections = useSocialConnections(workspaceId);
 
@@ -99,12 +101,7 @@ function AnalyticsPage() {
           </span>
         }
         title="Analytics"
-        description={
-          <>
-            See how {activeWorkspace.name} is performing using sourced provider observations, clear
-            coverage states, and compatible historical comparisons.
-          </>
-        }
+        description={<>See recent posts and explore performance for {activeWorkspace.name}.</>}
       />
       <div
         aria-label="Analytics view"
@@ -152,12 +149,77 @@ function AnalyticsPage() {
         )}
       {view === "social" ? (
         <>
-          <AnalyticsCheckup
-            workspaceId={activeWorkspace.id}
-            publishedPosts={publishedPosts}
-            connectedChannels={connectedChannels}
-          />
-          <SocialPerformancePanel workspaceId={activeWorkspace.id} />
+          <OceanPanel title="Recent posts">
+            {items.isPending ? (
+              <p role="status">Loading recent posts…</p>
+            ) : items.isError ? (
+              <p role="status">Recent posts couldn’t be loaded.</p>
+            ) : !items.data?.length ? (
+              <p className="text-sm text-muted-foreground">
+                Your published posts will appear here.
+              </p>
+            ) : (
+              <ul className="divide-y divide-border">
+                {[...items.data]
+                  .sort(
+                    (a, b) =>
+                      Date.parse(b.published_at ?? b.created_at) -
+                      Date.parse(a.published_at ?? a.created_at),
+                  )
+                  .slice(0, 3)
+                  .map((post) => (
+                    <li key={post.id} className="space-y-1 py-3">
+                      <p className="line-clamp-2 font-medium">
+                        {post.title || post.primary_caption || "Published post"}
+                      </p>
+                      {post.title && post.primary_caption && (
+                        <p className="line-clamp-2 text-sm text-muted-foreground">
+                          {post.primary_caption}
+                        </p>
+                      )}
+                      {post.published_at && (
+                        <time
+                          className="text-xs text-muted-foreground"
+                          dateTime={post.published_at}
+                        >
+                          {new Date(post.published_at).toLocaleDateString(undefined, {
+                            month: "short",
+                            day: "numeric",
+                            year: "numeric",
+                          })}
+                        </time>
+                      )}
+                    </li>
+                  ))}
+              </ul>
+            )}
+            <Button
+              type="button"
+              variant="secondary"
+              className="mt-4 min-h-11 w-full gap-2 sm:w-auto"
+              aria-expanded={expanded}
+              aria-controls="full-social-analytics"
+              onClick={() => setExpandedWorkspace(expanded ? null : workspaceId)}
+            >
+              <BarChart3 aria-hidden="true" />
+              {expanded ? "Hide full analytics" : "View full analytics"}
+              <ChevronDown aria-hidden="true" className={expanded ? "rotate-180" : ""} />
+            </Button>
+          </OceanPanel>
+          <div id="full-social-analytics" hidden={!expanded} className="space-y-6">
+            {expanded && (
+              <>
+                <SocialPerformancePanel key={activeWorkspace.id} workspaceId={activeWorkspace.id} />
+                <OceanDisclosure summary="Workspace-wide growth and insights">
+                  <AnalyticsCheckup
+                    workspaceId={activeWorkspace.id}
+                    publishedPosts={publishedPosts}
+                    connectedChannels={connectedChannels}
+                  />
+                </OceanDisclosure>
+              </>
+            )}
+          </div>
         </>
       ) : (
         <SeoGrowthPanel workspaceId={activeWorkspace.id} workspaceName={activeWorkspace.name} />

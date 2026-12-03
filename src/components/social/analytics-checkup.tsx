@@ -1,3 +1,4 @@
+import { FilterSelect } from "@/components/ui/select";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -178,7 +179,9 @@ export function AnalyticsCheckup({
   });
   const historicalBackfill = intelligence.data?.profile?.metadata?.historicalBackfill;
   const topPosts = Array.isArray(historicalBackfill?.topPosts) ? historicalBackfill.topPosts : [];
-  const leadSignals = analytics.data?.leadSignals ?? [];
+  const leadSignals = (analytics.data?.leadSignals ?? []).filter(
+    (signal) => formatAnalyticsPlatform(signal.platform) !== "Instagram",
+  );
   const leadSignalsByPlatform = useMemo(() => {
     const groups = new Map<string, typeof leadSignals>();
     for (const signal of leadSignals) {
@@ -210,23 +213,18 @@ export function AnalyticsCheckup({
               Provider observations for the selected window. Unavailable data stays unavailable.
             </p>
           </div>
-          <label className="text-xs text-muted-foreground">
-            <span className="sr-only">Performance period</span>
-            <select
-              aria-label="Performance period"
-              className="ocean-control px-3"
-              value={days}
-              onChange={(event) => setDays(Number(event.target.value) as SocialAnalyticsRangeDays)}
-            >
-              {SOCIAL_ANALYTICS_RANGES.map((value) => (
-                <option key={value} value={value}>
-                  {value === 1
-                    ? "Today"
-                    : `Last ${SOCIAL_ANALYTICS_RANGE_LABELS[value].toLowerCase()}`}
-                </option>
-              ))}
-            </select>
-          </label>
+          <FilterSelect
+            label="Performance period"
+            value={String(days)}
+            onChange={(value) => setDays(Number(value) as SocialAnalyticsRangeDays)}
+            options={SOCIAL_ANALYTICS_RANGES.map((value) => ({
+              value: String(value),
+              label:
+                value === 1
+                  ? "Today"
+                  : `Last ${SOCIAL_ANALYTICS_RANGE_LABELS[value].toLowerCase()}`,
+            }))}
+          />
         </header>
         <div className="flex flex-wrap items-center gap-3">
           <Button

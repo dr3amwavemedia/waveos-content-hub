@@ -1,3 +1,4 @@
+import { FilterSelect } from "@/components/ui/select";
 import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -16,6 +17,7 @@ import {
   type SocialAnalyticsRangeDays,
 } from "@/lib/social-metrics-contract";
 import {
+  compareMetric,
   ENGAGEMENT_COMPONENTS,
   type CopyPerformance,
   type GroupRollup,
@@ -34,13 +36,10 @@ const CONTENT_FILTERS = [
   { value: "video", label: "Videos" },
 ] as const;
 
-const selectClass =
-  "min-h-11 rounded-xl border border-border bg-background px-3 text-sm text-foreground";
-
 const PLATFORM_METRICS: Record<string, readonly AnalyticsMetricKey[]> = {
   instagram: ["reach", "impressions", "views", "likes", "reposts", "comments"],
-  facebook: ["clicks", "likes", "comments", "shares"],
-  tiktok: ["reposts", "views", "likes", "comments"],
+  facebook: ["impressions", "reach", "views", "comments", "clicks", "shares"],
+  tiktok: ["views", "reach", "impressions", "comments", "likes", "reposts"],
   youtube: ["impressions", "views", "likes", "comments", "shares"],
   linkedin: ["impressions", "reach", "clicks", "likes", "comments", "shares"],
 };
@@ -135,14 +134,16 @@ function CopyRow({ copy, metric }: { copy: CopyPerformance; metric: string | nul
 
 export function SocialPerformancePanel({ workspaceId }: { workspaceId: string }) {
   const [days, setDays] = useState<SocialAnalyticsRangeDays>(30);
+  const [network, setNetwork] = useState("all");
   const [account, setAccount] = useState("");
   const [contentType, setContentType] = useState("");
   const connections = useSocialConnections(workspaceId);
-  const [platform, accountId] = account ? account.split("::") : [null, null];
+  const [accountPlatform, accountId] = account ? account.split("::") : [null, null];
   const perf = useSocialPerformance({
     workspaceId,
     days,
-    platform,
+    platform: network === "all" ? accountPlatform : network,
+    includePrevious: true,
     accountId,
     contentType: (contentType || null) as never,
   });
@@ -151,55 +152,69 @@ export function SocialPerformancePanel({ workspaceId }: { workspaceId: string })
       (connections.data ?? [])
         .filter((c) => c.provider === "zernio" && c.provider_account_id)
         .map((c) => ({
+          platform: toProviderPlatform(c.platform),
           key: `${toProviderPlatform(c.platform)}::${c.provider_account_id}`,
           label: `${formatAnalyticsPlatform(c.platform)} · ${c.display_name || c.username || "account"}`,
         })),
     [connections.data],
   );
+  const platforms = [...new Set(accounts.map((a) => a.platform))].sort();
   const p = perf.data?.current;
+  const previous = perf.data?.previous;
+  const changes =
+    p && previous
+      ? (["views", "reach", "likes", "comments", "clicks"] as const).flatMap((metric) => {
+          if (metric === "clicks" && (network === "instagram" || accountPlatform === "instagram"))
+            return [];
+          const result = compareMetric(p.metrics[metric]!, previous.metrics[metric]!);
+          return result.comparable ? [{ metric, change: result.change }] : [];
+        })
+      : [];
 
   return (
     <OceanPanel
       eyebrow="Stored post performance"
       title="Post, Story & Reel performance"
-      description="Provider-reported numbers stored per published copy. Cross-posted copies are counted separately and never twice."
+      description="Choose when the posts were published. Each card shows the latest lifetime totals reported for those posts on the selected accounts."
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
         <RangeSelector value={days} onChange={setDays} />
-        <select
-          aria-label="Connected account"
-          className={selectClass}
-          value={account}
-          onChange={(e) => setAccount(e.target.value)}
-        >
-          <option value="">All accounts</option>
-          {accounts.map((a) => (
-            <option key={a.key} value={a.key}>
-              {a.label}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Content type"
-          className={selectClass}
-          value={contentType}
-          onChange={(e) => setContentType(e.target.value)}
-        >
-          {CONTENT_FILTERS.map((f) => (
-            <option key={f.value} value={f.value}>
-              {f.label}
-            </option>
-          ))}
-        </select>
+        <FilterSelect
+          label="Platform"
+          value={network}
+          onChange={(value) => {
+            setNetwork(value);
+            setAccount("");
+          }}
+          options={[
+            { value: "all", label: "All platforms" },
+            ...platforms.map((value) => ({ value, label: livePlatformLabel(value) })),
+          ]}
+        />
+        <FilterSelect
+          label="Connected account"
+          value={account || "all"}
+          onChange={(value) => setAccount(value === "all" ? "" : value)}
+          options={[
+            { value: "all", label: "All accounts" },
+            ...accounts
+              .filter((a) => network === "all" || network === a.platform)
+              .map(({ key, label }) => ({ value: key, label })),
+          ]}
+        />
+        <FilterSelect
+          label="Content type"
+          value={contentType || "all"}
+          onChange={(value) => setContentType(value === "all" ? "" : value)}
+          options={CONTENT_FILTERS.map(({ value, label }) => ({ value: value || "all", label }))}
+        />
       </div>
 
       {perf.isPending && (
         <p className="mt-4 text-sm text-muted-foreground">Loading stored performance…</p>
       )}
       {perf.error && (
-        <p className="mt-4 text-sm text-muted-foreground">
-          Stored performance couldn't be loaded. The live view above is still current.
-        </p>
+        <p className="mt-4 text-sm text-muted-foreground">Stored performance couldn't be loaded.</p>
       )}
       {p && (
         <div className="mt-4 space-y-5">
@@ -215,7 +230,6 @@ export function SocialPerformancePanel({ workspaceId }: { workspaceId: string })
               </p>
               <p className="mt-1">
                 Numbers are saved each time Published Posts loads from your connected accounts.
-                Until then, the live provider view above stays the source.
               </p>
               <Link
                 to="/social"
@@ -226,8 +240,18 @@ export function SocialPerformancePanel({ workspaceId }: { workspaceId: string })
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-                {(["views", "reach", "impressions", "saves", "shares"] as const).map((k) => (
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+                {(
+                  [
+                    "impressions",
+                    "reach",
+                    "views",
+                    "comments",
+                    ...(accountPlatform === "instagram" || network === "instagram"
+                      ? []
+                      : ["clicks" as const]),
+                  ] as const
+                ).map((k) => (
                   <RollupTile key={k} label={METRIC_LABELS[k]!} rollup={p.metrics[k]!} />
                 ))}
               </div>
@@ -243,6 +267,25 @@ export function SocialPerformancePanel({ workspaceId }: { workspaceId: string })
                 />
               </div>
 
+              <section aria-label="Change since previous period">
+                <h3 className="text-sm font-semibold">
+                  Change from the previous {days === 1 ? "day" : `${days} days`}
+                </h3>
+                {changes.length ? (
+                  <ul className="mt-2 flex flex-wrap gap-2">
+                    {changes.map(({ metric, change }) => (
+                      <li key={metric} className="rounded-lg bg-secondary px-3 py-2 text-sm">
+                        {METRIC_LABELS[metric]} {change > 0 ? "+" : ""}
+                        {change.toLocaleString()}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    A comparison will appear when both periods have complete data.
+                  </p>
+                )}
+              </section>
               {p.breakdown.platform.length > 0 && (
                 <section aria-labelledby="platform-analytics-title" className="space-y-2">
                   <div>
@@ -270,24 +313,26 @@ export function SocialPerformancePanel({ workspaceId }: { workspaceId: string })
                 </section>
               )}
 
-              <section aria-label="Lead actions" className="space-y-2">
-                <h3 className="text-sm font-semibold text-foreground">Lead actions</h3>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                  <RollupTile label="Link clicks" rollup={p.leadActions.clicks} />
-                  <RollupTile label="DM / message starts" rollup={p.leadActions.messages} />
-                  <div className="rounded-xl border border-border/70 bg-card/40 p-3">
-                    <p className="text-xs font-medium text-muted-foreground">
-                      Combined interactions
-                    </p>
-                    <MetricValue
-                      value={p.leadActions.combined}
-                      availability={p.leadActions.clicks.availability}
-                      className="mt-1 block"
-                    />
+              {accountPlatform !== "instagram" && network !== "instagram" && (
+                <section aria-label="Lead actions" className="space-y-2">
+                  <h3 className="text-sm font-semibold text-foreground">Lead actions</h3>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <RollupTile label="Link clicks" rollup={p.leadActions.clicks} />
+                    <RollupTile label="DM / message starts" rollup={p.leadActions.messages} />
+                    <div className="rounded-xl border border-border/70 bg-card/40 p-3">
+                      <p className="text-xs font-medium text-muted-foreground">
+                        Combined interactions
+                      </p>
+                      <MetricValue
+                        value={p.leadActions.combined}
+                        availability={p.leadActions.clicks.availability}
+                        className="mt-1 block"
+                      />
+                    </div>
                   </div>
-                </div>
-                <p className="text-xs text-muted-foreground">{p.leadActions.note}</p>
-              </section>
+                  <p className="text-xs text-muted-foreground">{p.leadActions.note}</p>
+                </section>
+              )}
 
               {(p.best.length > 0 || p.evidenceGaps.length > 0) && (
                 <div className="grid gap-4 lg:grid-cols-2">
@@ -331,56 +376,62 @@ export function SocialPerformancePanel({ workspaceId }: { workspaceId: string })
             </>
           )}
 
-          <ConfirmedLeads
-            workspaceId={workspaceId}
-            count={p.confirmedLeads.count}
-            note={p.confirmedLeads.note}
-          />
+          {network === "all" && !account && (
+            <ConfirmedLeads
+              workspaceId={workspaceId}
+              count={p.confirmedLeads.count}
+              note={p.confirmedLeads.note}
+            />
+          )}
 
-          <OceanDisclosure
-            summary={`History & sync health${p.backfill.problems.length ? ` · ${p.backfill.problems.length} need attention` : ""}`}
-          >
-            <p className="text-sm text-muted-foreground">
-              Up to 365 days of provider-supported history. Available from{" "}
-              {p.backfill.availableRangeStart ?? "—"} · last success{" "}
-              {formatFreshness(p.backfill.lastSuccessAt)}.
-            </p>
-            <ul className="mt-3 space-y-2">
-              {p.backfill.accounts.map((run) => (
-                <li
-                  key={`${run.platform}:${run.provider_account_id}`}
-                  className="flex flex-wrap items-center justify-between gap-2 text-sm"
-                >
-                  <span>{livePlatformLabel(run.platform)}</span>
-                  <OceanStatus
-                    tone={
-                      run.status === "complete"
-                        ? "positive"
-                        : run.status === "partial"
-                          ? "neutral"
-                          : "warning"
-                    }
+          {network === "all" && !account && (
+            <OceanDisclosure
+              summary={`History & sync health${p.backfill.problems.length ? ` · ${p.backfill.problems.length} need attention` : ""}`}
+            >
+              <p className="text-sm text-muted-foreground">
+                Up to 365 days of provider-supported history. Available from{" "}
+                {p.backfill.availableRangeStart ?? "—"} · last success{" "}
+                {formatFreshness(p.backfill.lastSuccessAt)}.
+              </p>
+              <ul className="mt-3 space-y-2">
+                {p.backfill.accounts.map((run) => (
+                  <li
+                    key={`${run.platform}:${run.provider_account_id}`}
+                    className="flex flex-wrap items-center justify-between gap-2 text-sm"
                   >
-                    {run.status}
-                  </OceanStatus>
-                  {run.safe_message && (
-                    <span className="w-full text-xs text-muted-foreground">{run.safe_message}</span>
-                  )}
-                </li>
-              ))}
-              {!p.backfill.accounts.length && (
-                <li className="text-sm text-muted-foreground">No history has been loaded yet.</li>
+                    <span>{livePlatformLabel(run.platform)}</span>
+                    <OceanStatus
+                      tone={
+                        run.status === "complete"
+                          ? "positive"
+                          : run.status === "partial"
+                            ? "neutral"
+                            : "warning"
+                      }
+                    >
+                      {run.status}
+                    </OceanStatus>
+                    {run.safe_message && (
+                      <span className="w-full text-xs text-muted-foreground">
+                        {run.safe_message}
+                      </span>
+                    )}
+                  </li>
+                ))}
+                {!p.backfill.accounts.length && (
+                  <li className="text-sm text-muted-foreground">No history has been loaded yet.</li>
+                )}
+              </ul>
+              {p.backfill.problems.length > 0 && (
+                <Link
+                  to="/social-accounts"
+                  className="mt-3 inline-flex min-h-11 items-center font-semibold text-primary"
+                >
+                  Reconnect accounts
+                </Link>
               )}
-            </ul>
-            {p.backfill.problems.length > 0 && (
-              <Link
-                to="/social-accounts"
-                className="mt-3 inline-flex min-h-11 items-center font-semibold text-primary"
-              >
-                Reconnect accounts
-              </Link>
-            )}
-          </OceanDisclosure>
+            </OceanDisclosure>
+          )}
         </div>
       )}
     </OceanPanel>

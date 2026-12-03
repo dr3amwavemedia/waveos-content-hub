@@ -12,13 +12,23 @@ export type PerformanceQuery = {
   contentType?: SocialContentType | "stories_reels" | null;
   campaignPlanId?: string | null;
   enabled?: boolean;
+  includePrevious?: boolean;
 };
 
 /** Shared hook over the one stored-observation selector. */
 export function useSocialPerformance(q: PerformanceQuery) {
   const fn = useServerFn(getSocialPerformance);
   return useQuery({
-    queryKey: ["social-performance", q.workspaceId, q.days, q.platform ?? null, q.accountId ?? null, q.contentType ?? null, q.campaignPlanId ?? null],
+    queryKey: [
+      "social-performance",
+      q.workspaceId,
+      q.days,
+      q.platform ?? null,
+      q.accountId ?? null,
+      q.contentType ?? null,
+      q.campaignPlanId ?? null,
+      q.includePrevious ?? false,
+    ],
     enabled: Boolean(q.workspaceId) && q.enabled !== false,
     staleTime: 60_000,
     queryFn: () =>
@@ -26,6 +36,7 @@ export function useSocialPerformance(q: PerformanceQuery) {
         data: {
           workspaceId: q.workspaceId!,
           days: q.days,
+          includePrevious: q.includePrevious ?? false,
           platform: q.platform ?? null,
           accountId: q.accountId ?? null,
           contentType: q.contentType ?? null,

@@ -90,6 +90,12 @@ test("My Agent post action saves a real WaveOS content draft", () => {
   assert.match(agent, /press the final Post or Schedule button in Create Post/);
 });
 
+test("editing the My Agent caption discards stale generated platform copies before saving", () => {
+  assert.match(agent, /value=\{postDraft\.caption\}[\s\S]*?caption,\s*(?:\/\/[^\n]*\n\s*)?variants: \[\]/);
+  assert.match(agent, /caption: postDraft\.caption,[\s\S]*?variants: postDraft\.variants/);
+  assert.match(actions, /caption: captions\.get\(platform\) \?\? data\.caption/);
+});
+
 test("My Agent keeps one private cloud conversation across text and voice", () => {
   assert.match(agent, /getAgentConversation/);
   assert.match(agent, /syncAgentConversation/);

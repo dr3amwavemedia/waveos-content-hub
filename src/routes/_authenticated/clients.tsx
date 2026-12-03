@@ -71,7 +71,7 @@ import { ClientBrandingEditor } from "@/components/branding/client-branding-edit
 import { sendInviteEmail, sendWorkspaceEmail, tryEmail } from "@/lib/transactional-email";
 import { invitationContact } from "@/lib/invitation-contact";
 import { accountDisplayName, visibleAccountEmail } from "@/lib/identity-display";
-import { isoToDateTimeLocal, zonedDateTimeToIso } from "@/lib/date-time";
+import { editedDateTimeToIso, isoToDateTimeLocal, zonedDateTimeToIso } from "@/lib/date-time";
 import { nextInvoicePaymentCents } from "@/lib/invoice-payment-schedule";
 import { subscriptionDisplayState } from "@/lib/subscription-display";
 import { Switch } from "@/components/ui/switch";
@@ -1020,6 +1020,7 @@ function OsPromoCodesPanel() {
   const [editLimit, setEditLimit] = useState(3);
   const [editStarts, setEditStarts] = useState("");
   const [editExpires, setEditExpires] = useState("");
+  const [originalEditDates, setOriginalEditDates] = useState({ starts: "", expires: "", timeZone: "UTC" });
   const [editSaving, setEditSaving] = useState(false);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
@@ -1290,12 +1291,16 @@ function OsPromoCodesPanel() {
                     <button
                       type="button"
                       onClick={() => {
+                        const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+                        const starts = isoToDateTimeLocal(promo.starts_at, timeZone);
+                        const expires = promo.expires_at ? isoToDateTimeLocal(promo.expires_at, timeZone) : "";
                         setEditingPromo(promo.id);
                         setEditName(promo.name);
                         setEditDays(promo.bonus_trial_days);
                         setEditLimit(promo.max_redemptions);
-                        setEditStarts(new Date(promo.starts_at).toISOString().slice(0, 16));
-                        setEditExpires(promo.expires_at ? new Date(promo.expires_at).toISOString().slice(0, 16) : "");
+                        setEditStarts(starts);
+                        setEditExpires(expires);
+                        setOriginalEditDates({ starts, expires, timeZone });
                       }}
                       className="rounded-lg border border-current/25 bg-black/10 px-3 py-2 font-semibold"
                     >
@@ -1335,6 +1340,7 @@ function OsPromoCodesPanel() {
                   <div className="mt-4 space-y-3 rounded-xl border border-current/20 bg-black/10 p-4">
                     <p className="text-sm font-semibold">Edit {promo.code}</p>
                     <p className="text-xs opacity-80">Changes apply to future redemptions only. Existing customer trials and other codes stay unchanged.</p>
+                    <p className="text-xs opacity-80">Times shown in {originalEditDates.timeZone}.</p>
                     <div className="grid gap-3 sm:grid-cols-2">
                       <label className="text-xs">Campaign name
                         <input value={editName} onChange={(e) => setEditName(e.target.value)} maxLength={80} className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-foreground" />
@@ -1356,10 +1362,13 @@ function OsPromoCodesPanel() {
                       <button type="button" disabled={editSaving} onClick={async () => {
                         setEditSaving(true);
                         try {
+                          if (!editStarts) throw new Error("Choose a start date and time.");
+                          const { starts, expires, timeZone } = originalEditDates;
                           await updatePromo({ data: {
                             promoId: promo.id, name: editName, bonusTrialDays: editDays,
-                            maxRedemptions: editLimit, startsAt: new Date(editStarts).toISOString(),
-                            expiresAt: editExpires ? new Date(editExpires).toISOString() : null,
+                            maxRedemptions: editLimit,
+                            startsAt: editedDateTimeToIso(editStarts, starts, timeZone) ?? undefined,
+                            expiresAt: editedDateTimeToIso(editExpires, expires, timeZone),
                           } });
                           setEditingPromo(null);
                           await promos.refetch();

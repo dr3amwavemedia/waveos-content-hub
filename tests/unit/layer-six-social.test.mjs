@@ -157,7 +157,7 @@ test("caption suite uses Brand Voice and Story selection is explicit", () => {
   assert.match(assistant, /Saved Brand Voice/);
   assert.match(assistant, /caption_suite/);
   assert.match(assistant, /google\/gemini-3\.8-flash/);
-  assert.match(createRoute, /Wave Assist · Brand Voice Draft/);
+  assert.match(createRoute, /Draft with Wave Assist/);
   assert.match(createRoute, /\["feed", "story"\]/);
   assert.match(createRoute, /PublishFormatPicker/);
   assert.match(createRoute, /Choose Feed or Story before saving or publishing/);
