@@ -213,17 +213,17 @@ export function SocialPerformancePanel({ workspaceId }: { workspaceId: string })
       {perf.isPending && (
         <p className="mt-4 text-sm text-muted-foreground">Loading stored performance…</p>
       )}
-      {perf.error && (
+      {(perf.error || perf.data?.storageReady === false) && (
         <p className="mt-4 text-sm text-muted-foreground">Stored performance couldn't be loaded.</p>
       )}
-      {p && (
+      {p && perf.data?.storageReady && (
         <div className="mt-4 space-y-5">
           <p className="text-xs text-muted-foreground">
             {p.period.start} – {p.period.end} · Source:{" "}
             {p.sourceReferences.join(", ") || "none yet"} · Last sync{" "}
             {formatFreshness(p.freshestCapture)} · {p.copyCount} post copies
           </p>
-          {!perf.data?.storageReady || !p.hasStoredData ? (
+          {!p.hasStoredData ? (
             <div className="rounded-xl border border-dashed border-border p-4 text-sm text-muted-foreground">
               <p className="font-medium text-foreground">
                 No stored post history for this period yet.
