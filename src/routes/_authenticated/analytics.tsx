@@ -3,7 +3,7 @@ import { useState } from "react";
 import { BarChart3, ChevronDown, Search, TrendingUp } from "lucide-react";
 
 import { EmptyState } from "@/components/app/empty-state";
-import { OceanDisclosure, OceanHeader, OceanPage, OceanPanel } from "@/components/app/ocean-ui";
+import { OceanHeader, OceanPage, OceanPanel } from "@/components/app/ocean-ui";
 import { RequireFeature } from "@/components/app/require-feature";
 import { useWorkspace } from "@/components/app/workspace-context";
 import { AnalyticsCheckup, type ObservedCount } from "@/components/social/analytics-checkup";
@@ -206,17 +206,17 @@ function AnalyticsPage() {
               <ChevronDown aria-hidden="true" className={expanded ? "rotate-180" : ""} />
             </Button>
           </OceanPanel>
+          <AnalyticsCheckup
+            key={activeWorkspace.id}
+            workspaceId={activeWorkspace.id}
+            publishedPosts={publishedPosts}
+            connectedChannels={connectedChannels}
+            showDetails={expanded}
+          />
           <div id="full-social-analytics" hidden={!expanded} className="space-y-6">
             {expanded && (
               <>
                 <SocialPerformancePanel key={activeWorkspace.id} workspaceId={activeWorkspace.id} />
-                <OceanDisclosure summary="Workspace-wide growth and insights">
-                  <AnalyticsCheckup
-                    workspaceId={activeWorkspace.id}
-                    publishedPosts={publishedPosts}
-                    connectedChannels={connectedChannels}
-                  />
-                </OceanDisclosure>
               </>
             )}
           </div>
