@@ -1,3 +1,4 @@
+import { FilterSelect } from "@/components/ui/select";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -126,10 +127,12 @@ export function AnalyticsCheckup({
   workspaceId,
   publishedPosts,
   connectedChannels,
+  showDetails = true,
 }: {
   workspaceId: string;
   publishedPosts: ObservedCount;
   connectedChannels: ObservedCount;
+  showDetails?: boolean;
 }) {
   const analyticsFn = useServerFn(getZernioAnalytics);
   const intelligenceFn = useServerFn(getSocialIntelligenceProfile);
@@ -178,7 +181,9 @@ export function AnalyticsCheckup({
   });
   const historicalBackfill = intelligence.data?.profile?.metadata?.historicalBackfill;
   const topPosts = Array.isArray(historicalBackfill?.topPosts) ? historicalBackfill.topPosts : [];
-  const leadSignals = analytics.data?.leadSignals ?? [];
+  const leadSignals = (analytics.data?.leadSignals ?? []).filter(
+    (signal) => formatAnalyticsPlatform(signal.platform) !== "Instagram",
+  );
   const leadSignalsByPlatform = useMemo(() => {
     const groups = new Map<string, typeof leadSignals>();
     for (const signal of leadSignals) {
@@ -210,23 +215,18 @@ export function AnalyticsCheckup({
               Provider observations for the selected window. Unavailable data stays unavailable.
             </p>
           </div>
-          <label className="text-xs text-muted-foreground">
-            <span className="sr-only">Performance period</span>
-            <select
-              aria-label="Performance period"
-              className="ocean-control px-3"
-              value={days}
-              onChange={(event) => setDays(Number(event.target.value) as SocialAnalyticsRangeDays)}
-            >
-              {SOCIAL_ANALYTICS_RANGES.map((value) => (
-                <option key={value} value={value}>
-                  {value === 1
-                    ? "Today"
-                    : `Last ${SOCIAL_ANALYTICS_RANGE_LABELS[value].toLowerCase()}`}
-                </option>
-              ))}
-            </select>
-          </label>
+          <FilterSelect
+            label="Performance period"
+            value={String(days)}
+            onChange={(value) => setDays(Number(value) as SocialAnalyticsRangeDays)}
+            options={SOCIAL_ANALYTICS_RANGES.map((value) => ({
+              value: String(value),
+              label:
+                value === 1
+                  ? "Today"
+                  : `Last ${SOCIAL_ANALYTICS_RANGE_LABELS[value].toLowerCase()}`,
+            }))}
+          />
         </header>
         <div className="flex flex-wrap items-center gap-3">
           <Button
@@ -444,327 +444,346 @@ export function AnalyticsCheckup({
               );
             })}
         </div>
-        <section className="rounded-xl border border-cyan-200/10 bg-background/25 p-4 sm:p-5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <p className="ocean-eyebrow">Content attribution</p>
-              <h3 className="mt-1 text-lg font-semibold">Lead actions from posted content</h3>
-              <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-                Link clicks and DMs/messages attributed by the connected provider to individual
-                posts. Lead actions are interactions, not deduplicated people or confirmed sales.
+        {showDetails && (
+          <>
+            <section className="rounded-xl border border-cyan-200/10 bg-background/25 p-4 sm:p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="ocean-eyebrow">Content attribution</p>
+                  <h3 className="mt-1 text-lg font-semibold">Lead actions from posted content</h3>
+                  <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
+                    Link clicks and DMs/messages attributed by the connected provider to individual
+                    posts. Lead actions are interactions, not deduplicated people or confirmed
+                    sales.
+                  </p>
+                </div>
+                <OceanStatus tone={leadActions === null ? "warning" : "positive"}>
+                  {leadActions === null ? "Attribution unavailable" : "Provider attributed"}
+                </OceanStatus>
+              </div>
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <CompactMetric
+                  label="Lead actions"
+                  value={leadActions === null ? "Unavailable" : leadActions.toLocaleString()}
+                />
+                <CompactMetric
+                  label="Link clicks"
+                  value={
+                    attributedClicks === null ? "Unavailable" : attributedClicks.toLocaleString()
+                  }
+                />
+                <CompactMetric
+                  label="DMs / messages"
+                  value={
+                    attributedMessages === null
+                      ? "Unavailable"
+                      : attributedMessages.toLocaleString()
+                  }
+                />
+              </div>
+              {leadSignals.length ? (
+                <div className="mt-4 space-y-3">
+                  {leadSignalsByPlatform.map(([platform, signals]) => (
+                    <section
+                      key={platform}
+                      className="overflow-hidden rounded-xl border border-border bg-background/20"
+                      aria-label={`${platform} lead actions`}
+                    >
+                      <header className="flex items-center justify-between gap-3 border-b border-border bg-elevated/45 px-3 py-2.5">
+                        <div>
+                          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-primary">
+                            {platform}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">
+                            {signals.length} attributed post{signals.length === 1 ? "" : "s"}
+                          </p>
+                        </div>
+                        <OceanStatus tone="positive">Provider data</OceanStatus>
+                      </header>
+                      <div className="divide-y divide-border">
+                        {signals.slice(0, 8).map((signal) => (
+                          <article
+                            key={`${signal.platform}-${signal.contentId}`}
+                            className="grid gap-3 p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+                          >
+                            <div className="min-w-0">
+                              <p className="line-clamp-2 text-sm font-semibold text-foreground">
+                                {signal.title}
+                              </p>
+                              <p className="mt-1 text-xs text-muted-foreground">
+                                Published {formatDate(signal.publishedAt)}
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap gap-2 sm:justify-end">
+                              <span className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-analytics/25 bg-analytics/10 px-2.5 text-xs text-foreground">
+                                <MousePointerClick className="size-3.5 text-analytics" />
+                                {signal.clicks === null
+                                  ? "Clicks unavailable"
+                                  : `${signal.clicks} ${signal.clicks === 1 ? "click" : "clicks"}`}
+                              </span>
+                              <span className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-intelligence/25 bg-intelligence/10 px-2.5 text-xs text-foreground">
+                                <MessageCircle className="size-3.5 text-intelligence" />
+                                {signal.messages === null
+                                  ? "Messages unavailable"
+                                  : `${signal.messages} ${signal.messages === 1 ? "message" : "messages"}`}
+                              </span>
+                            </div>
+                          </article>
+                        ))}
+                      </div>
+                    </section>
+                  ))}
+                </div>
+              ) : (
+                <p className="mt-4 rounded-xl border border-dashed border-border p-4 text-sm text-muted-foreground">
+                  The connected provider has not returned post-level click or DM/message attribution
+                  for this period. WaveOS will not substitute engagement totals or zeros.
+                </p>
+              )}
+            </section>
+            {analytics.isPending && (
+              <p role="status" className="text-sm text-muted-foreground">
+                <Loader2 className="mr-2 inline size-4 animate-spin" />
+                Loading provider metrics…
               </p>
-            </div>
-            <OceanStatus tone={leadActions === null ? "warning" : "positive"}>
-              {leadActions === null ? "Attribution unavailable" : "Provider attributed"}
-            </OceanStatus>
-          </div>
-          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <CompactMetric
-              label="Lead actions"
-              value={leadActions === null ? "Unavailable" : leadActions.toLocaleString()}
-            />
-            <CompactMetric
-              label="Link clicks"
-              value={attributedClicks === null ? "Unavailable" : attributedClicks.toLocaleString()}
-            />
-            <CompactMetric
-              label="DMs / messages"
-              value={
-                attributedMessages === null ? "Unavailable" : attributedMessages.toLocaleString()
-              }
-            />
-          </div>
-          {leadSignals.length ? (
-            <div className="mt-4 space-y-3">
-              {leadSignalsByPlatform.map(([platform, signals]) => (
-                <section
-                  key={platform}
-                  className="overflow-hidden rounded-xl border border-border bg-background/20"
-                  aria-label={`${platform} lead actions`}
-                >
-                  <header className="flex items-center justify-between gap-3 border-b border-border bg-elevated/45 px-3 py-2.5">
-                    <div>
-                      <p className="text-xs font-semibold uppercase tracking-[0.16em] text-primary">
-                        {platform}
+            )}
+            {analytics.isError && (
+              <p
+                role="alert"
+                className="rounded-lg border border-warning/30 bg-warning/10 p-4 text-sm"
+              >
+                Metrics are unavailable. No values were substituted.{" "}
+                {providerError === "forbidden"
+                  ? "This workspace does not grant analytics access."
+                  : "Retry when the provider connection is available."}
+                <Button variant="ghost" onClick={() => void analytics.refetch()}>
+                  Retry
+                </Button>
+              </p>
+            )}
+            <section className="border-t border-border pt-5">
+              <h3 className="flex items-center gap-2 text-lg font-semibold">
+                <Sparkles className="size-5 text-warning" />
+                Evidence-backed insights
+              </h3>
+              {comparisons.length ? (
+                <ul className="mt-3 space-y-3">
+                  {comparisons.map((item) => (
+                    <li key={item.key} className="text-sm">
+                      <span className="capitalize">{item.key}</span>{" "}
+                      {item.change === null
+                        ? `changed from ${item.previous.value} to ${item.current.value}`
+                        : `${item.change >= 0 ? "increased" : "declined"} by ${Math.abs(item.change).toFixed(1)}%`}{" "}
+                      across equal-length, non-overlapping observed periods.
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {item.current.source_reference} · {item.current.calculation_version}
                       </p>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">
-                        {signals.length} attributed post{signals.length === 1 ? "" : "s"}
-                      </p>
-                    </div>
-                    <OceanStatus tone="positive">Provider data</OceanStatus>
-                  </header>
-                  <div className="divide-y divide-border">
-                    {signals.slice(0, 8).map((signal) => (
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-3 text-sm text-muted-foreground">
+                  Not enough comparable evidence for a growth conclusion, best posting time or
+                  content-format recommendation.
+                </p>
+              )}
+              <p className="mt-3 text-xs text-muted-foreground">
+                These are calculated observations, not AI conclusions. AI analysis is currently
+                unavailable.
+              </p>
+            </section>
+            <section className="grid gap-5 border-t border-border pt-5 sm:grid-cols-2">
+              <div>
+                <h3 className="font-semibold">Top provider-reported content</h3>
+                {topPosts.length ? (
+                  <div className="mt-2 space-y-2">
+                    {topPosts.slice(0, 5).map((post, index) => (
                       <article
-                        key={`${signal.platform}-${signal.contentId}`}
-                        className="grid gap-3 p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+                        key={post.postId ?? `${post.platform}-${post.publishedAt}-${index}`}
+                        className="rounded-lg border border-border bg-background/30 p-3"
                       >
-                        <div className="min-w-0">
-                          <p className="line-clamp-2 text-sm font-semibold text-foreground">
-                            {signal.title}
-                          </p>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            Published {formatDate(signal.publishedAt)}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap gap-2 sm:justify-end">
-                          <span className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-analytics/25 bg-analytics/10 px-2.5 text-xs text-foreground">
-                            <MousePointerClick className="size-3.5 text-analytics" />
-                            {signal.clicks === null
-                              ? "Clicks unavailable"
-                              : `${signal.clicks} ${signal.clicks === 1 ? "click" : "clicks"}`}
-                          </span>
-                          <span className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-intelligence/25 bg-intelligence/10 px-2.5 text-xs text-foreground">
-                            <MessageCircle className="size-3.5 text-intelligence" />
-                            {signal.messages === null
-                              ? "Messages unavailable"
-                              : `${signal.messages} ${signal.messages === 1 ? "message" : "messages"}`}
+                        <div className="flex items-center justify-between gap-2 text-sm">
+                          <span>{post.platform || "Platform not reported"}</span>
+                          <span className="text-xs text-muted-foreground">
+                            {formatDate(post.publishedAt)}
                           </span>
                         </div>
+                        <p className="mt-2 text-xs text-muted-foreground">
+                          {formatTopPostMetrics(post.metrics)}
+                        </p>
                       </article>
                     ))}
                   </div>
-                </section>
-              ))}
-            </div>
-          ) : (
-            <p className="mt-4 rounded-xl border border-dashed border-border p-4 text-sm text-muted-foreground">
-              The connected provider has not returned post-level click or DM/message attribution for
-              this period. WaveOS will not substitute engagement totals or zeros.
-            </p>
-          )}
-        </section>
-        {analytics.isPending && (
-          <p role="status" className="text-sm text-muted-foreground">
-            <Loader2 className="mr-2 inline size-4 animate-spin" />
-            Loading provider metrics…
-          </p>
-        )}
-        {analytics.isError && (
-          <p role="alert" className="rounded-lg border border-warning/30 bg-warning/10 p-4 text-sm">
-            Metrics are unavailable. No values were substituted.{" "}
-            {providerError === "forbidden"
-              ? "This workspace does not grant analytics access."
-              : "Retry when the provider connection is available."}
-            <Button variant="ghost" onClick={() => void analytics.refetch()}>
-              Retry
-            </Button>
-          </p>
-        )}
-        <section className="border-t border-border pt-5">
-          <h3 className="flex items-center gap-2 text-lg font-semibold">
-            <Sparkles className="size-5 text-warning" />
-            Evidence-backed insights
-          </h3>
-          {comparisons.length ? (
-            <ul className="mt-3 space-y-3">
-              {comparisons.map((item) => (
-                <li key={item.key} className="text-sm">
-                  <span className="capitalize">{item.key}</span>{" "}
-                  {item.change === null
-                    ? `changed from ${item.previous.value} to ${item.current.value}`
-                    : `${item.change >= 0 ? "increased" : "declined"} by ${Math.abs(item.change).toFixed(1)}%`}{" "}
-                  across equal-length, non-overlapping observed periods.
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {item.current.source_reference} · {item.current.calculation_version}
+                ) : (
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    The provider has not returned ranked post-level metrics. No content winners are
+                    inferred from account totals.
                   </p>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-3 text-sm text-muted-foreground">
-              Not enough comparable evidence for a growth conclusion, best posting time or
-              content-format recommendation.
-            </p>
-          )}
-          <p className="mt-3 text-xs text-muted-foreground">
-            These are calculated observations, not AI conclusions. AI analysis is currently
-            unavailable.
-          </p>
-        </section>
-        <section className="grid gap-5 border-t border-border pt-5 sm:grid-cols-2">
-          <div>
-            <h3 className="font-semibold">Top provider-reported content</h3>
-            {topPosts.length ? (
-              <div className="mt-2 space-y-2">
-                {topPosts.slice(0, 5).map((post, index) => (
-                  <article
-                    key={post.postId ?? `${post.platform}-${post.publishedAt}-${index}`}
-                    className="rounded-lg border border-border bg-background/30 p-3"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-sm">
-                      <span>{post.platform || "Platform not reported"}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {formatDate(post.publishedAt)}
-                      </span>
-                    </div>
-                    <p className="mt-2 text-xs text-muted-foreground">
-                      {formatTopPostMetrics(post.metrics)}
-                    </p>
-                  </article>
+                )}
+              </div>
+              <div>
+                <h3 className="font-semibold">Source performance</h3>
+                <div className="mt-2 space-y-3">
+                  {selectedSources.map((source) => (
+                    <article
+                      key={source.key}
+                      className="rounded-lg border border-border bg-background/30 p-3"
+                    >
+                      <div className="flex justify-between gap-2 text-sm">
+                        <span>{source.label}</span>
+                        <OceanStatus
+                          tone={
+                            ["available", "true_zero"].includes(source.availability)
+                              ? "positive"
+                              : "warning"
+                          }
+                        >
+                          {STATUS_LABEL[source.availability]}
+                        </OceanStatus>
+                      </div>
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        Reach {source.metrics.reach.value?.toLocaleString() ?? "unavailable"} ·
+                        Views {source.metrics.views.value?.toLocaleString() ?? "unavailable"} ·
+                        Likes {source.metrics.likes.value?.toLocaleString() ?? "unavailable"} ·
+                        Comments {source.metrics.comments.value?.toLocaleString() ?? "unavailable"}
+                      </p>
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        {source.recordCount.toLocaleString()} records ·{" "}
+                        {formatDate(source.availableRangeStart)} –{" "}
+                        {formatDate(source.availableRangeEnd)}
+                      </p>
+                    </article>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <h3 className="font-semibold">Competitive benchmark</h3>
+                <p className="mt-2 text-sm text-muted-foreground">
+                  Comparable competitor platform metrics are not available. Public research is not a
+                  performance benchmark.
+                </p>
+              </div>
+              <div>
+                <h3 className="font-semibold">Brand consistency</h3>
+                <p className="mt-2 text-sm text-muted-foreground">
+                  Not evaluated. A score requires a review of recent content against your saved
+                  Brand Voice.
+                </p>
+              </div>
+            </section>
+            <section className="border-t border-border pt-5">
+              <h3 className="text-lg font-semibold">What should I do next?</h3>
+              <p className="mt-2 text-sm text-muted-foreground">
+                {comparisons.length
+                  ? "Review the observed changes above before choosing a content direction. These totals alone cannot identify which topic or format caused growth."
+                  : "Collect comparable historical observations before making performance-driven content decisions."}
+              </p>
+            </section>
+            <OceanDisclosure summary="All metrics and calculation details">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <MetricCard label="WaveOS-published posts" value={observedValue(publishedPosts)} />
+                <MetricCard label="Connected channels" value={observedValue(connectedChannels)} />
+                {metricRows.map(({ key, label, metric }) => (
+                  <MetricCard
+                    key={key}
+                    label={label}
+                    value={metric.value === null ? "Unavailable" : metric.value.toLocaleString()}
+                    hint={
+                      metric.coverage === "partial"
+                        ? "Partial coverage"
+                        : STATUS_LABEL[metric.availability]
+                    }
+                  />
                 ))}
               </div>
-            ) : (
-              <p className="mt-2 text-sm text-muted-foreground">
-                The provider has not returned ranked post-level metrics. No content winners are
-                inferred from account totals.
+              <p className="mt-3 text-xs text-muted-foreground">
+                Combined adds available provider sources. Provider analytics can include content
+                published directly on connected social networks after the provider syncs it. The
+                WaveOS-published posts count is local and only counts posts published through
+                WaveOS. Paid uses paid-media only. Engagements is reported likes plus comments
+                (waveos-engagements-likes-plus-comments-v1). {ANALYTICS_TRUTH_NOTE} Historical
+                comparisons use one compatible provider/calculation series; they are separate from
+                the requested current totals and do not mix organic/paid observations.
               </p>
-            )}
-          </div>
-          <div>
-            <h3 className="font-semibold">Source performance</h3>
-            <div className="mt-2 space-y-3">
-              {selectedSources.map((source) => (
-                <article
-                  key={source.key}
-                  className="rounded-lg border border-border bg-background/30 p-3"
-                >
-                  <div className="flex justify-between gap-2 text-sm">
-                    <span>{source.label}</span>
-                    <OceanStatus
-                      tone={
-                        ["available", "true_zero"].includes(source.availability)
-                          ? "positive"
-                          : "warning"
-                      }
-                    >
-                      {STATUS_LABEL[source.availability]}
-                    </OceanStatus>
-                  </div>
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    Reach {source.metrics.reach.value?.toLocaleString() ?? "unavailable"} · Views{" "}
-                    {source.metrics.views.value?.toLocaleString() ?? "unavailable"} · Likes{" "}
-                    {source.metrics.likes.value?.toLocaleString() ?? "unavailable"} · Comments{" "}
-                    {source.metrics.comments.value?.toLocaleString() ?? "unavailable"}
-                  </p>
-                  <p className="mt-1 text-[11px] text-muted-foreground">
-                    {source.recordCount.toLocaleString()} records ·{" "}
-                    {formatDate(source.availableRangeStart)} –{" "}
-                    {formatDate(source.availableRangeEnd)}
-                  </p>
-                </article>
-              ))}
-            </div>
-          </div>
-          <div>
-            <h3 className="font-semibold">Competitive benchmark</h3>
-            <p className="mt-2 text-sm text-muted-foreground">
-              Comparable competitor platform metrics are not available. Public research is not a
-              performance benchmark.
-            </p>
-          </div>
-          <div>
-            <h3 className="font-semibold">Brand consistency</h3>
-            <p className="mt-2 text-sm text-muted-foreground">
-              Not evaluated. A score requires a review of recent content against your saved Brand
-              Voice.
-            </p>
-          </div>
-        </section>
-        <section className="border-t border-border pt-5">
-          <h3 className="text-lg font-semibold">What should I do next?</h3>
-          <p className="mt-2 text-sm text-muted-foreground">
-            {comparisons.length
-              ? "Review the observed changes above before choosing a content direction. These totals alone cannot identify which topic or format caused growth."
-              : "Collect comparable historical observations before making performance-driven content decisions."}
-          </p>
-        </section>
-        <OceanDisclosure summary="All metrics and calculation details">
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <MetricCard label="WaveOS-published posts" value={observedValue(publishedPosts)} />
-            <MetricCard label="Connected channels" value={observedValue(connectedChannels)} />
-            {metricRows.map(({ key, label, metric }) => (
-              <MetricCard
-                key={key}
-                label={label}
-                value={metric.value === null ? "Unavailable" : metric.value.toLocaleString()}
-                hint={
-                  metric.coverage === "partial"
-                    ? "Partial coverage"
-                    : STATUS_LABEL[metric.availability]
-                }
-              />
-            ))}
-          </div>
-          <p className="mt-3 text-xs text-muted-foreground">
-            Combined adds available provider sources. Provider analytics can include content
-            published directly on connected social networks after the provider syncs it. The
-            WaveOS-published posts count is local and only counts posts published through WaveOS.
-            Paid uses paid-media only. Engagements is reported likes plus comments
-            (waveos-engagements-likes-plus-comments-v1). {ANALYTICS_TRUTH_NOTE} Historical
-            comparisons use one compatible provider/calculation series; they are separate from the
-            requested current totals and do not mix organic/paid observations.
-          </p>
-        </OceanDisclosure>
+            </OceanDisclosure>
+          </>
+        )}
       </OceanPanel>
 
-      <OceanDisclosure summary="Source details">
-        <div className="flex items-center gap-2">
-          <Database className="h-5 w-5 text-primary" />
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary">
-              Source transparency
-            </p>
-            <h2 className="mt-1 text-lg font-semibold text-foreground">
-              Availability and provenance
-            </h2>
-          </div>
-        </div>
-        <div className="mt-4 grid gap-3 lg:grid-cols-3">
-          {((analytics.data?.sources ?? []) as AnalyticsSource[]).map((source) => (
-            <article
-              key={source.key}
-              className="rounded-xl border border-border bg-background/40 p-4"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-foreground">{source.label}</p>
-                  <p className="mt-0.5 text-[11px] text-muted-foreground">{source.provider}</p>
-                </div>
-                <span
-                  className={cn(
-                    "rounded-full border px-2 py-1 text-[10px] font-semibold",
-                    sourceStatusTone(source.availability),
-                  )}
-                >
-                  {STATUS_LABEL[source.availability]}
-                </span>
-              </div>
-              <dl className="mt-4 grid gap-2 text-xs">
-                <ProvenanceRow
-                  label="Requested range"
-                  value={`${formatDate(source.requestedRangeStart)} – ${formatDate(source.requestedRangeEnd)}`}
-                />
-                <ProvenanceRow
-                  label="Available range"
-                  value={
-                    source.availableRangeStart || source.availableRangeEnd
-                      ? `${formatDate(source.availableRangeStart)} – ${formatDate(source.availableRangeEnd)}`
-                      : "Not declared by provider"
-                  }
-                />
-                <ProvenanceRow label="Records used" value={source.recordCount.toLocaleString()} />
-                <ProvenanceRow label="Source" value={source.sourceReference} />
-                <ProvenanceRow label="Calculation" value={source.calculationVersion} />
-              </dl>
-              {source.safeMessage && (
-                <p className="mt-3 rounded-lg border border-border bg-elevated/60 p-2 text-xs text-muted-foreground">
-                  {source.safeMessage}
+      {showDetails && (
+        <>
+          <OceanDisclosure summary="Source details">
+            <div className="flex items-center gap-2">
+              <Database className="h-5 w-5 text-primary" />
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary">
+                  Source transparency
                 </p>
+                <h2 className="mt-1 text-lg font-semibold text-foreground">
+                  Availability and provenance
+                </h2>
+              </div>
+            </div>
+            <div className="mt-4 grid gap-3 lg:grid-cols-3">
+              {((analytics.data?.sources ?? []) as AnalyticsSource[]).map((source) => (
+                <article
+                  key={source.key}
+                  className="rounded-xl border border-border bg-background/40 p-4"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-foreground">{source.label}</p>
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">{source.provider}</p>
+                    </div>
+                    <span
+                      className={cn(
+                        "rounded-full border px-2 py-1 text-[10px] font-semibold",
+                        sourceStatusTone(source.availability),
+                      )}
+                    >
+                      {STATUS_LABEL[source.availability]}
+                    </span>
+                  </div>
+                  <dl className="mt-4 grid gap-2 text-xs">
+                    <ProvenanceRow
+                      label="Requested range"
+                      value={`${formatDate(source.requestedRangeStart)} – ${formatDate(source.requestedRangeEnd)}`}
+                    />
+                    <ProvenanceRow
+                      label="Available range"
+                      value={
+                        source.availableRangeStart || source.availableRangeEnd
+                          ? `${formatDate(source.availableRangeStart)} – ${formatDate(source.availableRangeEnd)}`
+                          : "Not declared by provider"
+                      }
+                    />
+                    <ProvenanceRow
+                      label="Records used"
+                      value={source.recordCount.toLocaleString()}
+                    />
+                    <ProvenanceRow label="Source" value={source.sourceReference} />
+                    <ProvenanceRow label="Calculation" value={source.calculationVersion} />
+                  </dl>
+                  {source.safeMessage && (
+                    <p className="mt-3 rounded-lg border border-border bg-elevated/60 p-2 text-xs text-muted-foreground">
+                      {source.safeMessage}
+                    </p>
+                  )}
+                </article>
+              ))}
+              {!analytics.isPending && !analytics.isError && !analytics.data?.sources.length && (
+                <p className="text-sm text-muted-foreground">No metric sources were returned.</p>
               )}
-            </article>
-          ))}
-          {!analytics.isPending && !analytics.isError && !analytics.data?.sources.length && (
-            <p className="text-sm text-muted-foreground">No metric sources were returned.</p>
-          )}
-        </div>
-      </OceanDisclosure>
+            </div>
+          </OceanDisclosure>
 
-      <HistoricalIntelligence
-        pending={intelligence.isPending}
-        error={intelligence.error}
-        data={intelligence.data}
-      />
+          <HistoricalIntelligence
+            pending={intelligence.isPending}
+            error={intelligence.error}
+            data={intelligence.data}
+          />
+        </>
+      )}
     </div>
   );
 }

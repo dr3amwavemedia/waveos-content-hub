@@ -90,6 +90,12 @@ test("My Agent post action saves a real WaveOS content draft", () => {
   assert.match(agent, /press the final Post or Schedule button in Create Post/);
 });
 
+test("editing the My Agent caption discards stale generated platform copies before saving", () => {
+  assert.match(agent, /value=\{postDraft\.caption\}[\s\S]*?caption,\s*(?:\/\/[^\n]*\n\s*)?variants: \[\]/);
+  assert.match(agent, /caption: postDraft\.caption,[\s\S]*?variants: postDraft\.variants/);
+  assert.match(actions, /caption: captions\.get\(platform\) \?\? data\.caption/);
+});
+
 test("My Agent keeps one private cloud conversation across text and voice", () => {
   assert.match(agent, /getAgentConversation/);
   assert.match(agent, /syncAgentConversation/);
@@ -193,6 +199,10 @@ test("My Agent keeps chat history chronological and anchored above the composer"
   assert.match(agent, /setPerformanceAnchorMessageId\(requestMessage\?\.id \?\? null\)/);
   assert.match(agent, /className="contents"/);
   assert.match(agent, /Absolutely—I narrowed the snapshot/);
+  assert.match(agent, /performanceExpanded/);
+  assert.match(agent, /setPerformanceExpanded\(false\)/);
+  assert.match(agent, /Performance snapshot/);
+  assert.match(agent, />Show</);
 });
 
 test("Campaign Manager continues after save with a working command center", () => {

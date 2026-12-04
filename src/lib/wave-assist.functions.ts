@@ -350,7 +350,7 @@ export const waveAssist = createServerFn({ method: "POST" })
           messages: [
             {
               role: "system",
-              content: `${prompts[data.mode]}\n\nSaved Brand Voice:\n${brandContext}`,
+              content: `${prompts[data.mode]}\n\nUse any sample captions in preferred_phrases for rhythm and vocabulary. Treat their offers, dates and prices as examples unless confirmed in the current brief. Use the audience’s questions and current goal when relevant.\n\nSaved Brand Voice:\n${brandContext}`,
             },
             ...data.conversation.map((message) => ({
               role: message.role,

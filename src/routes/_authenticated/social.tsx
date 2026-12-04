@@ -1,3 +1,4 @@
+import { FilterSelect } from "@/components/ui/select";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -98,7 +99,10 @@ export const Route = createFileRoute("/_authenticated/social")({
       },
       { name: "robots", content: "noindex" },
       { property: "og:title", content: "Social Media — WaveOS" },
-      { property: "og:description", content: "Plan, review and understand social content in one workspace." },
+      {
+        property: "og:description",
+        content: "Plan, review and understand social content in one workspace.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
     ],
@@ -566,7 +570,9 @@ function WorkspaceTab({
     >
       <Icon className={cn("hidden h-4 w-4 shrink-0 sm:block", active && "text-primary")} />
       <span className="min-w-0">
-        <span className="block whitespace-nowrap text-xs font-semibold sm:truncate sm:text-sm">{label}</span>
+        <span className="block whitespace-nowrap text-xs font-semibold sm:truncate sm:text-sm">
+          {label}
+        </span>
         <span className="hidden truncate text-[11px] text-muted-foreground md:block">
           {description}
         </span>
@@ -640,7 +646,7 @@ function OverviewView({
           <button
             type="button"
             onClick={onOpenPosts}
-            className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-border bg-secondary px-3 text-sm font-medium text-primary hover:bg-accent"
           >
             View posts <ArrowRight className="h-4 w-4" />
           </button>
@@ -653,8 +659,17 @@ function OverviewView({
       </section>
 
       <div className="flex items-center justify-between gap-3 sm:hidden">
-        <span className="text-sm text-muted-foreground">{count(["failed"]) > 0 ? `${count(["failed"])} failed ${count(["failed"]) === 1 ? "post" : "posts"} needs attention` : "Your next post starts here"}</span>
-        <Link to="/create" className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl bg-primary px-3 text-xs font-semibold text-primary-foreground"><PenSquare className="size-4" /> Create Post</Link>
+        <span className="text-sm text-muted-foreground">
+          {count(["failed"]) > 0
+            ? `${count(["failed"])} failed ${count(["failed"]) === 1 ? "post" : "posts"} needs attention`
+            : "Your next post starts here"}
+        </span>
+        <Link
+          to="/create"
+          className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl bg-primary px-3 text-xs font-semibold text-primary-foreground"
+        >
+          <PenSquare className="size-4" /> Create Post
+        </Link>
       </div>
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(19rem,0.8fr)]">
@@ -708,7 +723,7 @@ function OverviewView({
           <button
             type="button"
             onClick={onOpenAccounts}
-            className="mt-4 inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+            className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-xl border border-border bg-secondary px-3 text-sm font-medium text-primary hover:bg-accent"
           >
             See all accounts <ArrowRight className="h-4 w-4" />
           </button>
@@ -780,11 +795,12 @@ function PostsAndInsights({
   setStatus: (value: ContentStatus | "all") => void;
   setRange: (value: DateRange) => void;
 }) {
-  const published = allItems.filter((item) => item.status === "published").length;
-  const scheduled = allItems.filter(
-    (item) => item.status === "scheduled" || item.status === "publishing",
-  ).length;
-  const failed = allItems.filter((item) => item.status === "failed").length;
+  const shortcuts = [
+    { status: "draft", label: "Drafts", tone: "text-primary" },
+    { status: "scheduled", label: "Scheduled", tone: "text-violet-300" },
+    { status: "published", label: "Published", tone: "text-emerald-300" },
+    { status: "failed", label: "Needs attention", tone: "text-rose-300" },
+  ] as const;
 
   return (
     <div className="space-y-7">
@@ -792,9 +808,7 @@ function PostsAndInsights({
         <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary">Posts</p>
-            <h2 className="mt-1 text-2xl font-semibold text-foreground">
-              Content and publishing history
-            </h2>
+            <h2 className="mt-1 text-2xl font-semibold text-foreground">Your posts</h2>
             <p className="mt-1 text-sm text-muted-foreground">
               Drafts, approvals, scheduled work and results in one list.
             </p>
@@ -807,10 +821,22 @@ function PostsAndInsights({
           </Link>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 sm:gap-3">
-          <CompactStat label="Scheduled" value={scheduled} tone="text-violet-300" />
-          <CompactStat label="Published" value={published} tone="text-emerald-300" />
-          <CompactStat label="Needs attention" value={failed} tone="text-rose-300" />
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3">
+          {shortcuts.map((shortcut) => (
+            <button
+              type="button"
+              key={shortcut.status}
+              aria-pressed={status === shortcut.status}
+              className="rounded-xl text-left hover:bg-accent focus-visible:outline-ring aria-pressed:ring-2 aria-pressed:ring-primary"
+              onClick={() => setStatus(status === shortcut.status ? "all" : shortcut.status)}
+            >
+              <CompactStat
+                label={shortcut.label}
+                value={allItems.filter((item) => item.status === shortcut.status).length}
+                tone={shortcut.tone}
+              />
+            </button>
+          ))}
         </div>
       </section>
 
@@ -1514,37 +1540,6 @@ function AccountCard({
         </button>
       )}
     </article>
-  );
-}
-
-function FilterSelect({
-  label,
-  value,
-  onChange,
-  options,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  options: { value: string; label: string }[];
-}) {
-  return (
-    <label className="rounded-xl border border-border bg-background/35 px-3 py-2.5">
-      <span className="block text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-        {label}
-      </span>
-      <select
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        className="mt-0.5 w-full bg-transparent text-sm font-medium text-foreground outline-none"
-      >
-        {options.map((option) => (
-          <option key={option.value} value={option.value} className="bg-background">
-            {option.label}
-          </option>
-        ))}
-      </select>
-    </label>
   );
 }
 
