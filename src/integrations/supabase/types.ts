@@ -4812,6 +4812,7 @@ export type Database = {
           approval_required: boolean
           business_name: string | null
           client_name: string | null
+          client_work_active: boolean
           created_at: string
           created_by: string | null
           crm_external_id: string | null
@@ -4857,6 +4858,7 @@ export type Database = {
           approval_required?: boolean
           business_name?: string | null
           client_name?: string | null
+          client_work_active?: boolean
           created_at?: string
           created_by?: string | null
           crm_external_id?: string | null
@@ -4902,6 +4904,7 @@ export type Database = {
           approval_required?: boolean
           business_name?: string | null
           client_name?: string | null
+          client_work_active?: boolean
           created_at?: string
           created_by?: string | null
           crm_external_id?: string | null

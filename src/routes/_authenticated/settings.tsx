@@ -33,7 +33,6 @@ import {
   useWorkspaceBranding,
   workspaceBrandingError,
   workspacePalette,
-  workspaceThemeStyle,
 } from "@/hooks/use-workspace-branding";
 import {
   disconnectFrameioService,
@@ -1000,7 +999,7 @@ function WorkspaceBrandingEditor({
   const palette = workspacePalette(accentColor);
 
   return (
-    <section className="surface-card overflow-hidden" style={workspaceThemeStyle(accentColor)}>
+    <section className="surface-card overflow-hidden">
       <div className="border-b border-border bg-gradient-to-r from-primary/15 via-transparent to-transparent p-6">
         <div className="flex items-start gap-4">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20">
@@ -1009,8 +1008,7 @@ function WorkspaceBrandingEditor({
           <div>
             <h2 className="text-lg font-semibold text-foreground">Workspace style</h2>
             <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-              Personalize {workspaceName} with its own color palette on web and mobile. Dashboard
-              structure, navigation, and features stay unchanged.
+              Choose an accent for the water glow in {workspaceName} on web and mobile.
             </p>
           </div>
         </div>
@@ -1049,7 +1047,7 @@ function WorkspaceBrandingEditor({
           </label>
           <label className="space-y-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Workspace color
+              Water glow color
             </span>
             <span className="flex items-center gap-3 rounded-xl border border-border bg-elevated px-3 py-2">
               <input
@@ -1079,15 +1077,9 @@ function WorkspaceBrandingEditor({
                 />
               ))}
             </span>
-            <span className="flex items-center gap-1.5" aria-label="Generated workspace palette">
-              {Object.values(palette).map((color, index) => (
-                <span
-                  key={`${color}-${index}`}
-                  className="h-2.5 flex-1 rounded-full"
-                  style={{ background: color }}
-                />
-              ))}
-            </span>
+            <span className="block h-9 rounded-md" role="img" aria-label="Water glow preview"
+              style={{ background: `radial-gradient(ellipse at 75% 0%, ${palette.primary}, #031125 75%)` }}
+            />
           </label>
           <div className="flex justify-end sm:col-span-2">
             <button
@@ -1101,8 +1093,7 @@ function WorkspaceBrandingEditor({
             </button>
           </div>
           <p className="text-right text-xs text-muted-foreground sm:col-span-2">
-            Preview changes immediately. Save once to apply the palette to this workspace on every
-            device.
+            Save to use this water glow on every device.
           </p>
         </div>
       </div>

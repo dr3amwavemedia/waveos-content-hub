@@ -30,6 +30,11 @@ import { cn } from "@/lib/utils";
 import { downloadCsv, safeCsvFilename, type CrmCsvRow } from "@/lib/crm-csv";
 import { parseBloomLeadsCsv } from "@/lib/bloom-csv";
 import { errorMessage } from "@/lib/error-message";
+import {
+  ClientWorkStatus,
+  ClientWorkStatusControl,
+  useClientWorkStatuses,
+} from "@/components/app/client-work-status";
 
 export const Route = createFileRoute("/_authenticated/crm")({
   beforeLoad: async () => {
@@ -143,6 +148,7 @@ const db = supabase as unknown as {
 };
 
 function CrmPage() {
+  const workStatuses = useClientWorkStatuses();
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [stage, setStage] = useState<Stage | "all">("all");
@@ -594,6 +600,7 @@ function CrmPage() {
           <>
             <div className="divide-y divide-border md:hidden">
               {filtered.map((account) => {
+                const active = workStatuses.data?.[account.linked_workspace_id ?? ""];
                 const contact =
                   account.crm_contacts?.find((c) => c.is_primary) ?? account.crm_contacts?.[0];
                 return (
@@ -604,6 +611,7 @@ function CrmPage() {
                           <h3 className="truncate font-semibold text-foreground">
                             {account.business_name}
                           </h3>
+                          {active !== undefined && <ClientWorkStatus active={active} />}
                           <p className="truncate text-xs text-muted-foreground">
                             {contact?.email ??
                               account.email ??
@@ -679,6 +687,7 @@ function CrmPage() {
                 </thead>
                 <tbody className="divide-y divide-border">
                   {filtered.map((account) => {
+                    const active = workStatuses.data?.[account.linked_workspace_id ?? ""];
                     const contact =
                       account.crm_contacts?.find((c) => c.is_primary) ?? account.crm_contacts?.[0];
                     return (
@@ -690,6 +699,7 @@ function CrmPage() {
                           >
                             {account.business_name}
                           </button>
+                          {active !== undefined && <div className="mt-1"><ClientWorkStatus active={active} /></div>}
                           <div className="text-xs text-muted-foreground">
                             {account.industry || "Industry not set"}
                           </div>
@@ -1115,6 +1125,8 @@ function AccountDrawer({
   const [tab, setTab] = useState<
     "overview" | "contacts" | "notes" | "tasks" | "communication" | "activity"
   >("overview");
+  const workStatuses = useClientWorkStatuses();
+  const active = workStatuses.data?.[account.linked_workspace_id ?? ""];
   const contact = account.crm_contacts?.find((c) => c.is_primary) ?? account.crm_contacts?.[0];
   const tabs = [
     ["overview", "Overview", BriefcaseBusiness],
@@ -1144,7 +1156,7 @@ function AccountDrawer({
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="mt-6 flex gap-2">
+        <div className="mt-6 flex flex-wrap gap-2">
           <button
             onClick={onExport}
             className="inline-flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm"
@@ -1157,6 +1169,11 @@ function AccountDrawer({
             </span>
           )}
         </div>
+        {account.linked_workspace_id && active !== undefined && (
+          <div className="mt-3">
+            <ClientWorkStatusControl workspaceId={account.linked_workspace_id} active={active} />
+          </div>
+        )}
         <div className="mt-6 flex gap-1 overflow-x-auto border-b border-border">
           {tabs.map(([value, label, Icon]) => (
             <button

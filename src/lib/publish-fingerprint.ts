@@ -50,6 +50,7 @@ export type DuplicateGuardMatch = {
   existingAttemptId: string;
   attemptedAt: string;
   postUrl: string | null;
+  requestKey?: string;
 };
 
 /**
@@ -59,7 +60,7 @@ export type DuplicateGuardMatch = {
  */
 export function findDuplicatePublishes(input: {
   contentItemId: string;
-  prepared: Array<{ platform: string; fingerprint: string }>;
+  prepared: Array<{ platform: string; fingerprint: string; requestKey?: string }>;
   prior: PriorPublishAttempt[];
   now?: number;
   allowDuplicate?: boolean;
@@ -85,6 +86,7 @@ export function findDuplicatePublishes(input: {
         existingAttemptId: existing.id,
         attemptedAt: existing.attempted_at,
         postUrl: existing.post_url,
+        ...(request.requestKey ? { requestKey: request.requestKey } : {}),
       });
   }
   return matches;

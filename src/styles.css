@@ -201,7 +201,7 @@
 
   .waveos-app-shell {
     background:
-      radial-gradient(95% 42rem at 50% -10%, color-mix(in oklab, var(--primary) 32%, transparent), transparent 72%),
+      radial-gradient(95% 42rem at 50% -10%, color-mix(in oklab, var(--waveos-water-flow, var(--primary)) 32%, transparent), transparent 72%),
       var(--background);
   }
 
@@ -293,8 +293,8 @@ html {
 
 .ocean-dashboard {
   background:
-    radial-gradient(circle at 42% -8%, color-mix(in oklab, var(--primary) 12%, transparent), transparent 31rem),
-    radial-gradient(circle at 100% 18%, color-mix(in oklab, var(--primary-glow) 10%, transparent), transparent 27rem),
+    radial-gradient(ellipse 52rem 20rem at 92% -10%, color-mix(in oklab, var(--waveos-water-flow, var(--primary)) 21%, transparent), transparent 72%),
+    radial-gradient(circle at 100% 18%, color-mix(in oklab, var(--waveos-water-flow, var(--primary-glow)) 10%, transparent), transparent 27rem),
     linear-gradient(145deg, #020b1b 0%, #04182e 52%, #031125 100%);
 }
 
@@ -462,6 +462,28 @@ html {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .approval-ripple {
+    position: absolute;
+    pointer-events: none;
+    width: 1.5rem;
+    aspect-ratio: 1;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    box-shadow: 0 0 0 4px color-mix(in oklab, currentColor 20%, transparent);
+    animation: approval-ripple 600ms ease-out forwards;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .approval-ripple { display: none; }
+}
+
+@keyframes approval-ripple {
+  from { opacity: 0.45; transform: translate(-50%, -50%) scale(0.25); }
+  to { opacity: 0; transform: translate(-50%, -50%) scale(6); }
 }
 
 body {

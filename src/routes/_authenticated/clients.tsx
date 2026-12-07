@@ -26,6 +26,11 @@ import { InvoiceExportTools } from "@/components/app/invoice-export-tools";
 import { InvoiceDocumentTools } from "@/components/app/invoice-document-tools";
 import { PaymentProgress } from "@/components/app/payment-progress";
 import { createFileRoute, Link, redirect } from "@tanstack/react-router";
+import {
+  ClientWorkStatus,
+  ClientWorkStatusControl,
+  useClientWorkStatuses,
+} from "@/components/app/client-work-status";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState, type ReactNode } from "react";
@@ -282,6 +287,7 @@ const db = supabase as unknown as {
 };
 
 function ClientsPage() {
+  const workStatuses = useClientWorkStatuses();
   const [open, setOpen] = useState(false);
   const [clientSearch, setClientSearch] = useState("");
   const [newInviteLink, setNewInviteLink] = useState<{
@@ -556,8 +562,26 @@ function ClientsPage() {
               />
             </div>
           ) : (
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              {visibleWorkspaces.map((w) => {
+            <div className="space-y-5">
+              {workStatuses.isError && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  Client work statuses couldn’t load.
+                </p>
+              )}
+              {(workStatuses.data ? [true, false] : [undefined]).map((active) => {
+                const group = visibleWorkspaces.filter(
+                  (w) => active === undefined || (workStatuses.data?.[w.id] ?? true) === active,
+                );
+                return (
+                  <section key={String(active)} className="space-y-2" aria-label={active === false ? "Inactive clients" : active ? "Active clients" : "Client profiles"}>
+                    {active !== undefined && (
+                      <h2 className="text-sm font-semibold">
+                        {active ? "Active clients" : "Inactive clients"} <span className="text-muted-foreground">({group.length})</span>
+                      </h2>
+                    )}
+                    {group.length === 0 && <p className="text-sm text-muted-foreground">No matching clients.</p>}
+                    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                      {group.map((w) => {
                 const clientName = w.client_name?.trim() || w.name;
                 const businessName = w.business_name?.trim() || w.name;
                 const initials = clientName
@@ -584,9 +608,16 @@ function ClientsPage() {
                       <span className="mt-1 block truncate text-xs text-muted-foreground">
                         {businessName}
                       </span>
+                      {workStatuses.data?.[w.id] !== undefined && (
+                        <span className="mt-2 block"><ClientWorkStatus active={workStatuses.data[w.id]!} /></span>
+                      )}
                     </span>
                     <ExternalLink className="h-4 w-4 shrink-0 text-muted-foreground transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-primary" />
                   </button>
+                );
+                      })}
+                    </div>
+                  </section>
                 );
               })}
             </div>
@@ -611,6 +642,7 @@ function ClientsPage() {
       {selectedWs && (
         <WorkspaceDrawer
           workspace={selectedWs}
+          workActive={workStatuses.data?.[selectedWs.id]}
           onClose={() => setSelectedWs(null)}
           isOwner={ownerQ.data ?? false}
           onDeleted={() => {
@@ -1420,6 +1452,7 @@ type DrawerTab =
 
 function WorkspaceDrawer({
   workspace,
+  workActive,
   onClose,
   onLegacyStatus,
   onNewInvite,
@@ -1428,6 +1461,7 @@ function WorkspaceDrawer({
   isOwner,
 }: {
   workspace: ClientWorkspace;
+  workActive?: boolean;
   onClose: () => void;
   onLegacyStatus: (s: WorkspaceStatusLegacy) => void;
   onNewInvite: (p: { link: string; email: string; workspace: string }) => void;
@@ -1436,8 +1470,30 @@ function WorkspaceDrawer({
   isOwner: boolean;
 }) {
   const [tab, setTab] = useState<DrawerTab>("info");
+  const [attentionInvoice, setAttentionInvoice] = useState<string>();
   const impersonate = useImpersonateClient();
-  const mobileTabs: DrawerTab[] = ["info", "contracts", "invoices", "deliveries", "invites"];
+  const overdueInvoice = useQuery({
+    queryKey: ["client-invoices", workspace.id, "needs-attention"],
+    queryFn: async () => {
+      const today = new Intl.DateTimeFormat("en-CA", {
+        timeZone: workspace.timezone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+      const { data, error } = await supabase
+        .from("client_invoices")
+        .select("id,number")
+        .eq("workspace_id", workspace.id)
+        .in("status", ["sent", "unpaid", "overdue", "deposit"])
+        .lt("due_at", today)
+        .order("due_at", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      if (error) throw error;
+      return data;
+    },
+  });
 
   function exportSummary() {
     const rows = [
@@ -1467,6 +1523,30 @@ function WorkspaceDrawer({
 
   return (
     <ModalShell title={workspace.name} onClose={onClose} wide>
+      <nav aria-label="Client actions" className="mb-3 grid grid-cols-3 gap-2">
+        <button type="button" aria-pressed={tab === "invoices"} onClick={() => { setAttentionInvoice(undefined); setTab("invoices"); }} className="min-h-11 rounded-lg border border-border px-2 text-sm font-medium hover:bg-elevated aria-pressed:border-primary/40 aria-pressed:bg-primary/10 aria-pressed:text-primary">
+          Invoices
+        </button>
+        <button type="button" aria-pressed={tab === "deliveries"} onClick={() => setTab("deliveries")} className="min-h-11 rounded-lg border border-border px-2 text-sm font-medium hover:bg-elevated aria-pressed:border-primary/40 aria-pressed:bg-primary/10 aria-pressed:text-primary">
+          Deliverables
+        </button>
+        <Link to="/projects" search={{ workspace: workspace.id }} onClick={onClose} className="grid min-h-11 place-items-center rounded-lg border border-border px-2 text-sm font-medium hover:bg-elevated">
+          Projects
+        </Link>
+      </nav>
+      {overdueInvoice.data && (
+        <section aria-label="Needs attention" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-1">
+          <h2 className="text-xs font-semibold text-warning">Needs attention</h2>
+          <button type="button" onClick={() => { setAttentionInvoice(overdueInvoice.data?.id); setTab("invoices"); }} className="min-h-11 text-sm text-foreground underline">
+            Overdue invoice {overdueInvoice.data.number}
+          </button>
+        </section>
+      )}
+      {workActive !== undefined && (
+        <div className="mb-3">
+          <ClientWorkStatusControl workspaceId={workspace.id} active={workActive} />
+        </div>
+      )}
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -1520,20 +1600,17 @@ function WorkspaceDrawer({
             "branding",
             "access",
             "media",
-            "deliveries",
             "documents",
             "contracts",
-            "invoices",
             "invites",
           ] as const
         ).map((t) => (
           <button
             key={t}
             type="button"
-            onClick={() => setTab(t)}
+            onClick={() => { setAttentionInvoice(undefined); setTab(t); }}
             className={cn(
               "min-h-11 border-b-2 px-3 py-2 text-xs font-medium capitalize transition-colors",
-              !mobileTabs.includes(t) && "hidden sm:block",
               tab === t
                 ? "border-primary text-foreground"
                 : "border-transparent text-muted-foreground hover:text-foreground",
@@ -1570,7 +1647,7 @@ function WorkspaceDrawer({
       {tab === "contracts" && (
         <ContractsTab workspaceId={workspace.id} clientLabel={workspace.name} />
       )}
-      {tab === "invoices" && <InvoicesTab workspaceId={workspace.id} clientName={workspace.name} />}
+      {tab === "invoices" && <InvoicesTab workspaceId={workspace.id} clientName={workspace.name} focusInvoiceId={attentionInvoice} />}
       {tab === "invites" && <InvitesTab workspace={workspace} onNewInvite={onNewInvite} />}
     </ModalShell>
   );
@@ -3372,9 +3449,11 @@ function ContractsTab({ workspaceId, clientLabel }: { workspaceId: string; clien
 function InvoicesTab({
   workspaceId,
   clientName,
+  focusInvoiceId,
 }: {
   workspaceId: string;
   clientName?: string | null;
+  focusInvoiceId?: string;
 }) {
   const qc = useQueryClient();
   const [showForm, setShowForm] = useState(false);
@@ -3421,6 +3500,15 @@ function InvoicesTab({
       return (data ?? []) as InvoiceListItem[];
     },
   });
+
+  useEffect(() => {
+    if (!focusInvoiceId || !q.data) return;
+    setMobileInvoiceFilter("all");
+    const frame = requestAnimationFrame(() =>
+      document.getElementById(`client-invoice-${focusInvoiceId}`)?.focus(),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [focusInvoiceId, q.data]);
 
   const del = useMutation({
     mutationFn: async (id: string) => {
@@ -3521,6 +3609,8 @@ function InvoicesTab({
           {(q.data ?? []).map((i) => (
             <li
               key={i.id}
+              id={`client-invoice-${i.id}`}
+              tabIndex={-1}
               className={cn("flex flex-col items-stretch justify-between gap-3 rounded-lg border border-border/60 bg-surface/40 p-3 sm:flex-row sm:items-start", mobileInvoiceFilter !== "all" && (mobileInvoiceFilter === "outstanding" ? !["sent","unpaid","overdue","deposit"].includes(i.status) : i.status !== mobileInvoiceFilter) && "hidden sm:flex")}
             >
               <div className="min-w-0">
@@ -5291,46 +5381,54 @@ function OnboardingModal({
   const [expiresAt, setExpiresAt] = useState("");
   const [timezone, setTimezone] = useState("America/New_York");
   const [email, setEmail] = useState("");
+  const [contact, setContact] = useState({
+    first: "", last: "", phone: "", services: "", source: "", priority: "normal", value: "", followUp: "",
+  });
+  const [workspaceId] = useState(() => crypto.randomUUID());
+  const [matchId, setMatchId] = useState("");
+  const [candidates, setCandidates] = useState<
+    { id: string; name: string; email: string | null; selectable: boolean }[]
+  >([]);
+  const [statusMessage, setStatusMessage] = useState("");
   const [access, setAccess] = useState<ClientAccountAccess>("client_admin");
   const [weddingDisplayName, setWeddingDisplayName] = useState("");
   const [weddingTheme, setWeddingTheme] = useState("olive");
 
   const create = useMutation({
     mutationFn: async ({ sendInvite }: { sendInvite: boolean }) => {
-      const { data: auth } = await supabase.auth.getUser();
-      const uid = auth.user?.id;
-      if (!uid) throw new Error("Not signed in");
-
+      setStatusMessage("");
       const finalSlug =
         (slug.trim() || name.trim())
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, "-")
-          .replace(/^-|-$/g, "") || `client-${Date.now()}`;
+          .replace(/^-|-$/g, "") || `client-${workspaceId.slice(0, 8)}`;
 
-      const { data: ws, error: wsErr } = await supabase
-        .from("workspaces")
-        .insert({
-          name: name.trim(),
-          slug: finalSlug,
-          industry: industry.trim() || null,
-          timezone,
-          created_by: uid,
-          status: "onboarding",
+      const { data: result, error: wsErr } = await db.rpc("create_client_with_crm", {
+        _workspace_id: workspaceId,
+        _workspace: {
+          name: name.trim(), slug: finalSlug, industry: industry.trim() || null, timezone,
           ...tierStorage(tier),
-          account_status: "pending",
           agreement_term: term || null,
           access_expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
-          invited_at: sendInvite ? new Date().toISOString() : null,
-          wedding_display_name:
-            tier === "wedding_client" ? weddingDisplayName.trim() || name.trim() : null,
+          wedding_display_name: tier === "wedding_client" ? weddingDisplayName.trim() || name.trim() : null,
           wedding_theme: tier === "wedding_client" ? weddingTheme : "olive",
-        })
-        .select()
-        .single();
+        },
+        _contact: {
+          first: contact.first, last: contact.last, email, phone: contact.phone,
+          services: contact.services.split(",").map((value) => value.trim()).filter(Boolean),
+          lead_source: contact.source.trim() || null,
+          priority: contact.priority,
+          value_cents: contact.value ? Math.round(Number(contact.value) * 100) : null,
+          follow_up: contact.followUp ? new Date(contact.followUp).toISOString() : null,
+        },
+        _match_id: matchId || null,
+      });
       if (wsErr) throw wsErr;
+      const ws = result as { id: string; name: string; crm: "linked" | "created" | "already_saved" } | { candidates: typeof candidates };
+      if ("candidates" in ws) return { kind: "match" as const, candidates: ws.candidates };
 
       if (!sendInvite) {
-        return { kind: "workspace_only" as const, workspace: ws.name };
+        return { kind: "workspace_only" as const, crm: ws.crm, inviteFailed: false };
       }
 
       const { data: inviteData, error: invErr } = await supabase.rpc("create_invite", {
@@ -5340,9 +5438,10 @@ function OnboardingModal({
         _app_role: appRoleForClientAccess(access),
         _expires_days: 14,
       });
-      if (invErr) throw invErr;
       const invite = (inviteData as { invite_id: string; raw_token: string }[] | null)?.[0];
-      if (!invite?.raw_token || !invite.invite_id) throw new Error("No token returned");
+      if (invErr || !invite?.raw_token || !invite.invite_id) {
+        return { kind: "workspace_only" as const, crm: ws.crm, inviteFailed: true };
+      }
 
       const link = `${window.location.origin}/accept-invite?token=${encodeURIComponent(invite.raw_token)}`;
       const delivery = await tryEmail(() => sendInviteEmail(invite.invite_id, link));
@@ -5351,33 +5450,62 @@ function OnboardingModal({
         link,
         email: email.trim(),
         workspace: ws.name,
+        crm: ws.crm,
         delivery,
       };
     },
     onSuccess: (data) => {
+      if (data.kind === "match") {
+        setCandidates(data.candidates);
+        setMatchId(data.candidates.length === 1 && data.candidates[0].selectable ? data.candidates[0].id : "");
+        return;
+      }
       qc.invalidateQueries({ queryKey: ["clients", "workspaces"] });
       qc.invalidateQueries({ queryKey: ["waveos", "workspaces"] });
+      qc.invalidateQueries({ queryKey: ["client-work-status"] });
+      qc.invalidateQueries({ queryKey: ["crm", "accounts"] });
+      const crmMessage = data.crm === "linked" ? "Linked to the existing CRM record." : data.crm === "created" ? "Created the CRM record." : "The CRM record is already saved.";
       if (data.kind === "workspace_only") {
-        toast.success(
-          "Workspace created. You can send the client invite later from the Invites tab.",
-        );
+        if (data.inviteFailed) {
+          toast.warning(`${crmMessage} The invite couldn’t be created. Retry from the client’s Invites tab.`);
+        } else {
+          toast.success(`Client saved. ${crmMessage}`);
+        }
         onClose();
         return;
       }
       toast.success(
         data.delivery.sent
-          ? "Workspace created and client invitation emailed."
-          : "Workspace and invite created. Copy the link to send it manually.",
+          ? `Client invitation emailed. ${crmMessage}`
+          : `Copy the invite link to send it manually. ${crmMessage}`,
       );
       onCreated(data);
     },
-    onError: (e: unknown) => {
-      toast.error(e instanceof Error ? e.message : "Failed to create workspace.");
+    onError: (error: unknown) => {
+      const message = readableError(error, "");
+      if (message.includes("client_match_")) {
+        setMatchId("");
+        setCandidates([]);
+        setStatusMessage("The CRM match changed. Review the matching records again.");
+      } else if (message.includes("client_intake_invalid")) {
+        setStatusMessage("Check the business name, contact name, email and phone number.");
+      } else if (message.includes("workspaces_slug") || message.includes("duplicate key")) {
+        setStatusMessage("That workspace slug is already in use. Choose a different slug or open the existing client.");
+      } else {
+        setStatusMessage("The client and CRM record couldn’t be saved. Try again.");
+      }
     },
   });
 
-  const canCreate = name.trim().length > 1;
-  const canInvite = canCreate && /@/.test(email);
+  const emailValid = /^[^\s@]+@[^\s@]+$/.test(email.trim());
+  const phoneLength = contact.phone.replace(/\D/g, "").length;
+  const canCreate = name.trim().length >= 2 && name.trim().length <= 160 &&
+    contact.first.trim().length >= 1 && contact.first.trim().length <= 80 &&
+    (!email.trim() || emailValid) &&
+    (!contact.phone.trim() || (phoneLength >= 7 && phoneLength <= 18)) &&
+    (!contact.value || (Number(contact.value) >= 0 && Number(contact.value) <= 21_474_836.47)) &&
+    (candidates.length === 0 || Boolean(matchId));
+  const canInvite = canCreate && emailValid;
 
   return (
     <ModalShell title="Onboard a new client" onClose={onClose}>
@@ -5397,12 +5525,34 @@ function OnboardingModal({
           <input
             required
             autoFocus
+            minLength={2}
+            maxLength={160}
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setCandidates([]);
+              setMatchId("");
+              setName(e.target.value);
+            }}
             placeholder="Acme Coffee Co."
             className={inputCls}
           />
         </Field>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Contact first name">
+            <input required maxLength={80} autoComplete="given-name" value={contact.first} onChange={(event) => setContact({ ...contact, first: event.target.value })} className={inputCls} />
+          </Field>
+          <Field label="Contact last name">
+            <input autoComplete="family-name" value={contact.last} onChange={(event) => setContact({ ...contact, last: event.target.value })} className={inputCls} />
+          </Field>
+          <Field label="Phone">
+            <input type="tel" autoComplete="tel" maxLength={60} value={contact.phone} onChange={(event) => {
+              setCandidates([]);
+              setMatchId("");
+              setContact({ ...contact, phone: event.target.value });
+            }} className={inputCls} />
+          </Field>
+        </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="URL slug (optional)">
@@ -5515,7 +5665,11 @@ function OnboardingModal({
           <input
             type="email"
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            onChange={(e) => {
+              setCandidates([]);
+              setMatchId("");
+              setEmail(e.target.value);
+            }}
             placeholder="owner@acmecoffee.com"
             className={inputCls}
           />
@@ -5523,6 +5677,36 @@ function OnboardingModal({
             Required only when sending the invitation now.
           </p>
         </Field>
+
+        <details className="space-y-3 rounded-lg border border-border p-3">
+          <summary className="cursor-pointer text-sm font-medium">CRM details</summary>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Interested services"><input value={contact.services} onChange={(event) => setContact({ ...contact, services: event.target.value })} className={inputCls} /></Field>
+            <Field label="Lead source"><input value={contact.source} onChange={(event) => setContact({ ...contact, source: event.target.value })} className={inputCls} /></Field>
+            <Field label="Estimated value ($)"><input type="number" min={0} max={21474836.47} step=".01" value={contact.value} onChange={(event) => setContact({ ...contact, value: event.target.value })} className={inputCls} /></Field>
+            <Field label="Next follow-up"><input type="datetime-local" value={contact.followUp} onChange={(event) => setContact({ ...contact, followUp: event.target.value })} className={inputCls} /></Field>
+            <Field label="Priority"><select value={contact.priority} onChange={(event) => setContact({ ...contact, priority: event.target.value })} className={inputCls}>
+              <option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option>
+            </select></Field>
+          </div>
+        </details>
+
+        {candidates.length > 0 && (
+          <div role="status" className="space-y-2 rounded-lg border border-warning/30 bg-warning/10 p-3">
+            <p className="text-sm">Confirm which existing CRM record to link, then save the client.</p>
+            <Field label="Matching CRM record">
+              <select value={matchId} onChange={(event) => setMatchId(event.target.value)} className={inputCls}>
+                <option value="">Select a matching record</option>
+                {candidates.map((record) => (
+                  <option key={record.id} value={record.id} disabled={!record.selectable}>
+                    {record.name}{record.email ? ` · ${record.email}` : ""}{record.selectable ? "" : " · Already linked or archived"}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+        )}
+        {statusMessage && <p role="alert" className="text-sm text-warning">{statusMessage}</p>}
 
         <Field label="Access in this workspace">
           <label className="flex items-center gap-3 rounded-xl border border-border bg-surface/60 p-3 text-sm text-foreground">

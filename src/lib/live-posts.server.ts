@@ -5,6 +5,7 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { zernioRequest } from "@/lib/zernio.server";
 import { isZernioTimeoutError } from "@/lib/zernio-timeout";
 import { recordAccountMetricsFailure, storeAccountPostMetrics } from "@/lib/social-post-metrics.server";
+import { backfillWindow } from "@/lib/social-post-metrics";
 import {
   applyProviderVetoes,
   applyRemovalLog,
@@ -66,11 +67,9 @@ export async function loadWorkspaceLiveAccounts(
   });
 }
 
-function analyticsPath(accountId: string, page: number, now = new Date()) {
-  const to = now.toISOString().slice(0, 10);
-  const from = new Date(now.getTime() - LIVE_POSTS_RANGE_DAYS * 86_400_000)
-    .toISOString()
-    .slice(0, 10);
+function analyticsPath(accountId: string, page: number, now = new Date(), pinned?: { start: string; end: string }) {
+  const to = pinned?.end ?? now.toISOString().slice(0, 10);
+  const from = pinned?.start ?? new Date(now.getTime() - LIVE_POSTS_RANGE_DAYS * 86_400_000).toISOString().slice(0, 10);
   const params = new URLSearchParams({
     accountId,
     source: "all",
@@ -376,15 +375,65 @@ export async function removeExactLivePost(input: {
   return { key: livePostKey(platform, input.account.accountId, input.platformPostId), removedAt };
 }
 
-/** Bounded scheduled refresh: first analytics page (newest posts) for one account. */
+/** Fetch one page per run and resume the same provider window on the next pass. */
 export async function refreshAccountPostMetrics(workspaceId: string, account: LivePostAccount) {
-  try {
-    const payload = await zernioRequest<unknown>(analyticsPath(account.accountId, 1), {
-      signal: AbortSignal.timeout(LIVE_POSTS_TIMEOUT_MS),
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const today = nowIso.slice(0, 10);
+  const identity = {
+    workspace_id: workspaceId,
+    provider: "zernio",
+    platform: account.platform,
+    provider_account_id: account.accountId,
+  };
+  const currentWindow = backfillWindow(today);
+  const { error: initializeError } = await supabaseAdmin
+    .from("social_metric_backfill_runs" as never)
+    .upsert({
+      ...identity,
+      requested_range_start: currentWindow.start,
+      requested_range_end: currentWindow.end,
+    } as never, {
+      onConflict: "workspace_id,provider,platform,provider_account_id", ignoreDuplicates: true,
     });
-    return await storeAccountPostMetrics({ workspaceId, account, payload, hasMore: hasMorePages(payload, 1) });
+  if (initializeError) throw initializeError;
+  const lease = new Date(now.getTime() + 60_000).toISOString();
+  const { data, error } = await supabaseAdmin.from("social_metric_backfill_runs" as never)
+    .update({ background_next_at: lease } as never)
+    .match(identity)
+    .or(`background_next_at.is.null,background_next_at.lte.${nowIso}`)
+    .select("background_next_page,background_window_end")
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) return { stored: 0, skippedWithoutId: 0 };
+  const next = data as { background_next_page: number; background_window_end: string | null };
+  const page = next.background_next_page;
+  const window = backfillWindow(next.background_window_end ?? today);
+
+  async function updateCursor(patch: Record<string, unknown>) {
+    const result = await supabaseAdmin.from("social_metric_backfill_runs" as never)
+      .update(patch as never).match(identity).eq("background_next_at", lease);
+    if (result.error) throw result.error;
+  }
+  try {
+    const payload = await zernioRequest<unknown>(analyticsPath(account.accountId, page, now, window), {
+      signal: AbortSignal.timeout(10_000),
+    });
+    const hasMore = hasMorePages(payload, page);
+    const stored = await storeAccountPostMetrics({ workspaceId, account, payload, hasMore, window });
+    if (stored.storageFailed) throw new Error("Historical metrics couldn’t be stored.");
+    await updateCursor({
+      background_next_page: hasMore ? page + 1 : 1,
+      background_window_end: hasMore ? window.end : null,
+      background_next_at: hasMore ? nowIso : new Date(now.getTime() + 24 * 3_600_000).toISOString(),
+    });
+    return stored;
   } catch (reason) {
-    await recordAccountMetricsFailure(workspaceId, account, reason);
+    await recordAccountMetricsFailure(workspaceId, account, reason, window);
+    await updateCursor({
+      background_window_end: window.end,
+      background_next_at: new Date(now.getTime() + 3_600_000).toISOString(),
+    });
     return { stored: 0, skippedWithoutId: 0 };
   }
 }

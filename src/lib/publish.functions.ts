@@ -23,12 +23,13 @@ export const refreshPublishAttemptDetails = createServerFn({ method: "POST" })
 export const publishContentItem = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator(
-    (data: { contentId: string; allowDuplicate?: boolean; expectedPlatforms?: string[] }) => ({
+    (data: { contentId: string; allowDuplicate?: boolean; expectedPlatforms?: string[]; expectedAlsoStory?: boolean }) => ({
       contentId: data.contentId,
       allowDuplicate: data.allowDuplicate === true,
       expectedPlatforms: Array.isArray(data.expectedPlatforms)
         ? data.expectedPlatforms.filter((value): value is string => typeof value === "string").slice(0, 20)
         : undefined,
+      expectedAlsoStory: typeof data.expectedAlsoStory === "boolean" ? data.expectedAlsoStory : undefined,
     }),
   )
   .handler(async ({ data, context }) => {
@@ -45,7 +46,25 @@ export const publishContentItem = createServerFn({ method: "POST" })
     return publishContentItemWithZernio(data.contentId, context.userId, {
       allowDuplicate: data.allowDuplicate,
       expectedPlatforms: data.expectedPlatforms,
+      expectedAlsoStory: data.expectedAlsoStory,
     });
+  });
+
+export const retryStoryDestination = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: { attemptId: string }) => {
+    if (typeof data?.attemptId !== "string" || !UUID.test(data.attemptId)) throw new Error("Invalid publishing attempt.");
+    return data;
+  })
+  .handler(async ({ data, context }) => {
+    const { data: attempt, error } = await context.supabase.from("publish_attempts")
+      .select("id,workspace_id").eq("id", data.attemptId).maybeSingle();
+    if (error) throw error;
+    if (!attempt) throw new Error("Publishing attempt not found.");
+    const { requireSocialWorkspaceWriter } = await import("./zernio.server");
+    await requireSocialWorkspaceWriter(context.supabase, context.userId, attempt.workspace_id);
+    const { retryFailedStoryAttempt } = await import("./zernio-publish.server");
+    return retryFailedStoryAttempt(attempt.id, attempt.workspace_id);
   });
 
 /** Remove one live platform post through Zernio after an explicit REMOVE confirmation. */

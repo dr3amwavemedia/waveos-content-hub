@@ -171,7 +171,7 @@ const OUTLOOK_INTEGRATIONS_ENABLED = false;
 
 const STAFF_NAV: NavItem[] = [
   { to: "/videographer", label: "Production", icon: Camera, staffOnly: true, mediaOnly: true },
-  { to: "/projects", label: "Projects", icon: FolderKanban, staffOnly: true, ownerOnly: true },
+  { to: "/projects", label: "Projects", icon: FolderKanban, staffOnly: true },
   { to: "/crm", label: "CRM", icon: BriefcaseBusiness, staffOnly: true },
   ...(OUTLOOK_INTEGRATIONS_ENABLED
     ? [
@@ -204,6 +204,9 @@ const TEAM_NAV: NavItem[] = [
   { to: "/approvals", label: "Approvals", icon: CheckSquare, staffOnly: true },
   { to: "/vision-studio", label: "Vision Studio", icon: Sparkles, staffOnly: true },
 ];
+
+const ADMIN_SECTION_PATHS = ["/projects", "/crm", "/vision-studio", "/templates", "/payments"];
+const ADMIN_SECTION_LABELS: Record<string, string> = { "/projects": "My Projects", "/templates": "Documents" };
 
 const MEDIA_MANAGER_CLIENT_NAV = CLIENT_NAV.filter(
   (item) => item.hash !== "invoices" && item.to !== "/feedback" && item.to !== "/settings",
@@ -399,13 +402,18 @@ function Shell({ children }: { children: ReactNode }) {
 
   const staffNav = isStaff
     ? isCrew
-      ? filterByFeature(STAFF_NAV.filter((item) => item.to === "/videographer"))
+      ? filterByFeature(STAFF_NAV.filter((item) => item.to === "/videographer" || item.to === "/projects"))
       : filterByFeature(STAFF_NAV)
     : [];
+  const adminSection = isOwner
+    ? ADMIN_SECTION_PATHS.flatMap((path) => staffNav.filter((item) => item.to === path)
+        .map((item) => ({ ...item, label: ADMIN_SECTION_LABELS[path] ?? item.label })))
+    : [];
+  const inAdminSection = adminSection.some((item) => item.to === pathname);
   const mobileNav = isCrew
     ? filterByFeature([
         { to: "/my-agent", label: "My Agent", icon: Sparkles, feature: "can_use_ai_tools" },
-        ...STAFF_NAV.filter((item) => item.to === "/videographer"),
+        ...STAFF_NAV.filter((item) => item.to === "/videographer" || item.to === "/projects"),
       ])
     : isSales
       ? TEAM_NAV
@@ -498,8 +506,10 @@ function Shell({ children }: { children: ReactNode }) {
   return (
     <div
       className="ocean-dashboard waveos-app-shell min-h-screen overflow-x-clip bg-background text-foreground"
-      style={workspaceThemeStyle(branding.data?.accentColor)}
-      data-workspace-color-customized={branding.data?.hasSavedAccent ? "true" : "false"}
+      style={isWeddingClient
+        ? workspaceThemeStyle(branding.data?.accentColor)
+        : { "--waveos-water-flow": branding.data?.hasSavedAccent ? branding.data.accentColor : undefined } as React.CSSProperties}
+      data-workspace-color-customized={isWeddingClient && branding.data?.hasSavedAccent ? "true" : "false"}
     >
       {/* Sidebar — desktop */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-cyan-200/10 bg-[#031326]/95 shadow-[16px_0_50px_rgba(0,5,18,.18)] backdrop-blur-xl lg:flex">
@@ -508,13 +518,19 @@ function Shell({ children }: { children: ReactNode }) {
         </div>
         <WorkspaceSwitcher />
         <nav className="mt-2 flex-1 overflow-y-auto px-3 pb-6">
+          {inAdminSection && (
+            <div aria-label="Admin navigation" className="mb-6">
+              <p className="mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">Admin</p>
+              <NavGroup items={adminSection} />
+            </div>
+          )}
           <NavGroup items={clientNav} />
           {isStaff && (
             <>
               <div className="mt-6 mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
                 Dream Wave Media
               </div>
-              <NavGroup items={staffNav.filter((item) => item.to !== "/saas-dashboard")} />
+              <NavGroup items={staffNav.filter((item) => item.to !== "/saas-dashboard" && (!inAdminSection || !ADMIN_SECTION_PATHS.includes(item.to)))} />
               {isOwner && (
                 <>
                   <div className="mt-6 mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
@@ -841,14 +857,10 @@ const MOBILE_PERSONAL_PATHS = new Set([
   "/deliveries",
 ]);
 const MOBILE_BUSINESS_PATHS = new Set([
+  ...ADMIN_SECTION_PATHS,
   "/clients",
-  "/projects",
-  "/crm",
-  "/payments",
-  "/templates",
   "/catalog",
   "/videographer",
-  "/vision-studio",
   "/admin",
   "/tools",
 ]);
@@ -912,6 +924,7 @@ function MobileAdminNav({ items, onNavigate }: { items: NavItem[]; onNavigate: (
                     !item.hash && (pathname === item.to || pathname.startsWith(item.to + "/"));
                   const Icon = item.icon;
                   const labels: Record<string, string> = {
+                    ...ADMIN_SECTION_LABELS,
                     "/social": "Social Accounts",
                     "/analytics": "Analytics",
                     "/competitive-intelligence": "Competitive Intelligence",

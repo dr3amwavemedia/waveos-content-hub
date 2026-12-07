@@ -349,7 +349,15 @@ export function AnalyticsCheckup({
                 <p className="text-sm font-medium">
                   {intelligence.isPending
                     ? "Checking historical observations…"
-                    : "History collection in progress"}
+                    : analytics.isFetching || refreshing
+                      ? "History collection in progress"
+                      : historicalBackfill?.state === "permission_missing"
+                      ? "History requires provider permission"
+                      : historicalBackfill?.state === "unsupported"
+                        ? "Historical coverage is unavailable"
+                        : historicalBackfill?.state === "no_dated_data"
+                          ? "The provider returned no dated history"
+                          : "Historical trend unavailable"}
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {series.length === 1
@@ -841,6 +849,7 @@ type IntelligenceData = {
     updated_at: string;
     metadata: {
       historicalBackfill?: {
+        state?: string;
         requestedRangeStart?: string;
         requestedRangeEnd?: string;
         availableRangeStart?: string;

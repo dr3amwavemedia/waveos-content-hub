@@ -25,9 +25,12 @@ import {
 } from "@/lib/publish-fingerprint";
 import { snapshotAccountIds, unpublishBlockReason } from "@/lib/published-post-management";
 import { orderedPostMedia } from "@/lib/content-review";
+import { FRAME_COVER_PLATFORMS, IMAGE_COVER_PLATFORMS, readVideoCover } from "@/lib/post-video-cover";
+import { alsoPublishStory, isStoryDestination, STORY_PLATFORMS } from "@/lib/post-story-destination";
 
 type ZernioTarget = {
   platform?: string;
+  accountId?: string | { _id?: string; id?: string };
   status?: string;
   platformPostUrl?: string;
   errorCode?: string;
@@ -52,7 +55,7 @@ export type PublishContentResult = {
 export async function publishContentItemWithZernio(
   contentId: string,
   actorUserId?: string | null,
-  options: { allowDuplicate?: boolean; expectedPlatforms?: string[] } = {},
+  options: { allowDuplicate?: boolean; expectedPlatforms?: string[]; expectedAlsoStory?: boolean } = {},
 ): Promise<PublishContentResult> {
   const { data: item, error } = await supabaseAdmin
     .from("content_items")
@@ -110,6 +113,10 @@ export async function publishContentItemWithZernio(
     .eq("enabled", true);
   if (variantsError) throw variantsError;
   if (!variants?.length) throw new Error("No platforms selected.");
+  const addStory = alsoPublishStory(item.metadata);
+  if (options.expectedAlsoStory !== undefined && options.expectedAlsoStory !== addStory) {
+    throw new Error("The saved Story selection changed. Review your destinations and try again.");
+  }
   // Interactive publishes pass the destinations the person saw on screen. The
   // saved selection must match exactly, so stale editor state cannot add one.
   if (
@@ -220,19 +227,51 @@ export async function publishContentItemWithZernio(
     url,
     type: assets[index]?.mime_type.startsWith("video/") ? "video" : "image",
   }));
+  if (addStory && (assets.length !== 1 || !/^(image|video)\//.test(assets[0].mime_type))) {
+    throw new Error("Also publishing to Story requires one photo or video.");
+  }
+  const cover = mediaItems[0]?.type === "video" ? readVideoCover(item.metadata, item.media_asset_ids ?? []) : null;
+  let coverUrl: string | undefined;
+  if (cover?.type === "image" && variants.some((variant) =>
+    IMAGE_COVER_PLATFORMS.includes(variant.platform) &&
+    (variant.platform_options as { contentType?: string } | null)?.contentType !== "story"
+  )) {
+    const { data: asset, error: coverError } = await supabaseAdmin
+      .from("media_assets")
+      .select("id,workspace_id,name,storage_path,mime_type,size_bytes,source_provider,external_file_id,source_web_url")
+      .eq("id", cover.assetId)
+      .eq("workspace_id", item.workspace_id)
+      .eq("source_provider", "waveos")
+      .is("archived_at", null)
+      .maybeSingle();
+    if (coverError) throw coverError;
+    if (!asset || !["image/jpeg", "image/png"].includes(asset.mime_type) || asset.size_bytes > 10 * 1024 * 1024) {
+      throw new Error("The selected video cover is unavailable. Add a new cover or remove it before publishing.");
+    }
+    coverUrl = await resolveMediaAssetUrl(asset);
+  }
 
   // Build and validate every provider request before claiming the content item.
   // A bad destination must not leave an otherwise editable post stuck in the
   // publishing state, and no platform should publish before all destinations
   // have passed the same preflight.
-  const preparedVariants = variants.map((variant) => {
+  const publishDestinations = variants.flatMap((variant) => {
+    const contentType = (variant.platform_options as { contentType?: unknown } | null)?.contentType === "story" ? "story" as const : null;
+    const primary = { variant, contentType, secondaryStory: false };
+    return addStory && !contentType && STORY_PLATFORMS.includes(variant.platform)
+      ? [primary, { variant, contentType: "story" as const, secondaryStory: true }]
+      : [primary];
+  });
+  if (addStory && !publishDestinations.some((entry) => entry.secondaryStory)) {
+    throw new Error("Choose an Instagram or Facebook profile destination to cross-post its Story.");
+  }
+  const preparedVariants = publishDestinations.map(({ variant, contentType, secondaryStory }) => {
     const platformConnections = accountsByPlatform.get(variant.platform) ?? [];
     const idempotencyKey = `${contentId}:${variant.platform}`;
     const platformOptions =
       variant.platform_options && typeof variant.platform_options === "object"
         ? (variant.platform_options as Record<string, unknown>)
         : {};
-    const contentType = platformOptions.contentType === "story" ? "story" : null;
     const requestedAccountIds = Array.isArray(platformOptions.accountIds)
       ? platformOptions.accountIds.filter((value): value is string => typeof value === "string")
       : [];
@@ -265,21 +304,31 @@ export async function publishContentItemWithZernio(
         `Choose exactly one ${variant.platform} account for this post. WaveOS sends each platform to one account.`,
       );
     }
-    if (contentType && !["instagram", "facebook"].includes(variant.platform)) {
+    if (contentType && !STORY_PLATFORMS.includes(variant.platform)) {
       throw new Error(`${variant.platform} does not support Story publishing through Zernio.`);
     }
     if (contentType && mediaItems.length !== 1) {
       throw new Error(`${variant.platform} Stories require exactly one media item.`);
     }
     const providerPlatform = toZernioPlatform(variant.platform);
+    const frameOffset = !contentType && cover?.type === "frame" && FRAME_COVER_PLATFORMS.includes(variant.platform)
+      ? cover.offsetMs : undefined;
+    const customThumbnail = !contentType && IMAGE_COVER_PLATFORMS.includes(variant.platform) ? coverUrl : undefined;
+    const thumbnailFields = variant.platform === "instagram"
+      ? customThumbnail ? { instagramThumbnail: customThumbnail } : frameOffset !== undefined ? { thumbOffset: frameOffset } : {}
+      : {};
+    const platformSpecificData = contentType ? { contentType } : thumbnailFields;
+    const targetMedia = customThumbnail && variant.platform !== "instagram"
+      ? mediaItems.map((media) => ({ ...media, thumbnail: customThumbnail }))
+      : mediaItems;
     const requestBody = {
-      content: variant.caption || item.primary_caption || "",
-      ...(mediaItems.length ? { mediaItems } : {}),
+      content: secondaryStory ? "" : variant.caption || item.primary_caption || "",
+      ...(targetMedia.length ? { mediaItems: targetMedia } : {}),
       platforms: [
         ...selectedConnections.map((connection) => ({
           platform: providerPlatform,
           accountId: connection.provider_account_id,
-          ...(contentType ? { platformSpecificData: { contentType } } : {}),
+          ...(Object.keys(platformSpecificData).length ? { platformSpecificData } : {}),
         })),
       ],
       publishNow: true,
@@ -299,7 +348,7 @@ export async function publishContentItemWithZernio(
       connection,
     });
     return {
-      idempotencyKey,
+      idempotencyKey: secondaryStory ? `${idempotencyKey}:story` : idempotencyKey,
       providerPlatform,
       requestBody,
       variant,
@@ -555,6 +604,60 @@ export async function refreshZernioPublishAttempt(attemptId: string) {
   };
 }
 
+/** Retry one verified provider Story copy after an explicit staff or editor action. */
+export async function retryFailedStoryAttempt(attemptId: string, workspaceId: string) {
+  await assertPublishingEnabled(workspaceId);
+  const { data: included, error: featureError } = await supabaseAdmin.rpc("has_feature", {
+    _workspace_id: workspaceId, _feature: "can_publish_content",
+  });
+  if (featureError) throw featureError;
+  if (included !== true) throw new Error("Publishing is not included for this workspace.");
+  const { data: attempt, error } = await supabaseAdmin.from("publish_attempts")
+    .select("id,workspace_id,platform,provider,provider_post_id,request_snapshot,status,error_code")
+    .eq("id", attemptId).eq("workspace_id", workspaceId).maybeSingle();
+  if (error) throw error;
+  if (!attempt || attempt.provider !== "zernio" || !attempt.provider_post_id ||
+    attempt.status !== "failed" || attempt.error_code === "unexpected_target" ||
+    !isStoryDestination(attempt.request_snapshot)) {
+    throw new Error("This Story attempt can’t be retried directly.");
+  }
+  const target = readTargetSummary(attempt.request_snapshot);
+  const providerPath = `/posts/${encodeURIComponent(attempt.provider_post_id)}`;
+  const { post } = await zernioRequest<{ post?: ZernioPost }>(providerPath);
+  const actual = post?.platforms?.[0];
+  const actualAccount = typeof actual?.accountId === "string" ? actual.accountId : actual?.accountId?._id ?? actual?.accountId?.id;
+  if (!target || target.platforms.length !== 1 || post?.platforms?.length !== 1 ||
+    actual?.platform !== target.providerPlatform || actualAccount !== target.accountId) {
+    throw new Error("WaveOS couldn’t verify the original Story destination with Zernio.");
+  }
+  const { data: connection, error: connectionError } = await supabaseAdmin.from("social_connections")
+    .select("id").eq("workspace_id", workspaceId).eq("provider", "zernio").eq("platform", attempt.platform)
+    .eq("provider_account_id", target.accountId).eq("connected", true).eq("connection_state", "connected").maybeSingle();
+  if (connectionError) throw connectionError;
+  if (!connection) throw new Error("Reconnect this Story account before retrying.");
+  if (zernioPostResult(post, target.providerPlatform).status !== "failed") {
+    return refreshZernioPublishAttempt(attemptId);
+  }
+  const { data: claim, error: claimError } = await supabaseAdmin.from("publish_attempts")
+    .update({ status: "sending", completed_at: null, attempted_at: new Date().toISOString() })
+    .eq("id", attemptId).eq("workspace_id", workspaceId).eq("status", "failed").select("id").maybeSingle();
+  if (claimError) throw claimError;
+  if (!claim) throw new Error("This Story is already being retried.");
+  try {
+    await zernioRequest(`${providerPath}/retry`, { method: "POST",
+      signal: AbortSignal.timeout(ZERNIO_CREATE_POST_TIMEOUT_MS) });
+    return await refreshZernioPublishAttempt(attemptId);
+  } catch {
+    // The provider may have accepted a timed-out retry. Read its existing post
+    // before offering another attempt, and keep the same provider reference.
+    try {
+      return await refreshZernioPublishAttempt(attemptId);
+    } catch {
+      throw new Error("The retry outcome is still unknown. Refresh provider details before retrying.");
+    }
+  }
+}
+
 function zernioPostResult(post: ZernioPost | undefined, platform: string) {
   const matchingTargets =
     post?.platforms?.filter((entry) => entry.platform === platform) ?? post?.platforms ?? [];
@@ -636,7 +739,7 @@ async function checkDuplicatePublishes(input: {
   if (input.allowDuplicate || input.prepared.length === 0) return [];
   const { data: own, error: ownError } = await supabaseAdmin
     .from("publish_attempts")
-    .select("platform,status")
+    .select("idempotency_key,status")
     .eq("content_item_id", input.contentId)
     .eq("workspace_id", input.workspaceId)
     .in(
@@ -645,9 +748,9 @@ async function checkDuplicatePublishes(input: {
     );
   if (ownError) throw ownError;
   const alreadyPublished = new Set(
-    (own ?? []).filter((row) => row.status === "success").map((row) => row.platform as string),
+    (own ?? []).filter((row) => row.status === "success").map((row) => row.idempotency_key),
   );
-  const candidates = input.prepared.filter((entry) => !alreadyPublished.has(entry.platform));
+  const candidates = input.prepared.filter((entry) => !alreadyPublished.has(entry.idempotencyKey));
   if (candidates.length === 0) return [];
   const { data: prior, error: priorError } = await supabaseAdmin
     .from("publish_attempts")
@@ -662,7 +765,7 @@ async function checkDuplicatePublishes(input: {
   if (priorError) throw priorError;
   return findDuplicatePublishes({
     contentItemId: input.contentId,
-    prepared: candidates,
+    prepared: candidates.map((entry) => ({ ...entry, requestKey: entry.idempotencyKey })),
     prior: (prior ?? []).map((row) => {
       const snapshot = (row.request_snapshot ?? {}) as Record<string, unknown>;
       return {
@@ -707,7 +810,9 @@ async function holdScheduledDuplicate(
   if (!held) return;
   const now = new Date().toISOString();
   for (const match of matches) {
-    const index = preparedVariants.findIndex((entry) => entry.variant.platform === match.platform);
+    const index = preparedVariants.findIndex((entry) =>
+      match.requestKey ? entry.idempotencyKey === match.requestKey : entry.variant.platform === match.platform,
+    );
     const prepared = preparedVariants[index];
     if (!prepared) continue;
     const label = platformDisplayName(match.platform);

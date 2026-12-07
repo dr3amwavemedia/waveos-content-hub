@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useWorkspace } from "@/components/app/workspace-context";
 import { useWorkflowDraft } from "@/hooks/use-workflow-draft";
+import { useSocialConnections } from "@/hooks/use-content";
 import { supabase } from "@/integrations/supabase/client";
 import {
   buildCampaignPlan,
@@ -168,6 +169,20 @@ export function useCampaignManager() {
   const workspaceId = activeWorkspace?.id ?? null;
   const queryClient = useQueryClient();
   const [input, setInput] = useState<CampaignPlanningInput>(DEFAULT_INPUT);
+  const [setup, setSetup] = useState({
+    mode: "manual" as "agent" | "manual",
+    audience: "",
+    success: "",
+    accounts: {} as Record<string, string>,
+  });
+  const socialConnections = useSocialConnections(workspaceId);
+  const connectedAccounts = (socialConnections.data ?? []).filter(
+    (row) => row.provider === "zernio" && row.connected && row.connection_state === "connected" && row.provider_account_id,
+  );
+  const brief = [
+    setup.audience.trim() && `Audience: ${setup.audience.trim()}`,
+    setup.success.trim() && `Success measure: ${setup.success.trim()}`,
+  ].filter(Boolean).join("\n");
   const [preview, setPreview] = useState<CampaignPlanningItem[]>([]);
   const [dirty, setDirty] = useState(false);
   const [autoSaveState, setAutoSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
@@ -279,6 +294,7 @@ export function useCampaignManager() {
       preview: CampaignPlanningItem[];
       campaignCaptionDrafts: Record<string, string>;
       continuedFrom: string | null;
+      setup?: typeof setup;
     };
   };
   const draftPayload: BuilderDraft = {
@@ -290,6 +306,7 @@ export function useCampaignManager() {
       preview,
       campaignCaptionDrafts,
       continuedFrom,
+      setup,
     },
   };
   const workflowDraft = useWorkflowDraft<BuilderDraft>({
@@ -322,6 +339,7 @@ export function useCampaignManager() {
     preview,
     campaignCaptionDrafts,
     continuedFrom,
+    setup,
   ]);
 
   const campaigns = useQuery({
@@ -545,7 +563,7 @@ export function useCampaignManager() {
           platform: item.platform,
           content_pillar: item.pillar,
           working_title: item.workingTitle,
-          copy_brief: item.copyBrief,
+          copy_brief: [item.copyBrief, brief].filter(Boolean).join("\n\n"),
           approval_required: item.approvalRequired,
           status: "draft",
         })),
@@ -603,6 +621,9 @@ export function useCampaignManager() {
             contentPillar: plannedItem?.pillar ?? null,
             captionState: reviewed?.caption.trim() ? "generated_for_review" : "needs_generation",
             campaignBrief: plannedItem?.copyBrief ?? null,
+            campaignAccountId: setup.accounts[plannedItem?.platform ?? ""] ?? null,
+            campaignAudience: setup.audience.trim() || null,
+            campaignSuccessMeasure: setup.success.trim() || null,
             campaignSequence: index + 1,
           },
         };
@@ -632,7 +653,10 @@ export function useCampaignManager() {
             platform,
             enabled: true,
             caption: typeof content.primary_caption === "string" ? content.primary_caption : "",
-            platform_options: metadata.contentFormat === "story" ? { contentType: "story" } : {},
+            platform_options: {
+              ...(metadata.contentFormat === "story" ? { contentType: "story" } : {}),
+              ...(typeof metadata.campaignAccountId === "string" ? { accountIds: [metadata.campaignAccountId] } : {}),
+            },
           },
         ];
       });
@@ -697,6 +721,13 @@ export function useCampaignManager() {
     editRevisionRef.current += 1;
     setInput((current) => ({ ...current, [key]: value }));
     setPreview([]);
+    setDirty(true);
+    setSavedNotice(null);
+  }
+
+  function updateSetup(patch: Partial<typeof setup>) {
+    editRevisionRef.current += 1;
+    setSetup((current) => ({ ...current, ...patch }));
     setDirty(true);
     setSavedNotice(null);
   }
@@ -1040,6 +1071,18 @@ export function useCampaignManager() {
 
   function continueSavedCampaign(campaign: CampaignPlanRow) {
     const linked = campaignContentByPlan.get(campaign.id) ?? [];
+    const firstMetadata = linked[0]?.metadata;
+    const restoredAccounts: Record<string, string> = {};
+    for (const { metadata } of linked) {
+      if (typeof metadata?.platform === "string" && typeof metadata.campaignAccountId === "string")
+        restoredAccounts[metadata.platform] = metadata.campaignAccountId;
+    }
+    setSetup({
+      mode: "manual",
+      audience: typeof firstMetadata?.campaignAudience === "string" ? firstMetadata.campaignAudience : "",
+      success: typeof firstMetadata?.campaignSuccessMeasure === "string" ? firstMetadata.campaignSuccessMeasure : "",
+      accounts: restoredAccounts,
+    });
     const mediaIds = Array.from(
       new Set(linked.flatMap((item) => item.media_asset_ids ?? [])),
     ).slice(0, campaign.max_posts);
@@ -1107,6 +1150,7 @@ export function useCampaignManager() {
           name: input.name,
           goal: input.goal,
           platforms: input.platforms,
+          brief: [brief, `Planned formats: ${input.contentFormats.join(", ")}`].filter(Boolean).join("\n"),
           mediaIds: selectedMediaIds,
           videoFrames,
         },
@@ -1199,6 +1243,7 @@ export function useCampaignManager() {
     setPreview(builder?.preview ?? []);
     setCampaignCaptionDrafts(builder?.campaignCaptionDrafts ?? {});
     setContinuedFrom(builder?.continuedFrom ?? null);
+    setSetup(builder?.setup ?? { mode: "manual", audience: "", success: "", accounts: {} });
     setDirty(false);
   }
 
@@ -1228,6 +1273,7 @@ export function useCampaignManager() {
   function startNewCampaign() {
     setSelectedCampaignId(null);
     setInput(DEFAULT_INPUT);
+    setSetup({ mode: "manual", audience: "", success: "", accounts: {} });
     setSelectedMediaIds([]);
     setCampaignDirection(null);
     setConfirmedMediaIds([]);
@@ -1285,6 +1331,9 @@ export function useCampaignManager() {
 
   return {
     input,
+    setup,
+    updateSetup,
+    connectedAccounts,
     setInput,
     preview,
     setPreview,

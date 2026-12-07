@@ -1,5 +1,5 @@
 import { createFileRoute, redirect, Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, ReceiptText, Plus, FileText, Clock3, Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LockedPreview } from "@/components/app/feature-gate";
@@ -46,7 +46,11 @@ type SalesInvoice = Pick<
 >;
 type WorkspaceName = Pick<
   Database["public"]["Tables"]["workspaces"]["Row"],
-  "id" | "name" | "client_name" | "business_name"
+  "id" | "name" | "client_name" | "business_name" | "data_source"
+>;
+type SubscriptionInvoice = Pick<
+  Database["public"]["Tables"]["workspace_social_subscription_invoices"]["Row"],
+  "id" | "workspace_id" | "invoice_number" | "amount_paid_cents" | "currency" | "stripe_created_at" | "status"
 >;
 type PlanRow = {
   record: BloomRecord;
@@ -55,7 +59,7 @@ type PlanRow = {
   duplicate: boolean;
 };
 const ZONE = "America/New_York";
-type Period = "all" | "day" | "week" | "month" | "year";
+type Period = "all" | "day" | "week" | "month" | "quarter" | "year";
 const OPEN_INVOICE_STATUSES = new Set(["sent", "overdue", "deposit", "unpaid"]);
 const REASONS: Record<string, string> = {
   number: "Matched by invoice number",
@@ -141,6 +145,13 @@ function periodStart(period: Period): string {
   const start = new Date(`${local}T12:00:00Z`);
   if (period === "week") start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
   if (period === "month") start.setUTCDate(1);
+  if (period === "quarter") {
+    const day = start.getUTCDate();
+    start.setUTCDate(1);
+    start.setUTCMonth(start.getUTCMonth() - 3);
+    const lastDay = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0)).getUTCDate();
+    start.setUTCDate(Math.min(day, lastDay));
+  }
   if (period === "year") {
     start.setUTCMonth(0);
     start.setUTCDate(1);
@@ -158,9 +169,13 @@ function PaymentsPage() {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [salesInvoices, setSalesInvoices] = useState<SalesInvoice[]>([]);
   const [workspaceNames, setWorkspaceNames] = useState<WorkspaceName[]>([]);
+  const [subscriptionInvoices, setSubscriptionInvoices] = useState<SubscriptionInvoice[]>([]);
+  const [refreshError, setRefreshError] = useState(false);
+  const [refreshedAt, setRefreshedAt] = useState<string>();
+  const refreshVersion = useRef(0);
   const [loading, setLoading] = useState(true);
   const [truncated, setTruncated] = useState(false);
-  const [period, setPeriod] = useState<Period>("all");
+  const [period, setPeriod] = useState<Period>("quarter");
   const [fileName, setFileName] = useState("");
   const [parsed, setParsed] = useState<ParsedBloomFile | null>(null);
   const [plan, setPlan] = useState<PlanRow[] | null>(null);
@@ -168,24 +183,35 @@ function PaymentsPage() {
   const [mobileView, setMobileView] = useState<"draft" | "outstanding" | "paid" | null>(null);
 
   async function reload() {
+    const version = ++refreshVersion.current;
     setLoading(true);
+    setRefreshError(false);
     const all: Entry[] = [];
     const allInvoices: SalesInvoice[] = [];
-    const workspaceResult = await supabase
-      .from("workspaces")
-      .select("id,name,client_name,business_name");
-    if (workspaceResult.error) toast.error(`Could not load client names: ${workspaceResult.error.message}`);
-    else setWorkspaceNames(workspaceResult.data ?? []);
+    const allSubscriptions: SubscriptionInvoice[] = [];
+    const workspaces: WorkspaceName[] = [];
+    function failed() {
+      if (version !== refreshVersion.current) return;
+      setRefreshError(true);
+      setLoading(false);
+    }
+    for (let offset = 0; offset < 20000; offset += 1000) {
+      const { data, error } = await supabase
+        .from("workspaces")
+        .select("id,name,client_name,business_name,data_source")
+        .order("id")
+        .range(offset, offset + 999);
+      if (error) return failed();
+      workspaces.push(...data);
+      if (data.length < 1000) break;
+    }
     for (let offset = 0; offset < 20000; offset += 1000) {
       const { data, error } = await supabase
         .from("payment_ledger")
         .select("*")
         .order("occurred_at", { ascending: false })
         .range(offset, offset + 999);
-      if (error) {
-        toast.error(error.message);
-        break;
-      }
+      if (error) return failed();
       all.push(...(data ?? []));
       if ((data ?? []).length < 1000) break;
     }
@@ -195,16 +221,29 @@ function PaymentsPage() {
         .select("id,workspace_id,number,description,amount_cents,amount_paid_cents,currency,status,issued_at,due_at,billing_month,paid_at")
         .order("issued_at", { ascending: false })
         .range(offset, offset + 999);
-      if (error) {
-        toast.error(`Could not load invoice sales: ${error.message}`);
-        break;
-      }
+      if (error) return failed();
       allInvoices.push(...(data ?? []));
       if ((data ?? []).length < 1000) break;
     }
-    setTruncated(all.length >= 20000 || allInvoices.length >= 20000);
+    for (let offset = 0; offset < 20000; offset += 1000) {
+      const { data, error } = await supabase
+        .from("workspace_social_subscription_invoices")
+        .select("id,workspace_id,invoice_number,amount_paid_cents,currency,stripe_created_at,status")
+        .order("stripe_created_at", { ascending: false, nullsFirst: false })
+        .order("id")
+        .range(offset, offset + 999);
+      if (error) return failed();
+      allSubscriptions.push(...data);
+      if (data.length < 1000) break;
+    }
+    if (version !== refreshVersion.current) return;
+    setTruncated([all, allInvoices, allSubscriptions, workspaces].some((rows) => rows.length >= 20000));
+    setWorkspaceNames(workspaces);
     setEntries(all);
-    setSalesInvoices(allInvoices);
+    const sourceById = new Map(workspaces.map((workspace) => [workspace.id, workspace.data_source]));
+    setSalesInvoices(allInvoices.filter((invoice) => sourceById.get(invoice.workspace_id) === "client_data"));
+    setSubscriptionInvoices(allSubscriptions.filter((invoice) => sourceById.get(invoice.workspace_id) === "os_data"));
+    setRefreshedAt(new Date().toISOString());
     setLoading(false);
   }
   useEffect(() => {
@@ -221,13 +260,25 @@ function PaymentsPage() {
         { event: "*", schema: "public", table: "payment_ledger" },
         () => void reload(),
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "workspace_social_subscription_invoices" },
+        () => void reload(),
+      )
       .subscribe();
     return () => {
+      refreshVersion.current++;
       void supabase.removeChannel(channel);
     };
   }, []);
 
-  const posted = entries.filter((entry) => entry.status === "posted" && entry.currency === "USD");
+  const invoiceById = new Map(salesInvoices.map((invoice) => [invoice.id, invoice]));
+  const clientWorkspaceIds = new Set(
+    workspaceNames.filter((workspace) => workspace.data_source === "client_data").map((workspace) => workspace.id),
+  );
+  const isClientEntry = (entry: Entry) =>
+    entry.workspace_id ? clientWorkspaceIds.has(entry.workspace_id) : Boolean(entry.invoice_id && invoiceById.has(entry.invoice_id));
+  const posted = entries.filter((entry) => entry.status === "posted" && entry.currency === "USD" && isClientEntry(entry));
   const start = periodStart(period);
   const end = periodEnd(period);
   const today = dateKey(new Date().toISOString());
@@ -272,12 +323,19 @@ function PaymentsPage() {
       workspace.client_name || workspace.business_name || workspace.name,
     ]),
   );
-  const invoiceById = new Map(salesInvoices.map((invoice) => [invoice.id, invoice]));
-  /** Every recorded transaction: card payments, automatic charges, imports and refunds. */
+  const subscriptionsInPeriod = subscriptionInvoices.filter((invoice) =>
+    invoice.stripe_created_at && invoice.status === "paid" && invoice.amount_paid_cents > 0 &&
+    dateKey(invoice.stripe_created_at) >= start && dateKey(invoice.stripe_created_at) <= today,
+  );
+  const subscriptionUsd = subscriptionsInPeriod
+    .filter((invoice) => invoice.currency.toUpperCase() === "USD")
+    .reduce((total, invoice) => total + invoice.amount_paid_cents, 0);
+  /** Recorded Dream Wave payments and refunds for the selected period. */
   const recentTransactions = entries
     .filter(
       (entry) =>
-        entry.status === "posted" && (entry.kind === "payment" || entry.kind === "refund"),
+        entry.status === "posted" && (entry.kind === "payment" || entry.kind === "refund") &&
+        isClientEntry(entry) && dateKey(entry.occurred_at) >= start && dateKey(entry.occurred_at) <= today,
     )
     .sort((a, b) => new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime())
     .slice(0, 15);
@@ -288,7 +346,7 @@ function PaymentsPage() {
       if (entry.kind !== "payment" && entry.kind !== "refund") return;
       const day = dateKey(entry.occurred_at);
       const key =
-        period === "year" || period === "all"
+        period === "year" || period === "all" || period === "quarter"
           ? day.slice(0, 7)
           : period === "month"
             ? day.slice(5)
@@ -302,7 +360,7 @@ function PaymentsPage() {
       const expectedDate = invoice.due_at ?? invoice.billing_month ?? invoice.issued_at;
       const day = dateKey(expectedDate);
       const key =
-        period === "year" || period === "all"
+        period === "year" || period === "all" || period === "quarter"
           ? day.slice(0, 7)
           : period === "month"
             ? day.slice(5)
@@ -336,7 +394,7 @@ function PaymentsPage() {
     }
     return rows.slice(-31).map(([key, values]) => ({
       label:
-        period === "year" || period === "all"
+        period === "year" || period === "all" || period === "quarter"
           ? new Intl.DateTimeFormat("en-US", {
               month: "short",
               year: period === "all" ? "2-digit" : undefined,
@@ -515,6 +573,13 @@ function PaymentsPage() {
             use Sarasota dates.
           </p>
         </header>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
+          <p role="status">
+            {refreshError ? "Refresh failed. " : ""}
+            {refreshedAt ? `Last refreshed ${new Date(refreshedAt).toLocaleString()}` : loading ? "Loading payment records…" : "Payment records are unavailable."}
+          </p>
+          <Button variant="outline" disabled={loading} onClick={() => void reload()}>Refresh records</Button>
+        </div>
         <section className="space-y-4 sm:hidden">
           <div className="grid grid-cols-2 gap-3">
             <Button asChild className="min-h-14 flex-row gap-2 rounded-xl"><Link to="/clients"><Plus />Create Invoice</Link></Button>
@@ -535,17 +600,18 @@ function PaymentsPage() {
           <div className="flex flex-col gap-5 border-b border-border/70 p-4 sm:p-6 lg:flex-row lg:items-center lg:justify-between">
             <div>
               <p className="text-sm font-medium text-primary">Financial overview</p>
-              <h2 className="mt-1 text-xl font-semibold">Sales and cash performance</h2>
+              <h2 className="mt-1 text-xl font-semibold">Dream Wave client payments</h2>
             </div>
             <div className="grid w-full grid-cols-3 gap-1 rounded-xl border border-border bg-background/70 p-1 sm:flex sm:w-fit sm:flex-wrap">
-              {(["year", "all", "month", "week", "day"] as const).map((name) => (
+              {(["quarter", "year", "all", "month", "week", "day"] as const).map((name) => (
                 <button
                   key={name}
                   type="button"
+                  aria-pressed={period === name}
                   onClick={() => setPeriod(name)}
                   className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium capitalize transition sm:px-4 ${period === name ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}
                 >
-                  {name === "all" ? "All time" : name}
+                  {name === "all" ? "All time" : name === "quarter" ? "Last 3 months" : name}
                 </button>
               ))}
             </div>
@@ -568,7 +634,7 @@ function PaymentsPage() {
                 <p
                   className={`mt-2 break-words text-xl font-semibold tracking-tight sm:text-2xl ${color}`}
                 >
-                  {loading ? "Loading…" : value}
+                  {!refreshedAt ? (loading ? "Loading…" : "Unavailable") : value}
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground">{detail}</p>
               </div>
@@ -578,7 +644,7 @@ function PaymentsPage() {
             <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
               <div>
                 <h3 className="font-semibold">
-                  Cash flow by {period === "year" || period === "all" ? "month" : "day"}
+                  Cash flow by {period === "year" || period === "all" || period === "quarter" ? "month" : "day"}
                 </h3>
                 <p className="mt-1 text-sm text-muted-foreground">
                   Green is collected, red is refunded, and purple is expected from open invoices.
@@ -658,7 +724,7 @@ function PaymentsPage() {
             <div>
               <p className="text-sm font-medium text-emerald-400">Latest activity</p>
               <h2 className="mt-1 text-xl font-semibold">Recent invoice payments</h2>
-              <p className="mt-1 hidden text-sm text-muted-foreground sm:block">Every recorded transaction appears here automatically.</p>
+              <p className="mt-1 text-sm text-muted-foreground">Posted Dream Wave client payments and refunds in the selected period.</p>
             </div>
             <div className="inline-flex w-fit items-center gap-2 rounded-full bg-emerald-500/10 px-3 py-1 text-sm font-medium text-emerald-400">
               <CheckCircle2 className="h-4 w-4" /> {recentTransactions.length} recent
@@ -723,6 +789,29 @@ function PaymentsPage() {
             <div className="p-8 text-center text-sm text-muted-foreground">
               Recorded payments will appear here.
             </div>
+          )}
+        </section>
+        <section aria-labelledby="waveos-subscription-revenue" className="space-y-3 rounded-2xl border border-border bg-card p-4 sm:p-6">
+          <h2 id="waveos-subscription-revenue" className="text-xl font-semibold">WaveOS app revenue</h2>
+          <p className="text-2xl font-semibold">
+            {refreshedAt ? money(subscriptionUsd) : loading ? "Loading…" : "Unavailable"}
+          </p>
+          <p className="text-sm text-muted-foreground">USD paid on Stripe subscription invoices issued in the selected period.</p>
+          {subscriptionsInPeriod.length > 0 && <ol className="divide-y divide-border">
+            {subscriptionsInPeriod.slice(0, 15).map((invoice) => (
+              <li key={invoice.id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
+                <div>
+                  <p className="font-medium">{workspaceNameById.get(invoice.workspace_id) ?? "WaveOS account"}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {invoice.invoice_number ?? "Subscription invoice"} · Issued {dateKey(invoice.stripe_created_at!)}
+                  </p>
+                </div>
+                <span>{new Intl.NumberFormat("en-US", { style: "currency", currency: invoice.currency.toUpperCase() }).format(invoice.amount_paid_cents / 100)}</span>
+              </li>
+            ))}
+          </ol>}
+          {refreshedAt && subscriptionsInPeriod.length === 0 && (
+            <p className="text-sm text-muted-foreground">No paid subscription invoices were issued in this period.</p>
           )}
         </section>
         <section className="rounded-2xl border border-border bg-card p-4 sm:p-6">

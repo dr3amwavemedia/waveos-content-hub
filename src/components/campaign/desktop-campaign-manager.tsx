@@ -1,4 +1,5 @@
 import { CampaignPerformancePanel } from "@/components/performance/campaign-performance-panel";
+import { CampaignDraftSetup } from "@/components/campaign/campaign-draft-setup";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import {
@@ -964,6 +965,7 @@ export function DesktopCampaignManager({ controller }: { controller: CampaignMan
           className="scroll-mt-24 space-y-5 sm:surface-card sm:p-6"
         >
           <MobileWorkflowSteps steps={mobileSteps} step={mobileStep} onChange={setMobileStep} />
+          <CampaignDraftSetup controller={controller} />
           <div className="grid gap-4 sm:grid-cols-2">
             <MobileWorkflowSection active={mobileStep === 0}>
               <Field label="Campaign name">

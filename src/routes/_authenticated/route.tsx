@@ -13,6 +13,7 @@ const TEAM_ALLOWED_ROUTES = [
   "/crm",
   "/approvals",
   "/vision-studio",
+  "/projects",
 ];
 const OUTLOOK_INTEGRATIONS_ENABLED = false;
 const CREW_ALLOWED_ROUTES = [
@@ -22,6 +23,7 @@ const CREW_ALLOWED_ROUTES = [
   "/calendar",
   "/content",
   "/deliveries",
+  "/projects",
 ];
 const MEDIA_MANAGER_ALLOWED_ROUTES = [
   ...TEAM_ALLOWED_ROUTES,

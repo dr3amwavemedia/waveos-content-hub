@@ -18,7 +18,7 @@ import { useWorkspace } from "@/components/app/workspace-context";
 import { PLATFORM_LABEL, type SocialPlatform } from "@/hooks/use-content";
 import { cn } from "@/lib/utils";
 import { formatInTimeZone } from "@/lib/date-time";
-import { refreshPublishAttemptDetails, unpublishPublishAttempt } from "@/lib/publish.functions";
+import { refreshPublishAttemptDetails, retryStoryDestination, unpublishPublishAttempt } from "@/lib/publish.functions";
 import { failureGuidance, hasProviderReference } from "@/lib/publish-failure-guidance";
 import {
   isUnpublishConfirmation,
@@ -28,6 +28,7 @@ import {
 } from "@/lib/published-post-management";
 import type { Database } from "@/integrations/supabase/types";
 import { readTargetSummary, TARGET_LABELS } from "@/lib/publish-targets";
+import { isStoryDestination } from "@/lib/post-story-destination";
 
 export type PublishAttempt = Database["public"]["Tables"]["publish_attempts"]["Row"];
 
@@ -47,7 +48,7 @@ function sentTargets(snapshot: unknown) {
 }
 
 const platformLabel = (attempt: PublishAttempt) =>
-  PLATFORM_LABEL[attempt.platform as SocialPlatform] ?? attempt.platform;
+  `${PLATFORM_LABEL[attempt.platform as SocialPlatform] ?? attempt.platform}${isStoryDestination(attempt.request_snapshot) ? " Story" : ""}`;
 
 /** Chip for one network's result. Published and failed results open the dialog. */
 export function PublishAttemptChip({
@@ -145,6 +146,7 @@ export function PublishAttemptDialog({
   const platform = platformLabel(attempt);
   const queryClient = useQueryClient();
   const refreshAttempt = useServerFn(refreshPublishAttemptDetails);
+  const retryStory = useServerFn(retryStoryDestination);
   const unpublish = useServerFn(unpublishPublishAttempt);
   const [refreshing, setRefreshing] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -155,6 +157,8 @@ export function PublishAttemptDialog({
   const hasReference = hasProviderReference(attempt);
   const sentTo = sentTargets(attempt.request_snapshot);
   const isFailure = attempt.status === "failed";
+  const canRetryStory = isFailure && hasReference && attempt.error_code !== "unexpected_target" &&
+    isStoryDestination(attempt.request_snapshot) && Boolean(readTargetSummary(attempt.request_snapshot));
   const formatTime = (value: string) =>
     `${formatInTimeZone(value, timeZone, { dateStyle: "medium", timeStyle: "short" })} ${timeZone}`;
 
@@ -178,6 +182,23 @@ export function PublishAttemptDialog({
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not refresh provider details.");
     } finally {
+      setRefreshing(false);
+    }
+  }
+
+  async function handleRetryStory() {
+    if (refreshing || !window.confirm(`Retry only this failed ${platform}?`)) return;
+    setRefreshing(true);
+    try {
+      const result = await retryStory({ data: { attemptId: attempt.id } });
+      if (result.status === "failed") toast.error(result.errorMessage ?? "The Story still needs attention.");
+      else toast.success(result.status === "success" ? "Story published." : "Story retry is processing.");
+      onClose();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "The Story couldn’t be retried.");
+    } finally {
+      void queryClient.invalidateQueries({ queryKey: ["publish-attempts"] });
+      void queryClient.invalidateQueries({ queryKey: ["content-items"] });
       setRefreshing(false);
     }
   }
@@ -365,6 +386,12 @@ export function PublishAttemptDialog({
                 Refresh provider details
               </button>
             )}
+            {canRetryStory && (
+              <button type="button" onClick={() => void handleRetryStory()} disabled={refreshing}
+                className="min-h-11 rounded-full bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-60">
+                Retry Story
+              </button>
+            )}
             {isFailure && (
               <Link
                 to="/social"
@@ -395,7 +422,7 @@ export function PublishAttemptDialog({
                 Open on {platform}
               </a>
             )}
-            {isFailure && (
+            {isFailure && !canRetryStory && (
               <Link
                 to="/create"
                 search={{ id: attempt.content_item_id }}
