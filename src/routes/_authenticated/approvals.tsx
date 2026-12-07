@@ -388,7 +388,6 @@ function ApprovalDetail({
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const noteId = useId();
-  const [ripple, setRipple] = useState<{ x: number; y: number } | null>(null);
   const role = activeWorkspace?.role;
   const canDecide = item.status === "in_review" || item.status === "changes_requested";
   const canApprove = Boolean(
@@ -526,24 +525,9 @@ function ApprovalDetail({
           <div className="grid gap-2 sm:flex sm:flex-wrap" aria-busy={saving}>
             <button
               disabled={saving}
-              onClick={(event) => {
-                const rect = event.currentTarget.getBoundingClientRect();
-                setRipple({
-                  x: event.detail ? event.clientX - rect.left : rect.width / 2,
-                  y: event.detail ? event.clientY - rect.top : rect.height / 2,
-                });
-                void act("approved");
-              }}
-              className="relative isolate inline-flex min-h-11 items-center justify-center gap-2 overflow-hidden rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-70"
+              onClick={() => void act("approved")}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-70"
             >
-              {ripple && (
-                <span
-                  aria-hidden="true"
-                  className="approval-ripple"
-                  style={{ left: ripple.x, top: ripple.y }}
-                  onAnimationEnd={() => setRipple(null)}
-                />
-              )}
               <ThumbsUp className="h-4 w-4" />{" "}
               {requestedAction === "schedule" ? "Approve & schedule" : "Approve & publish"}
             </button>

@@ -6,6 +6,7 @@ const workspaceId = "00000000-0000-4000-8000-000000000002";
 const contentId = "00000000-0000-4000-8000-000000000003";
 const appWorkspaceId = "00000000-0000-4000-8000-000000000004";
 const projectId = "00000000-0000-4000-8000-000000000005";
+const pressRipple = ".waveos-press-ripple";
 const postTitle = "Fixture approval";
 const clientName = "Fixture client";
 
@@ -14,6 +15,7 @@ async function useFixture(page: Page) {
   let active = true;
   let rejectDecision = true;
   let projectNotes: { id: string; body: string; visibility: string }[] = [];
+  const workflowDrafts = new Map<string, Record<string, unknown>>();
   const user = { id: userId, email: "fixture@example.invalid", aud: "authenticated" };
   const workspace = {
     id: workspaceId,
@@ -84,6 +86,34 @@ async function useFixture(page: Page) {
       }
     }
     const today = new Date().toISOString();
+    if (path === "/rest/v1/workflow_drafts") {
+      const method = request.method();
+      if (method === "POST") {
+        const draft = request.postDataJSON();
+        body = { ...draft, id: draft.entity_id, updated_at: today };
+        workflowDrafts.set(draft.entity_id, body as Record<string, unknown>);
+      } else {
+        const id = (url.searchParams.get("entity_id") ?? url.searchParams.get("id"))?.replace(/^eq\./, "") ?? "";
+        const draft = workflowDrafts.get(id);
+        if (method === "PATCH" && draft) {
+          body = { ...draft, ...request.postDataJSON(), updated_at: today };
+          workflowDrafts.set(id, body as Record<string, unknown>);
+        } else {
+          body = draft ?? null;
+        }
+      }
+    }
+    if (path === "/rest/v1/social_connections") {
+      body = [{
+        id: "fixture-instagram",
+        provider_account_id: "fixture-instagram-account",
+        display_name: "Fixture Instagram",
+        platform: "instagram",
+        provider: "zernio",
+        connected: true,
+        connection_state: "connected",
+      }];
+    }
     if (path === "/rest/v1/payment_ledger") {
       body = [
         {
@@ -201,6 +231,29 @@ test.describe("iPhone 15 Pro browser dimensions", () => {
   const { defaultBrowserType: _browser, ...iphone } = devices["iPhone 15 Pro"];
   test.use({ ...iphone, reducedMotion: "reduce" });
 
+  test("continues a My Agent campaign manually before choosing media and reopens the same draft", async ({ page }) => {
+    await useFixture(page);
+    await page.goto("/my-agent");
+    await page.getByPlaceholder("Message My Agent…").fill("Create a campaign to improve brand awareness");
+    await page.getByRole("button", { name: "Send message" }).click();
+    await page.getByPlaceholder("Campaign name", { exact: true }).fill("Fixture awareness campaign");
+    await page.getByRole("button", { name: "Continue in Campaign Manager" }).click();
+    await expect(page).toHaveURL(/\/campaigns\?draft=/);
+    await expect(page.getByLabel("Campaign name", { exact: true })).toHaveValue("Fixture awareness campaign");
+    await expect(page.getByRole("button", { name: "Brand Awareness", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "Build manually", exact: true })).toHaveAttribute("aria-pressed", "true");
+
+    await page.getByLabel("Who should this reach?").fill("Local creative teams");
+    await page.getByLabel("How will you measure success?").fill("Qualified inquiries");
+    const account = page.getByLabel("Instagram account");
+    await account.selectOption("fixture-instagram-account");
+    await expect(page.getByText("Draft saved", { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(page.getByLabel("Who should this reach?")).toHaveValue("Local creative teams");
+    await expect(page.getByLabel("How will you measure success?")).toHaveValue("Qualified inquiries");
+    await expect(account).toHaveValue("fixture-instagram-account");
+  });
+
   test("opens approval detail, reports failed save, then confirms a successful retry", async ({
     page,
   }) => {
@@ -223,12 +276,54 @@ test.describe("iPhone 15 Pro browser dimensions", () => {
     await approve.click();
     await expect(page.getByText("The decision couldn’t be saved. Try again.")).toBeVisible();
     await expect(page.getByText("Approval saved. Post scheduled.")).toBeHidden();
-    await expect(page.locator(".approval-ripple")).toBeHidden();
+    await expect(page.locator(pressRipple)).toHaveCount(0);
     await approve.click();
     await expect(
       page.getByRole("status").filter({ hasText: "Approval saved. Post scheduled." }),
     ).toBeVisible();
     await expect(queue).toBeVisible();
+  });
+});
+
+test("ripples once at the desktop pointer or keyboard press and respects reduced motion", async ({ page }) => {
+  await useFixture(page);
+  await page.goto("/payments");
+  const period = page.getByRole("button", { name: "Last 3 months", exact: true });
+  const ripple = page.locator(pressRipple);
+  const rect = await period.boundingBox();
+  expect(rect).not.toBeNull();
+  await page.mouse.click(rect!.x + 8, rect!.y + 6);
+  await expect(ripple).toHaveCount(1);
+  const pointerStart = await ripple.locator("span").evaluate((ring) => parseFloat(ring.style.left));
+  expect(Math.abs(pointerStart - 8)).toBeLessThan(1);
+  await expect(ripple).toHaveCount(0);
+  await period.press("Space");
+  await expect(ripple).toHaveCount(1);
+  expect(await ripple.locator("span").evaluate((ring) => parseFloat(ring.style.left))).toBeCloseTo(rect!.width / 2, 0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(ripple).toHaveCount(0);
+  await period.click();
+  await expect(ripple).toHaveCount(0);
+});
+
+test.describe("touch button feedback", () => {
+  const { defaultBrowserType: _browser, ...iphone } = devices["iPhone 15 Pro"];
+  test.use(iphone);
+
+  test("ripples on a raw mobile button and skips the disabled Back control", async ({ page }) => {
+    await useFixture(page);
+    await page.goto("/campaigns");
+    const disabled = page.getByRole("button", { name: "Back", exact: true });
+    await expect(disabled).toBeDisabled();
+    await disabled.scrollIntoViewIfNeeded();
+    const back = await disabled.boundingBox();
+    expect(back).not.toBeNull();
+    await page.touchscreen.tap(back!.x + back!.width / 2, back!.y + back!.height / 2);
+    await expect(page.locator(pressRipple)).toHaveCount(0);
+    await page.goto("/approvals");
+    await page.getByRole("button", { name: "All posts", exact: true }).tap();
+    await expect(page.locator(pressRipple)).toHaveCount(1);
+    await expect(page.locator(pressRipple)).toHaveCount(0);
   });
 });
 

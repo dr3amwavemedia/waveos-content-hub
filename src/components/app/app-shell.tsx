@@ -704,6 +704,7 @@ function Shell({ children }: { children: ReactNode }) {
                   <Link
                     key={to}
                     to={to}
+                    data-button-press
                     className="flex min-h-14 items-center gap-3 rounded-2xl border border-border bg-elevated px-3 text-sm font-medium text-foreground"
                   >
                     <Icon className="h-5 w-5 text-primary" />
@@ -803,6 +804,7 @@ function NavGroup({ items, className }: { items: NavItem[]; className?: string }
             <Link
               to={item.to}
               hash={item.hash}
+              data-button-press
               className={cn(
                 "group flex min-h-12 items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all",
                 active
@@ -939,6 +941,7 @@ function MobileAdminNav({ items, onNavigate }: { items: NavItem[]; onNavigate: (
                         to={item.to}
                         hash={item.hash}
                         onClick={onNavigate}
+                        data-button-press
                         className={cn(
                           "grid min-h-10 min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium leading-tight transition-colors",
                           active
@@ -969,6 +972,7 @@ function MobileNavLink({ item }: { item: NavItem }) {
     <Link
       to={item.to}
       hash={item.hash}
+      data-button-press
       className={cn(
         "flex min-h-14 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1.5 py-2 text-[10px] font-semibold",
         active ? "text-primary" : "text-muted-foreground",

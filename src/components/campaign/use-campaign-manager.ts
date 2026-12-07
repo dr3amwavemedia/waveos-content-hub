@@ -3,7 +3,7 @@
  * existing desktop layout, so presentation changes never fork business logic.
  */
 import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useWorkspace } from "@/components/app/workspace-context";
@@ -164,7 +164,29 @@ export type AnalysisProgress = {
   assetCount: number;
 };
 
-export function useCampaignManager() {
+export function agentCampaignHandoffPayload(
+  campaign: Pick<CampaignPlanningInput, "name" | "goal" | "platforms" | "maxPosts"> & { durationDays: number },
+  mediaIds: string[],
+) {
+  const { durationDays, ...planning } = campaign;
+  return {
+    ...DEFAULT_INPUT,
+    ...planning,
+    startDate: dateOffset(1),
+    endDate: dateOffset(durationDays),
+    builder: {
+      selectedMediaIds: mediaIds,
+      confirmedMediaIds: [],
+      campaignDirection: null,
+      preview: [],
+      campaignCaptionDrafts: {},
+      continuedFrom: null,
+      setup: { mode: "manual" as const, audience: "", success: "", accounts: {} },
+    },
+  };
+}
+
+export function useCampaignManager(draftId?: string, leaveDraft?: () => void) {
   const { activeWorkspace } = useWorkspace();
   const workspaceId = activeWorkspace?.id ?? null;
   const queryClient = useQueryClient();
@@ -309,38 +331,60 @@ export function useCampaignManager() {
       setup,
     },
   };
+  // Read the same serialized content Supabase writes, even when the route
+  // recreates an equivalent object while data elsewhere on the page loads.
+  const draftContent = dirty ? JSON.stringify(draftPayload) : "";
   const workflowDraft = useWorkflowDraft<BuilderDraft>({
     workspaceId,
     workflowKey: "campaign-manager",
+    entityId: draftId,
   });
   const autoSaveDraft = workflowDraft.save.mutateAsync;
+  const applyServerDraft = useCallback((restored: BuilderDraft | undefined) => {
+    if (!restored) return;
+    const { builder, ...planning } = restored;
+    setInput(planning);
+    setSelectedMediaIds(builder?.selectedMediaIds ?? []);
+    setConfirmedMediaIds(builder?.confirmedMediaIds ?? []);
+    setCampaignDirection(builder?.campaignDirection ?? null);
+    setPreview(builder?.preview ?? []);
+    setCampaignCaptionDrafts(builder?.campaignCaptionDrafts ?? {});
+    setContinuedFrom(builder?.continuedFrom ?? null);
+    setSetup(builder?.setup ?? { mode: "manual", audience: "", success: "", accounts: {} });
+    setDirty(false);
+  }, []);
+  const openedDraft = useRef<string>(null);
+  const [handoffReady, setHandoffReady] = useState(false);
 
   useEffect(() => {
-    if (!dirty || !workspaceId) return;
+    const row = workflowDraft.data;
+    if (!draftId || !row || openedDraft.current === row.id) return;
+    openedDraft.current = row.id;
+    applyServerDraft(row.payload);
+    setHandoffReady(true);
+  }, [applyServerDraft, draftId, workflowDraft.data]);
+
+  const saveLatestDraft = useEffectEvent(async (revision: number) => {
+    try {
+      await autoSaveDraft(draftPayload);
+      if (editRevisionRef.current === revision) {
+        setDirty(false);
+        setAutoSaveState("saved");
+      }
+    } catch {
+      if (editRevisionRef.current === revision) setAutoSaveState("error");
+    }
+  });
+
+  useEffect(() => {
+    if (!draftContent || !workspaceId) return;
     const revision = editRevisionRef.current;
-    setAutoSaveState("saving");
     const timer = window.setTimeout(() => {
-      void autoSaveDraft(draftPayload)
-        .then(() => {
-          if (editRevisionRef.current === revision) setDirty(false);
-          setAutoSaveState("saved");
-        })
-        .catch(() => setAutoSaveState("error"));
+      setAutoSaveState("saving");
+      void saveLatestDraft(revision);
     }, 900);
     return () => window.clearTimeout(timer);
-  }, [
-    autoSaveDraft,
-    dirty,
-    input,
-    workspaceId,
-    selectedMediaIds,
-    confirmedMediaIds,
-    campaignDirection,
-    preview,
-    campaignCaptionDrafts,
-    continuedFrom,
-    setup,
-  ]);
+  }, [draftContent, workspaceId]);
 
   const campaigns = useQuery({
     queryKey: ["campaign-plans", workspaceId],
@@ -1233,18 +1277,7 @@ export function useCampaignManager() {
   }
 
   function restoreServerDraft() {
-    const restored = workflowDraft.data?.payload;
-    if (!restored) return;
-    const { builder, ...planning } = restored;
-    setInput(planning);
-    setSelectedMediaIds(builder?.selectedMediaIds ?? []);
-    setConfirmedMediaIds(builder?.confirmedMediaIds ?? []);
-    setCampaignDirection(builder?.campaignDirection ?? null);
-    setPreview(builder?.preview ?? []);
-    setCampaignCaptionDrafts(builder?.campaignCaptionDrafts ?? {});
-    setContinuedFrom(builder?.continuedFrom ?? null);
-    setSetup(builder?.setup ?? { mode: "manual", audience: "", success: "", accounts: {} });
-    setDirty(false);
+    applyServerDraft(workflowDraft.data?.payload);
   }
 
   function generatePlan() {
@@ -1271,6 +1304,10 @@ export function useCampaignManager() {
   }
 
   function startNewCampaign() {
+    if (draftId) {
+      leaveDraft?.();
+      return;
+    }
     setSelectedCampaignId(null);
     setInput(DEFAULT_INPUT);
     setSetup({ mode: "manual", audience: "", success: "", accounts: {} });
@@ -1332,6 +1369,7 @@ export function useCampaignManager() {
   return {
     input,
     setup,
+    handoffReady,
     updateSetup,
     connectedAccounts,
     setInput,

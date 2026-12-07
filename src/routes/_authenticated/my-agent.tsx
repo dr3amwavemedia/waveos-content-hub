@@ -53,6 +53,8 @@ import { analyzeSeoGrowth } from "@/lib/seo-growth.functions";
 import { useMediaAssets, useMediaFolders, useUploadAsset } from "@/hooks/use-media";
 import { cn } from "@/lib/utils";
 import { usePermissions } from "@/hooks/use-permissions";
+import { useWorkflowDraft } from "@/hooks/use-workflow-draft";
+import { agentCampaignHandoffPayload } from "@/components/campaign/use-campaign-manager";
 import { zonedDateTimeToIso } from "@/lib/date-time";
 
 type AgentMessage = {
@@ -356,6 +358,12 @@ function MyAgentPage() {
     maxPosts: 8,
     platforms: ["instagram"],
   });
+  const [campaignHandoffId, setCampaignHandoffId] = useState<string>();
+  const campaignHandoff = useWorkflowDraft<ReturnType<typeof agentCampaignHandoffPayload>>({
+    workspaceId: campaignHandoffId ? workspaceId : null,
+    workflowKey: "campaign-manager",
+    entityId: campaignHandoffId,
+  });
   const [postStep, setPostStep] = useState(0);
   const [postDraft, setPostDraft] = useState<AgentPostDraft>({
     idea: "",
@@ -483,6 +491,7 @@ function MyAgentPage() {
     setDraft("");
     setToolError(null);
     setCampaignSaved(null);
+    setCampaignHandoffId(crypto.randomUUID());
     setCampaignStep(0);
     setCampaignDraft({
       name: "",
@@ -494,6 +503,17 @@ function MyAgentPage() {
     setCampaignMediaFolderId(null);
     setCampaignMediaIds([]);
     setActiveTool("campaign");
+  }
+
+  async function continueCampaignManually() {
+    if (!campaignHandoffId || !campaignHandoff.isSuccess || campaignHandoff.save.isPending) return;
+    setToolError(null);
+    try {
+      await campaignHandoff.save.mutateAsync(agentCampaignHandoffPayload(campaignDraft, campaignMediaIds));
+      await navigate({ to: "/campaigns", search: { draft: campaignHandoffId } });
+    } catch {
+      setToolError("Your campaign draft could not be saved. Try again to continue in Campaign Manager.");
+    }
   }
 
   function startPostBuilder(prompt?: string, mediaAssetIds = agentPickedMedia, idea = "") {
@@ -1734,6 +1754,23 @@ function MyAgentPage() {
                       </Button>
                     </div>
                   </div>
+                )}
+                {campaignStep < 6 && campaignDraft.name.trim() && permissions.can("can_use_campaign_manager") && (
+                  <Button
+                    variant="outline"
+                    className="mt-4 min-h-11"
+                    disabled={campaignHandoff.isPending || campaignHandoff.save.isPending || toolBusy}
+                    onClick={() => {
+                      if (campaignHandoff.isError) {
+                        setToolError("Draft storage could not be reached. Retry once it is available.");
+                        void campaignHandoff.refetch();
+                        return;
+                      }
+                      void continueCampaignManually();
+                    }}
+                  >
+                    {campaignHandoff.save.isPending ? "Saving campaign draft…" : "Continue in Campaign Manager"}
+                  </Button>
                 )}
                 {toolError && <p className="mt-3 text-xs text-amber-200">{toolError}</p>}
               </section>

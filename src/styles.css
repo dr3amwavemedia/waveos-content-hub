@@ -464,26 +464,30 @@ html {
   }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .approval-ripple {
-    position: absolute;
-    pointer-events: none;
-    width: 1.5rem;
-    aspect-ratio: 1;
-    border: 1px solid currentColor;
-    border-radius: 50%;
-    box-shadow: 0 0 0 4px color-mix(in oklab, currentColor 20%, transparent);
-    animation: approval-ripple 600ms ease-out forwards;
-  }
+.waveos-press-ripple {
+  position: fixed;
+  z-index: 2147483647;
+  display: block;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.waveos-press-ripple > span {
+  position: absolute;
+  aspect-ratio: 1;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  box-shadow: 0 0 0 4px color-mix(in oklab, currentColor 20%, transparent);
+  animation: waveos-press-ripple 560ms ease-out both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .approval-ripple { display: none; }
+  .waveos-press-ripple { display: none; }
 }
 
-@keyframes approval-ripple {
-  from { opacity: 0.45; transform: translate(-50%, -50%) scale(0.25); }
-  to { opacity: 0; transform: translate(-50%, -50%) scale(6); }
+@keyframes waveos-press-ripple {
+  from { opacity: 0.45; transform: translate(-50%, -50%) scale(0.08); }
+  to { opacity: 0; transform: translate(-50%, -50%) scale(1); }
 }
 
 body {
