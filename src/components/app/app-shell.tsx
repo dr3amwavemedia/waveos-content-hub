@@ -75,6 +75,14 @@ interface NavItem {
   feature?: FeatureKey;
 }
 
+const HOME_NAV_SECTIONS = new Set(["invoices", "wedding-contracts", "wedding-invoices", "wedding-contact"]);
+
+function isCurrentNavItem(item: NavItem, { pathname, hash }: { pathname: string; hash: string }) {
+  if (item.hash) return pathname === item.to && hash === item.hash;
+  if (item.to === "/home" && HOME_NAV_SECTIONS.has(hash)) return false;
+  return pathname === item.to || pathname.startsWith(`${item.to}/`);
+}
+
 const CLIENT_NAV: NavItem[] = [
   {
     to: "/trending-now",
@@ -405,6 +413,9 @@ function Shell({ children }: { children: ReactNode }) {
       ? filterByFeature(STAFF_NAV.filter((item) => item.to === "/videographer" || item.to === "/projects"))
       : filterByFeature(STAFF_NAV)
     : [];
+  const distinctStaffNav = staffNav.filter((item) =>
+    !clientNav.some((clientItem) => clientItem.to === item.to && clientItem.hash === item.hash),
+  );
   const adminSection = isOwner
     ? ADMIN_SECTION_PATHS.flatMap((path) => staffNav.filter((item) => item.to === path)
         .map((item) => ({ ...item, label: ADMIN_SECTION_LABELS[path] ?? item.label })))
@@ -530,7 +541,7 @@ function Shell({ children }: { children: ReactNode }) {
               <div className="mt-6 mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
                 Dream Wave Media
               </div>
-              <NavGroup items={staffNav.filter((item) => item.to !== "/saas-dashboard" && (!inAdminSection || !ADMIN_SECTION_PATHS.includes(item.to)))} />
+              <NavGroup items={distinctStaffNav.filter((item) => item.to !== "/saas-dashboard" && (!inAdminSection || !ADMIN_SECTION_PATHS.includes(item.to)))} />
               {isOwner && (
                 <>
                   <div className="mt-6 mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
@@ -550,7 +561,7 @@ function Shell({ children }: { children: ReactNode }) {
         data-global-mobile-header
         className="mobile-classic-header sticky top-0 z-30 w-full max-w-[100dvw] border-b border-cyan-200/10 bg-[#04172b]/90 backdrop-blur-xl lg:hidden"
       >
-        <div className="flex h-[calc(4rem+env(safe-area-inset-top))] min-w-0 items-center justify-between gap-2 px-3 pb-3 pt-[calc(env(safe-area-inset-top)+0.5rem)]">
+        <div className="flex h-[var(--waveos-mobile-header-height)] min-w-0 items-center justify-between gap-2 px-3 pt-[env(safe-area-inset-top)]">
           <WaveLogo compact className="min-w-0" />
           <div className="flex shrink-0 items-center gap-1">
             <NotificationsBell />
@@ -578,7 +589,7 @@ function Shell({ children }: { children: ReactNode }) {
               <WaveLogo />
               <button
                 onClick={() => setMobileOpen(false)}
-                className="rounded-lg p-1.5 text-muted-foreground hover:text-foreground"
+                className="inline-flex size-11 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground"
                 aria-label="Close menu"
               >
                 <X className="h-5 w-5" />
@@ -609,7 +620,7 @@ function Shell({ children }: { children: ReactNode }) {
         <AccountStatusBanner />
         <div
           className={cn(
-            "mx-auto min-w-0 px-3 pb-[calc(7rem+env(safe-area-inset-bottom))] pt-4 sm:px-6 lg:pt-8 lg:pb-10",
+            "waveos-route-content mx-auto min-w-0 px-3 pb-[calc(4.5rem+env(safe-area-inset-bottom))] pt-3 sm:px-6 sm:pt-4 lg:pt-8 lg:pb-10",
             useWideCanvas ? "max-w-none lg:px-8 xl:px-10" : "max-w-7xl lg:px-10",
           )}
         >
@@ -717,7 +728,7 @@ function Shell({ children }: { children: ReactNode }) {
       )}
 
       {/* Mobile bottom nav */}
-      <nav className="mobile-classic-nav fixed inset-x-0 bottom-0 z-30 flex max-w-[100dvw] items-end justify-around rounded-t-3xl border-t border-cyan-200/10 bg-[#04172b]/92 px-1 pb-[max(.35rem,env(safe-area-inset-bottom))] pt-1.5 shadow-[var(--shadow-elevated)] backdrop-blur-xl lg:hidden">
+      <nav aria-label="Primary mobile navigation" className="mobile-classic-nav fixed inset-x-0 bottom-0 z-30 flex max-w-[100dvw] items-end justify-around rounded-t-2xl border-t border-cyan-200/10 bg-[#04172b]/92 px-1 pb-[max(.25rem,env(safe-area-inset-bottom))] pt-1 shadow-[var(--shadow-elevated)] backdrop-blur-xl lg:hidden">
         {(showCreateFab ? barNav.slice(0, 2) : barNav).map((item) => (
           <MobileNavLink key={`${item.to}#${item.hash ?? ""}`} item={item} />
         ))}
@@ -727,10 +738,10 @@ function Shell({ children }: { children: ReactNode }) {
               type="button"
               onClick={() => setCreateSheetOpen(true)}
               aria-label="Create"
-              className="-mt-6 flex flex-1 flex-col items-center justify-start"
+              className="-mt-3 flex min-w-0 flex-1 flex-col items-center justify-start"
             >
-              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[var(--shadow-elevated)] ring-4 ring-background">
-                <Plus className="h-7 w-7" strokeWidth={2.5} />
+              <span className="flex size-12 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[var(--shadow-elevated)] ring-2 ring-background">
+                <Plus className="size-6" strokeWidth={2.5} />
               </span>
             </button>
             {barNav.slice(2, 3).map((item) => (
@@ -741,10 +752,10 @@ function Shell({ children }: { children: ReactNode }) {
         <button
           type="button"
           onClick={() => setMobileOpen(true)}
-          className="flex min-h-14 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1.5 py-2 text-[10px] font-semibold text-muted-foreground"
+          className="flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] leading-tight font-semibold text-muted-foreground"
           aria-label="Open all navigation"
         >
-          <Menu className="h-5 w-5" />
+          <Menu className="size-[18px]" />
           More
         </button>
       </nav>
@@ -792,18 +803,20 @@ function ManagedClientBanner() {
 }
 
 function NavGroup({ items, className }: { items: NavItem[]; className?: string }) {
-  const pathname = useRouterState({ select: (r) => r.location.pathname });
+  const location = useRouterState({ select: (r) => r.location });
   const { can, isLoading } = usePermissions();
   return (
     <ul className={cn("space-y-0.5", className)}>
       {items.map((item) => {
-        const active = pathname === item.to || pathname.startsWith(item.to + "/");
+        const active = isCurrentNavItem(item, location);
         const Icon = item.icon;
         return (
           <li key={`${item.to}#${item.hash ?? ""}`}>
             <Link
               to={item.to}
               hash={item.hash}
+              activeOptions={{ includeHash: true }}
+              aria-current={active ? (item.hash ? "location" : "page") : undefined}
               data-button-press
               className={cn(
                 "group flex min-h-12 items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all",
@@ -869,7 +882,7 @@ const MOBILE_BUSINESS_PATHS = new Set([
 const MOBILE_OS_PATHS = new Set(["/os-data", "/saas-dashboard"]);
 
 function MobileAdminNav({ items, onNavigate }: { items: NavItem[]; onNavigate: () => void }) {
-  const pathname = useRouterState({ select: (r) => r.location.pathname });
+  const location = useRouterState({ select: (r) => r.location });
   const [openGroups, setOpenGroups] = useState(() => new Set(["Personal", "Business"]));
   const orderedItems = (paths: Set<string>) =>
     [...paths].flatMap((path) => items.filter((item) => !item.hash && item.to === path));
@@ -922,8 +935,7 @@ function MobileAdminNav({ items, onNavigate }: { items: NavItem[]; onNavigate: (
                 className="space-y-0.5 border-t border-cyan-200/10 p-1.5"
               >
                 {group.items.map((item) => {
-                  const active =
-                    !item.hash && (pathname === item.to || pathname.startsWith(item.to + "/"));
+                  const active = isCurrentNavItem(item, location);
                   const Icon = item.icon;
                   const labels: Record<string, string> = {
                     ...ADMIN_SECTION_LABELS,
@@ -940,10 +952,12 @@ function MobileAdminNav({ items, onNavigate }: { items: NavItem[]; onNavigate: (
                       <Link
                         to={item.to}
                         hash={item.hash}
+                        activeOptions={{ includeHash: true }}
+                        aria-current={active ? (item.hash ? "location" : "page") : undefined}
                         onClick={onNavigate}
                         data-button-press
                         className={cn(
-                          "grid min-h-10 min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium leading-tight transition-colors",
+                          "grid min-h-11 min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-2 rounded-lg px-2 py-1 text-xs font-medium leading-tight transition-colors",
                           active
                             ? "bg-primary/12 text-foreground ring-1 ring-inset ring-primary/30"
                             : "text-muted-foreground hover:bg-surface/60 hover:text-foreground",
@@ -965,20 +979,22 @@ function MobileAdminNav({ items, onNavigate }: { items: NavItem[]; onNavigate: (
 }
 
 function MobileNavLink({ item }: { item: NavItem }) {
-  const pathname = useRouterState({ select: (r) => r.location.pathname });
-  const active = pathname === item.to || pathname.startsWith(item.to + "/");
+  const location = useRouterState({ select: (r) => r.location });
+  const active = isCurrentNavItem(item, location);
   const Icon = item.icon;
   return (
     <Link
       to={item.to}
       hash={item.hash}
+      activeOptions={{ includeHash: true }}
+      aria-current={active ? (item.hash ? "location" : "page") : undefined}
       data-button-press
       className={cn(
-        "flex min-h-14 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1.5 py-2 text-[10px] font-semibold",
+        "flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-center text-[11px] leading-tight font-semibold",
         active ? "text-primary" : "text-muted-foreground",
       )}
     >
-      <Icon className="h-5 w-5" />
+      <Icon className="size-[18px] shrink-0" />
       {item.label}
     </Link>
   );

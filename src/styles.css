@@ -276,19 +276,24 @@ html {
 /* Phone spacing: trim oversized card padding and headings inside the app,
    leaving tap targets untouched. */
 @media (max-width: 639px) {
-  main .surface-card.p-8,
-  main .surface-card.p-6,
-  main .surface-card.sm\:p-8 {
-    padding: 1rem;
-  }
-  main h1.text-4xl,
-  main h1.text-3xl {
-    font-size: 1.5rem;
+  .waveos-route-content h1 {
+    font-size: clamp(1.25rem, 5.7vw, 1.5rem);
     line-height: 1.2;
   }
-  main .space-y-8 > :not(:last-child) {
-    margin-bottom: 1.25rem;
+  .waveos-route-content :is(h2.text-3xl, h2.text-2xl) {
+    font-size: 1.125rem;
+    line-height: 1.2;
   }
+  .waveos-route-content :is(.surface-card, .ocean-panel, .wave-panel):is(.p-4, .p-5, .p-6, .p-8) {
+    padding: 0.75rem;
+  }
+  .waveos-route-content :is(.space-y-8, .space-y-6) > :not(:last-child) {
+    margin-bottom: 1rem;
+  }
+}
+
+.waveos-app-shell {
+  --waveos-mobile-header-height: calc(3.375rem + env(safe-area-inset-top));
 }
 
 .ocean-dashboard {
@@ -357,6 +362,13 @@ html {
     inset 0 1px 0 rgba(208, 249, 255, 0.035),
     0 16px 34px rgba(0, 5, 18, 0.18);
   backdrop-filter: blur(18px);
+}
+
+@media (max-width: 639px) {
+  .waveos-route-content .ocean-hero {
+    gap: 0.75rem;
+    padding: 0.875rem;
+  }
 }
 
 .ocean-chip {
@@ -505,10 +517,6 @@ select {
 }
 
 @media (max-width: 767px) {
-  main {
-    padding-bottom: calc(6.5rem + env(safe-area-inset-bottom));
-  }
-
   textarea,
   input,
   select {

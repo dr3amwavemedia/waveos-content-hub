@@ -208,6 +208,10 @@ function tierStorage(tier: ClientAccessTier, current: Record<string, boolean> = 
 }
 
 export const Route = createFileRoute("/_authenticated/clients")({
+  validateSearch: (search: Record<string, unknown>): { client?: string; invoice?: string } => {
+    const uuid = (value: unknown) => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value : undefined;
+    return { client: uuid(search.client), invoice: uuid(search.invoice) };
+  },
   beforeLoad: async () => {
     const { data } = await supabase.auth.getUser();
     if (!data.user) throw redirect({ to: "/auth" });
@@ -287,6 +291,8 @@ const db = supabase as unknown as {
 };
 
 function ClientsPage() {
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
   const workStatuses = useClientWorkStatuses();
   const [open, setOpen] = useState(false);
   const [clientSearch, setClientSearch] = useState("");
@@ -437,6 +443,13 @@ function ClientsPage() {
       workspace.access_tier,
     ].some((value) => value?.toLocaleLowerCase().includes(normalizedClientSearch));
   });
+  const linkedWorkspace = workspacesQ.data?.find((workspace) => workspace.id === search.client && workspace.data_source === "client_data");
+  const drawerWorkspace = selectedWs ?? linkedWorkspace;
+  const linkedInvoice = !selectedWs && linkedWorkspace ? search.invoice : undefined;
+  function closeWorkspace() {
+    setSelectedWs(null);
+    if (search.client) void navigate({ search: {}, replace: true });
+  }
 
   const setLegacyStatus = useMutation({
     mutationFn: async ({ id, status }: { id: string; status: WorkspaceStatusLegacy }) => {
@@ -639,21 +652,23 @@ function ClientsPage() {
         <InviteLinkModal {...newInviteLink} onClose={() => setNewInviteLink(null)} />
       )}
 
-      {selectedWs && (
+      {drawerWorkspace && (
         <WorkspaceDrawer
-          workspace={selectedWs}
-          workActive={workStatuses.data?.[selectedWs.id]}
-          onClose={() => setSelectedWs(null)}
+          key={`${drawerWorkspace.id}:${linkedInvoice ?? "profile"}`}
+          workspace={drawerWorkspace}
+          workActive={workStatuses.data?.[drawerWorkspace.id]}
+          initialInvoiceId={linkedInvoice}
+          onClose={closeWorkspace}
           isOwner={ownerQ.data ?? false}
           onDeleted={() => {
-            setSelectedWs(null);
+            closeWorkspace();
             qc.invalidateQueries({ queryKey: ["clients", "workspaces"] });
             qc.invalidateQueries({ queryKey: ["waveos", "workspaces"] });
           }}
-          onLegacyStatus={(status) => setLegacyStatus.mutate({ id: selectedWs.id, status })}
+          onLegacyStatus={(status) => setLegacyStatus.mutate({ id: drawerWorkspace.id, status })}
           onNewInvite={(link) => {
             setNewInviteLink(link);
-            setSelectedWs(null);
+            closeWorkspace();
           }}
           onRefresh={() => qc.invalidateQueries({ queryKey: ["clients", "workspaces"] })}
         />
@@ -1453,6 +1468,7 @@ type DrawerTab =
 function WorkspaceDrawer({
   workspace,
   workActive,
+  initialInvoiceId,
   onClose,
   onLegacyStatus,
   onNewInvite,
@@ -1462,6 +1478,7 @@ function WorkspaceDrawer({
 }: {
   workspace: ClientWorkspace;
   workActive?: boolean;
+  initialInvoiceId?: string;
   onClose: () => void;
   onLegacyStatus: (s: WorkspaceStatusLegacy) => void;
   onNewInvite: (p: { link: string; email: string; workspace: string }) => void;
@@ -1469,8 +1486,8 @@ function WorkspaceDrawer({
   onDeleted: () => void;
   isOwner: boolean;
 }) {
-  const [tab, setTab] = useState<DrawerTab>("info");
-  const [attentionInvoice, setAttentionInvoice] = useState<string>();
+  const [tab, setTab] = useState<DrawerTab>(initialInvoiceId ? "invoices" : "info");
+  const [attentionInvoice, setAttentionInvoice] = useState(initialInvoiceId);
   const impersonate = useImpersonateClient();
   const overdueInvoice = useQuery({
     queryKey: ["client-invoices", workspace.id, "needs-attention"],
@@ -5885,6 +5902,7 @@ function ModalShell({
     <div
       className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:px-4 sm:py-8"
       role="dialog"
+      aria-label={title}
     >
       <div className="absolute inset-0 bg-background/70 backdrop-blur" onClick={onClose} />
       <div
@@ -5893,7 +5911,7 @@ function ModalShell({
           wide ? "max-w-2xl" : "max-w-lg",
         )}
       >
-        <div className="sticky top-0 z-20 flex items-center justify-between border-b border-border/70 bg-background/95 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur sm:px-6 sm:pt-4">
+        <div className="sticky top-0 z-20 flex items-center justify-between border-b border-border/70 bg-background/95 px-3 pb-2 pt-[max(0.375rem,env(safe-area-inset-top))] backdrop-blur sm:px-6 sm:pb-3 sm:pt-4">
           <h2 className="min-w-0 truncate pr-3 text-base font-semibold text-foreground">{title}</h2>
           <button
             onClick={onClose}
@@ -5903,7 +5921,7 @@ function ModalShell({
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="p-4 sm:p-6">{children}</div>
+        <div className="p-3 sm:p-6">{children}</div>
       </div>
     </div>
   );

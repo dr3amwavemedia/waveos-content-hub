@@ -131,7 +131,7 @@ function ApprovalsPage() {
                 selected && "hidden lg:block",
               )}
             >
-              <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 p-3 sm:gap-3 sm:p-4">
                 <h2
                   ref={queueHeading}
                   tabIndex={-1}
@@ -197,7 +197,7 @@ function ApprovalsPage() {
                       requestAnimationFrame(() => detailHeading.current?.focus());
                     }}
                     className={cn(
-                      "flex w-full flex-col gap-1 p-4 text-left transition-colors",
+                      "flex min-h-11 w-full flex-col gap-1 px-3 py-2.5 text-left transition-colors sm:p-4",
                       selectedId === c.id ? "bg-primary/10" : "hover:bg-elevated/60",
                     )}
                   >
@@ -487,7 +487,7 @@ function ApprovalDetail({
           </Link>
         </div>
         <ApprovalMedia item={item} />
-        <div className="wrap-anywhere rounded-lg border border-border bg-elevated/40 p-4 text-sm leading-relaxed whitespace-pre-wrap text-foreground/90">
+        <div className="wrap-anywhere rounded-lg border border-border bg-elevated/40 p-3 text-sm leading-relaxed whitespace-pre-wrap text-foreground/90 sm:p-4">
           {item.primary_caption || "No caption written."}
         </div>
 

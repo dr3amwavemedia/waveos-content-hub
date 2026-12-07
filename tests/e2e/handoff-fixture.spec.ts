@@ -6,11 +6,12 @@ const workspaceId = "00000000-0000-4000-8000-000000000002";
 const contentId = "00000000-0000-4000-8000-000000000003";
 const appWorkspaceId = "00000000-0000-4000-8000-000000000004";
 const projectId = "00000000-0000-4000-8000-000000000005";
+const routedInvoiceId = "00000000-0000-4000-8000-000000000006";
 const pressRipple = ".waveos-press-ripple";
 const postTitle = "Fixture approval";
 const clientName = "Fixture client";
 
-async function useFixture(page: Page) {
+async function useFixture(page: Page, role: "owner" | "client" | "subscriber" = "owner") {
   let approved = false;
   let active = true;
   let rejectDecision = true;
@@ -22,7 +23,7 @@ async function useFixture(page: Page) {
     name: clientName,
     slug: "fixture-client",
     client_name: clientName,
-    data_source: "client_data",
+    data_source: role === "subscriber" ? "os_data" : "client_data",
     status: "active",
     account_status: "active",
     access_tier: "retainer_full",
@@ -32,7 +33,7 @@ async function useFixture(page: Page) {
   };
 
   await page.addInitScript(
-    ({ user }) => {
+    ({ user, workspaceId }) => {
       const expires = Math.floor(Date.now() / 1000) + 3600;
       const token = [
         btoa('{"alg":"HS256","typ":"JWT"}'),
@@ -49,8 +50,11 @@ async function useFixture(page: Page) {
           user,
         }),
       );
+      for (const staffType of ["null", "undefined"]) {
+        localStorage.setItem(`waveos.tour.v1:${user.id}:${workspaceId}:retainer_full:${staffType}:false`, JSON.stringify({ done: true }));
+      }
     },
-    { user },
+    { user, workspaceId },
   );
 
   await page.route(`${origin}/**`, async (route) => {
@@ -67,10 +71,10 @@ async function useFixture(page: Page) {
     let body: unknown = one ? null : [];
     if (path === "/auth/v1/user") body = user;
     if (path === "/rest/v1/profiles")
-      body = { first_name: "Fixture", account_source: "client_data" };
+      body = { first_name: "Fixture", account_source: workspace.data_source };
     if (path === "/rest/v1/user_roles") {
       const row = { role: "dream_wave_owner", staff_type: null };
-      body = one ? row : [row];
+      body = role === "owner" ? (one ? row : [row]) : (one ? null : []);
     }
     if (path === "/rest/v1/workspace_members")
       body = [{ workspace_id: workspaceId, role: "owner" }];
@@ -86,6 +90,10 @@ async function useFixture(page: Page) {
       }
     }
     const today = new Date().toISOString();
+    if (path === "/rest/v1/workspace_social_subscriptions" && role === "subscriber") {
+      const subscription = { workspace_id: workspaceId, plan: "full", status: "active", internal_test_access: true };
+      body = one ? subscription : [subscription];
+    }
     if (path === "/rest/v1/workflow_drafts") {
       const method = request.method();
       if (method === "POST") {
@@ -174,25 +182,27 @@ async function useFixture(page: Page) {
       const row = { id: "fixture-invoice", number: "INV-FIXTURE" };
       body = one ? row : [row];
     }
+    if (path === "/rest/v1/client_invoices" && url.searchParams.get("select") === "id,workspace_id,number,status,due_at") {
+      body = [{ id: routedInvoiceId, workspace_id: workspaceId, number: "INV-ROUTE-FIXTURE", status: "overdue", due_at: today }];
+    }
     if (
       path === "/rest/v1/client_invoices" &&
       url.searchParams.get("select")?.includes(",line_items")
     ) {
-      body = [
-        {
-          id: "fixture-invoice",
-          number: "INV-FIXTURE",
-          currency: "USD",
-          status: "overdue",
-          issued_at: today,
-          due_at: today,
-          amount_cents: 10000,
-          amount_paid_cents: 0,
-          line_items: [],
-          payment_plan: null,
-          processing_fee_at_checkout: false,
-        },
-      ];
+      const invoice = {
+        id: "fixture-invoice",
+        number: "INV-FIXTURE",
+        currency: "USD",
+        status: "overdue",
+        issued_at: today,
+        due_at: today,
+        amount_cents: 10000,
+        amount_paid_cents: 0,
+        line_items: [],
+        payment_plan: null,
+        processing_fee_at_checkout: false,
+      };
+      body = [invoice, { ...invoice, id: routedInvoiceId, number: "INV-ROUTE-FIXTURE" }];
     }
     if (path === "/rest/v1/content_items") {
       body =
@@ -396,6 +406,62 @@ test("attributes subscription and client payments to separate source records", a
   await expect(page.getByText("$80.11").first()).toBeVisible();
   await expect(page.getByText("$999.99")).toHaveCount(0);
 });
+
+for (const width of [320, 393]) {
+  test.describe(`role navigation at ${width}px`, () => {
+    const { defaultBrowserType: _browser, ...iphone } = devices["iPhone 15 Pro"];
+    test.use({ ...iphone, viewport: { width, height: width === 320 ? 700 : 852 }, reducedMotion: "reduce" });
+
+    test("owner opens an invoice instead of returning to Overview", async ({ page }) => {
+      await useFixture(page);
+      await page.goto("/home");
+      const nav = page.getByRole("navigation", { name: "Primary mobile navigation" });
+      const invoices = nav.getByRole("link", { name: "Invoices", exact: true });
+      await expect(invoices).toBeVisible();
+      await expect.poll(async () => (await invoices.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      await invoices.click();
+      await expect(page).toHaveURL(/\/home#invoices$/);
+      await expect(page.getByRole("heading", { name: "Client invoices", exact: true })).toBeVisible();
+      await expect(invoices).toHaveAttribute("aria-current", /^(page|location)$/);
+      await expect(nav.getByRole("link", { name: "Overview", exact: true })).not.toHaveAttribute("aria-current", /./);
+      await page.getByRole("link", { name: /INV-ROUTE-FIXTURE/ }).click();
+      await expect(page).toHaveURL(/\/clients\?.*client=/);
+      await expect(page.getByRole("dialog", { name: clientName, exact: true })).toBeVisible();
+      await expect(page.locator(`#client-invoice-${routedInvoiceId}`)).toBeFocused();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    });
+
+    test("DWM client stays in the client invoicing and deliveries workflows", async ({ page }) => {
+      await useFixture(page, "client");
+      await page.goto("/home");
+      const nav = page.getByRole("navigation", { name: "Primary mobile navigation" });
+      await nav.getByRole("link", { name: "Deliveries", exact: true }).click();
+      await expect(page).toHaveURL(/\/deliveries$/);
+      await expect(page.getByRole("heading", { name: "Your Content", exact: true })).toBeVisible();
+      await nav.getByRole("link", { name: "Invoices", exact: true }).click();
+      await expect(page).toHaveURL(/\/home#invoices$/);
+      await expect(page.locator("#invoices")).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Client invoices", exact: true })).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    });
+
+    test("WaveOS subscriber uses Create and has no Dreamwave invoice or admin links", async ({ page }) => {
+      await useFixture(page, "subscriber");
+      await page.goto("/home");
+      const nav = page.getByRole("navigation", { name: "Primary mobile navigation" });
+      await expect(nav.getByRole("link", { name: "Invoices", exact: true })).toHaveCount(0);
+      await nav.getByRole("button", { name: "Create", exact: true }).click();
+      const menu = page.getByRole("dialog", { name: "Create", exact: true });
+      await expect(menu).toBeVisible();
+      await menu.getByRole("link", { name: "Create Post", exact: true }).click();
+      await expect(page).toHaveURL(/\/create$/);
+      await expect(page.getByRole("heading", { name: "Create post", exact: true })).toBeVisible();
+      await nav.getByRole("button", { name: "Open all navigation" }).click();
+      await expect(page.getByRole("dialog").getByRole("link", { name: "Payments", exact: true })).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    });
+  });
+}
 
 test.describe("mobile route shell audit", () => {
   const { defaultBrowserType: _browser, ...iphone } = devices["iPhone 15 Pro"];

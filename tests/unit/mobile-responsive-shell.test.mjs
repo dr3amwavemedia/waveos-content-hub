@@ -20,15 +20,17 @@ test("mobile chrome fits narrow safe-area viewports without covering top control
   const notifications = read("src/components/app/notifications-bell.tsx");
   const previewBanner = read("src/components/app/impersonation-banner.tsx");
   const studio = read("src/routes/_authenticated/creative-studio.tsx");
+  const styles = read("src/styles.css");
 
   assert.match(shell, /max-w-\[100dvw\]/);
-  assert.match(shell, /h-\[calc\(4rem\+env\(safe-area-inset-top\)\)\]/);
+  assert.match(shell, /h-\[var\(--waveos-mobile-header-height\)\]/);
+  assert.match(styles, /--waveos-mobile-header-height: calc\(3\.375rem \+ env\(safe-area-inset-top\)\)/);
   assert.match(shell, /mobile-classic-header sticky top-0 z-30/);
   assert.match(shell, /fixed inset-0 z-50 lg:hidden/);
   assert.match(notifications, /-right-\[3\.25rem\][\s\S]*calc\(100vw-1rem\)/);
   assert.doesNotMatch(previewBanner, /className="sticky top-0 z-30/);
   assert.match(previewBanner, /sm:sticky sm:top-0 sm:z-30/);
-  assert.match(studio, /top-\[calc\(4rem\+env\(safe-area-inset-top\)\)\]/);
+  assert.match(studio, /top-\[var\(--waveos-mobile-header-height\)\]/);
 });
 
 test("saved workspace colors customize the water glow in both responsive layouts", () => {
