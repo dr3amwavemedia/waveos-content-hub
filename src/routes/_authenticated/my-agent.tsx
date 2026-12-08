@@ -53,7 +53,8 @@ import { analyzeSeoGrowth } from "@/lib/seo-growth.functions";
 import { useMediaAssets, useMediaFolders, useUploadAsset } from "@/hooks/use-media";
 import { cn } from "@/lib/utils";
 import { usePermissions } from "@/hooks/use-permissions";
-import { useActualCurrentUser } from "@/hooks/use-waveos";
+import { useActualCurrentUser, useCurrentUser } from "@/hooks/use-waveos";
+import { isWorkspaceNavigationAllowed } from "@/lib/staff-route-access";
 import { useImpersonateClient } from "@/hooks/use-impersonation";
 import { useWorkflowDraft } from "@/hooks/use-workflow-draft";
 import { AGENT_PROFILE_WORKFLOW, agentConversationKey, agentProfileMemory, type AgentProfileMemory } from "@/lib/my-agent-profile";
@@ -354,6 +355,14 @@ function AgentProfileSettings({ userId, workspaceId }: { userId: string; workspa
 function MyAgentPage({ userId, profileName }: { userId: string; profileName: string }) {
   const { activeWorkspace } = useWorkspace();
   const permissions = usePermissions();
+  const { data: currentUser } = useCurrentUser();
+  const allowsRoute = (path: string) => isWorkspaceNavigationAllowed(currentUser, path);
+  const canOpenPostEditor = permissions.can("can_connect_socials") && allowsRoute("/create");
+  const canOpenCampaigns = permissions.can("can_use_campaign_manager") && allowsRoute("/campaigns");
+  const canOpenStudio = permissions.can("can_use_creative_studio") && allowsRoute("/creative-studio");
+  const canOpenVideo = permissions.can("can_use_creative_studio") && allowsRoute("/video-maker");
+  const canOpenAnalytics = permissions.can("can_view_analytics_checkup") && allowsRoute("/analytics");
+  const canOpenLibrary = permissions.can("can_view_media_library") && allowsRoute("/content");
   const navigate = useNavigate();
   const assist = useServerFn(waveAssist);
   const loadConversation = useServerFn(getAgentConversation);
@@ -1362,9 +1371,11 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                 ))}
             </div>
             <div className="mt-3 grid grid-cols-2 gap-2">
-              <Button variant="outline" onClick={() => void navigate({ to: "/analytics" })}>
-                Open Analytics
-              </Button>
+              {canOpenAnalytics && (
+                <Button variant="outline" onClick={() => void navigate({ to: "/analytics" })}>
+                  Open Analytics
+                </Button>
+              )}
               <Button onClick={() => startCampaignBuilder()}>Build a campaign</Button>
             </div>
           </>
@@ -1607,6 +1618,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                 </ul>
                 <Button
                   className="mt-4 w-full"
+                  disabled={!canOpenCampaigns}
                   onClick={() => {
                     sessionStorage.setItem(
                       `waveos.campaign.open.${workspaceId}`,
@@ -1813,7 +1825,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                     </div>
                     <Button
                       className="w-full"
-                      disabled={!campaignMediaIds.length || toolBusy}
+                      disabled={!canOpenCampaigns || !campaignMediaIds.length || toolBusy}
                       onClick={() => void finishCampaign()}
                     >
                       {toolBusy ? <Loader2 className="animate-spin" /> : <CheckCircle2 />} Create
@@ -1844,7 +1856,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                     </div>
                   </div>
                 )}
-                {campaignStep < 6 && campaignDraft.name.trim() && permissions.can("can_use_campaign_manager") && (
+                {campaignStep < 6 && campaignDraft.name.trim() && canOpenCampaigns && (
                   <Button
                     variant="outline"
                     className="mt-4 min-h-11"
@@ -2082,7 +2094,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                     <Button
                       className="w-full"
                       disabled={
-                        toolBusy || (postDraft.timing === "schedule" && !postDraft.scheduledAt)
+                        !canOpenPostEditor || toolBusy || (postDraft.timing === "schedule" && !postDraft.scheduledAt)
                       }
                       onClick={() => void finishPostDraft()}
                     >
@@ -2102,6 +2114,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                     <div className="grid grid-cols-2 gap-2">
                       <Button
                         variant="outline"
+                        disabled={!canOpenPostEditor}
                         onClick={() =>
                           void navigate({ to: "/create", search: { id: postSaved.id } })
                         }
@@ -2124,6 +2137,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                 <div className="mt-3 grid grid-cols-3 gap-2">
                   <button
                     type="button"
+                    disabled={!canOpenStudio}
                     onClick={() =>
                       void navigate({
                         to: "/creative-studio",
@@ -2141,6 +2155,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                   </button>
                   <button
                     type="button"
+                    disabled={!canOpenStudio}
                     onClick={() =>
                       void navigate({
                         to: "/creative-studio",
@@ -2158,6 +2173,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                   </button>
                   <button
                     type="button"
+                    disabled={!canOpenVideo}
                     onClick={() => void navigate({ to: "/video-maker" })}
                     className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-xl border border-cyan-200/15 bg-black/10 px-2 text-xs font-semibold hover:bg-cyan-200/10"
                   >
@@ -2236,6 +2252,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                 <Button
                   className="mt-3 w-full"
                   variant="outline"
+                  disabled={!allowsRoute("/trending-now") || !permissions.can("can_use_competitive_intelligence")}
                   onClick={() => void navigate({ to: "/trending-now" })}
                 >
                   Open full Trending Now
@@ -2299,6 +2316,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                 <Button
                   className="mt-3 w-full"
                   variant="outline"
+                  disabled={!allowsRoute("/competitive-intelligence") || !permissions.can("can_use_competitive_intelligence")}
                   onClick={() => void navigate({ to: "/competitive-intelligence" })}
                 >
                   Open full report tool
@@ -2350,6 +2368,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                 <Button
                   className="mt-3 w-full"
                   variant="outline"
+                  disabled={!canOpenAnalytics}
                   onClick={() => void navigate({ to: "/analytics" })}
                 >
                   Open SEO Growth
@@ -2368,11 +2387,11 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                   <Button className="col-span-2" onClick={() => setShowAgentMediaPicker(true)}>
                     <FolderOpen /> Pick media
                   </Button>
-                  <Button variant="outline" onClick={() => void navigate({ to: "/content" })}>
+                  <Button variant="outline" disabled={!canOpenLibrary} onClick={() => void navigate({ to: "/content" })}>
                     <FolderOpen /> Browse library
                   </Button>
                   <Button
-                    disabled={!agentPickedMedia.length}
+                    disabled={!canOpenPostEditor || !agentPickedMedia.length}
                     onClick={() =>
                       void navigate({
                         to: "/create",
@@ -2391,6 +2410,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                   </Button>
                   <Button
                     variant="outline"
+                    disabled={!canOpenStudio}
                     onClick={() =>
                       void navigate({
                         to: "/creative-studio",
@@ -2405,7 +2425,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                   >
                     <ImageIcon /> Graphic
                   </Button>
-                  <Button variant="outline" onClick={() => void navigate({ to: "/video-maker" })}>
+                  <Button variant="outline" disabled={!canOpenVideo} onClick={() => void navigate({ to: "/video-maker" })}>
                     <Video /> Video
                   </Button>
                 </div>
@@ -2427,13 +2447,13 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                   goes live accidentally.
                 </p>
                 <div className="mt-3 grid grid-cols-2 gap-2">
-                  <Button variant="outline" onClick={() => void navigate({ to: "/content" })}>
+                  <Button variant="outline" disabled={!canOpenLibrary} onClick={() => void navigate({ to: "/content" })}>
                     Review drafts
                   </Button>
-                  <Button variant="outline" onClick={() => void navigate({ to: "/calendar" })}>
+                  <Button variant="outline" disabled={!allowsRoute("/calendar") || !permissions.can("can_view_calendar_preview")} onClick={() => void navigate({ to: "/calendar" })}>
                     Open calendar
                   </Button>
-                  <Button variant="outline" onClick={() => void navigate({ to: "/approvals" })}>
+                  <Button variant="outline" disabled={!allowsRoute("/approvals")} onClick={() => void navigate({ to: "/approvals" })}>
                     Approvals
                   </Button>
                   <Button onClick={() => startPostBuilder()}>Create next post</Button>
@@ -2450,7 +2470,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                   Every screen still enforces your staff or client permissions.
                 </p>
                 <div className="mt-3 grid grid-cols-2 gap-2">
-                  {permissions.isStaff && (
+                  {permissions.isStaff && allowsRoute("/clients") && (
                     <Button onClick={() => void navigate({ to: "/clients" })}>
                       Clients, invoices & contracts
                     </Button>
@@ -2458,9 +2478,11 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                   <Button variant="outline" onClick={() => void navigate({ to: "/deliveries" })}>
                     Deliveries & Frame.io
                   </Button>
-                  <Button variant="outline" onClick={() => void navigate({ to: "/approvals" })}>
-                    Approvals
-                  </Button>
+                  {allowsRoute("/approvals") && (
+                    <Button variant="outline" onClick={() => void navigate({ to: "/approvals" })}>
+                      Approvals
+                    </Button>
+                  )}
                   <Button
                     variant="outline"
                     onClick={() =>
@@ -2469,9 +2491,11 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                   >
                     Projects
                   </Button>
-                  <Button variant="outline" onClick={() => void navigate({ to: "/content" })}>
-                    Content library
-                  </Button>
+                  {canOpenLibrary && (
+                    <Button variant="outline" onClick={() => void navigate({ to: "/content" })}>
+                      Content library
+                    </Button>
+                  )}
                 </div>
                 <p className="mt-3 text-[11px] leading-5 text-slate-400">
                   {permissions.isStaff
@@ -2552,7 +2576,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
           </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-slate-500">
             <span>Text and voice share this thread · suggestions only</span>
-            {latestAnswer && (
+            {latestAnswer && canOpenPostEditor && (
               <button
                 type="button"
                 className="font-semibold text-cyan-300 hover:text-cyan-200"

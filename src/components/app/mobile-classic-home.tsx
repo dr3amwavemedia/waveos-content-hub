@@ -6,6 +6,7 @@ import { MobileRecentMedia } from "@/components/app/mobile-recent-media";
 import { useWorkspace } from "@/components/app/workspace-context";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useCurrentUser } from "@/hooks/use-waveos";
+import { isWorkspaceNavigationAllowed } from "@/lib/staff-route-access";
 import { supabase } from "@/integrations/supabase/client";
 
 function greeting() {
@@ -22,6 +23,7 @@ export function MobileClassicHome() {
   const { can } = usePermissions();
   const workspaceId = activeWorkspace?.id;
   const isPublicOs = activeWorkspace?.data_source === "os_data";
+  const allowsRoute = (to: string) => isWorkspaceNavigationAllowed(user, to);
 
   const stats = useQuery({
     queryKey: ["mobile-classic-home", workspaceId],
@@ -107,6 +109,7 @@ export function MobileClassicHome() {
 
       <MobileCommandCenter
         can={can}
+        allowsRoute={allowsRoute}
         workspaceName={activeWorkspace?.name}
         stats={stats.data}
         loading={stats.isPending}
@@ -122,7 +125,7 @@ export function MobileClassicHome() {
           Reload workspace activity
         </button>
       )}
-      <MobileRecentMedia workspaceId={workspaceId} />
+      {allowsRoute("/content") && <MobileRecentMedia workspaceId={workspaceId} />}
     </section>
   );
 }

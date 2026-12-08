@@ -20,6 +20,8 @@ import { SocialStrategyPlanner } from "@/components/social/social-strategy-plann
 import { useContentItems } from "@/hooks/use-content";
 import type { ContentItem } from "@/hooks/use-content";
 import { usePermissions } from "@/hooks/use-permissions";
+import { useCurrentUser } from "@/hooks/use-waveos";
+import { isWorkspaceNavigationAllowed } from "@/lib/staff-route-access";
 import {
   DEFAULT_CALENDAR_CATEGORIES,
   useCalendarCategories,
@@ -63,6 +65,8 @@ function plannedTime(item: ContentItem) {
 function CalendarPage() {
   const { activeWorkspace } = useWorkspace();
   const { can } = usePermissions();
+  const { data: user } = useCurrentUser();
+  const canOpenEditor = can("can_connect_socials") && isWorkspaceNavigationAllowed(user, "/create");
   const items = useContentItems(activeWorkspace?.id ?? null);
   const productions = useProductionCalendar(activeWorkspace?.id ?? null);
   const [cursor, setCursor] = useState(() => {
@@ -276,7 +280,7 @@ function CalendarPage() {
                       const className =
                         "block min-h-11 w-full rounded-lg border-l-2 px-3 py-2 text-left text-sm font-medium text-foreground";
                       const style = eventColorStyle(category("content").effective_color);
-                      return isScheduled ? (
+                      return isScheduled || !canOpenEditor ? (
                         <button
                           key={item.id}
                           type="button"
@@ -390,7 +394,7 @@ function CalendarPage() {
                         const className =
                           "block w-full truncate rounded-md border-l-2 px-2 py-1 text-left text-[11px] font-medium text-foreground transition hover:brightness-125";
                         const style = eventColorStyle(category("content").effective_color);
-                        return isScheduled ? (
+                        return isScheduled || !canOpenEditor ? (
                           <button
                             key={it.id}
                             type="button"
@@ -450,7 +454,7 @@ function CalendarPage() {
             </div>
           </div>
 
-          {canUseSocialPlanner && (
+          {canOpenEditor && (
             <div className="flex justify-end">
               <Link
                 to="/create"
@@ -469,18 +473,18 @@ function CalendarPage() {
         onClose={() => setShowColors(false)}
       />
 
-      {selected?.scheduled_at && (
+      {selected && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-background/75 p-4 backdrop-blur"
           role="dialog"
           aria-modal="true"
-          aria-label="Scheduled post details"
+          aria-label={selected.scheduled_at ? "Scheduled post details" : "Planned post details"}
         >
           <div className="surface-card w-full max-w-lg p-5">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wider text-primary">
-                  Scheduled post
+                  {selected.scheduled_at ? "Scheduled post" : "Planned post"}
                 </p>
                 <h2 className="mt-1 text-xl font-semibold text-foreground">
                   {selected.title || "Untitled post"}
@@ -498,10 +502,10 @@ function CalendarPage() {
             <div className="mt-4 rounded-xl border border-primary/25 bg-primary/10 p-4">
               <p className="flex items-center gap-2 text-sm font-semibold text-foreground">
                 <CalendarClock className="h-4 w-4 text-primary" />
-                {formatInTimeZone(selected.scheduled_at, timeZone, {
+                {selected.scheduled_at ? formatInTimeZone(selected.scheduled_at, timeZone, {
                   dateStyle: "full",
                   timeStyle: "short",
-                })}
+                }) : [plannedDate(selected), plannedTime(selected)].filter(Boolean).join(" · ")}
               </p>
               <p className="mt-1 pl-6 text-xs text-muted-foreground">Timezone: {timeZone}</p>
             </div>
@@ -518,13 +522,15 @@ function CalendarPage() {
               >
                 Close
               </button>
-              <Link
-                to="/create"
-                search={{ id: selected.id }}
-                className="inline-flex min-h-11 items-center rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"
-              >
-                Open post
-              </Link>
+              {canOpenEditor && (
+                <Link
+                  to="/create"
+                  search={{ id: selected.id }}
+                  className="inline-flex min-h-11 items-center rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"
+                >
+                  Open post
+                </Link>
+              )}
             </div>
           </div>
         </div>

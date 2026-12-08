@@ -32,6 +32,8 @@ import {
 } from "@/hooks/use-content";
 import { ClientCommunicationCenter } from "@/components/client-communication-center";
 import { publishContentItem } from "@/lib/publish.functions";
+import { isWorkspaceNavigationAllowed } from "@/lib/staff-route-access";
+import { usePermissions } from "@/hooks/use-permissions";
 
 export const Route = createFileRoute("/_authenticated/approvals")({
   beforeLoad: async () => {
@@ -380,6 +382,8 @@ function ApprovalDetail({
   const { activeWorkspace } = useWorkspace();
   const { data: user } = useCurrentUser();
   const decide = useDecideApproval();
+  const { can } = usePermissions();
+  const canOpenEditor = isWorkspaceNavigationAllowed(user, "/create") && can("can_connect_socials");
   const publishFn = useServerFn(publishContentItem);
   const comments = useComments(item.id);
   const add = useAddComment();
@@ -478,13 +482,15 @@ function ApprovalDetail({
               Updated {new Date(item.updated_at).toLocaleString()}
             </p>
           </div>
-          <Link
-            to="/create"
-            search={{ id: item.id }}
-            className="inline-flex min-h-11 items-center rounded-full border border-border bg-elevated px-3 text-xs font-medium hover:bg-surface-2"
-          >
-            Open in editor
-          </Link>
+          {canOpenEditor && (
+            <Link
+              to="/create"
+              search={{ id: item.id }}
+              className="inline-flex min-h-11 items-center rounded-full border border-border bg-elevated px-3 text-xs font-medium hover:bg-surface-2"
+            >
+              Open in editor
+            </Link>
+          )}
         </div>
         <ApprovalMedia item={item} />
         <div className="wrap-anywhere rounded-lg border border-border bg-elevated/40 p-3 text-sm leading-relaxed whitespace-pre-wrap text-foreground/90 sm:p-4">

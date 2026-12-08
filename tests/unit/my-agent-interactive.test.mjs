@@ -6,6 +6,7 @@ const agent = fs.readFileSync("src/routes/_authenticated/my-agent.tsx", "utf8");
 const actions = fs.readFileSync("src/lib/my-agent-actions.functions.ts", "utf8");
 const assist = fs.readFileSync("src/lib/wave-assist.functions.ts", "utf8");
 const authenticatedRoute = fs.readFileSync("src/routes/_authenticated/route.tsx", "utf8");
+const staffRouteAccess = fs.readFileSync("src/lib/staff-route-access.ts", "utf8");
 const shell = fs.readFileSync("src/components/app/app-shell.tsx", "utf8");
 const socialAccess = fs.readFileSync("src/lib/zernio.server.ts", "utf8");
 const analyticsSelection = fs.readFileSync("src/lib/my-agent-analytics.ts", "utf8");
@@ -67,8 +68,9 @@ test("My Agent composer reserves space above mobile navigation", () => {
 });
 
 test("every staff role can open My Agent within its existing workspace limits", () => {
-  assert.match(authenticatedRoute, /TEAM_ALLOWED_ROUTES = \[[\s\S]*"\/my-agent"/);
-  assert.match(authenticatedRoute, /CREW_ALLOWED_ROUTES = \[[\s\S]*"\/my-agent"/);
+  assert.match(authenticatedRoute, /isStaffRouteAllowed\(location\.pathname, teamRole\?\.staff_type\)/);
+  assert.match(staffRouteAccess, /TEAM_ALLOWED_ROUTES = \[[\s\S]*"\/my-agent"/);
+  assert.match(staffRouteAccess, /CREW_ALLOWED_ROUTES = \[[\s\S]*"\/my-agent"/);
   assert.match(shell, /TEAM_NAV: NavItem\[\] = \[[\s\S]*"\/my-agent"/);
   assert.match(actions, /staffIdentity && workspaceId === STAFF_WORKSPACE_ID/);
   assert.match(assist, /staffIdentity && data\.workspaceId === STAFF_WORKSPACE_ID/);

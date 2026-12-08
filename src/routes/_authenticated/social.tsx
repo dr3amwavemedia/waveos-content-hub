@@ -72,15 +72,19 @@ import { getSocialPostingGoal, setSocialPostingGoal } from "@/lib/social-goals.f
 import { weeklyPostingProgress } from "@/lib/social-goals";
 
 type SocialView = "overview" | "posts" | "live" | "analytics" | "accounts";
+type PostStatusFilter = Exclude<ContentStatus, "archived"> | "all" | "review";
 type DateRange = "all" | "7" | "30" | "90";
 type AccountState = "connected" | "action_required" | "expired" | "error" | "not_connected";
 
 export const Route = createFileRoute("/_authenticated/social")({
-  validateSearch: (search: Record<string, unknown>): { view?: SocialView } => {
+  validateSearch: (search: Record<string, unknown>): { view?: SocialView; status?: PostStatusFilter } => {
     const allowed: SocialView[] = ["overview", "posts", "live", "analytics", "accounts"];
-    return typeof search.view === "string" && allowed.includes(search.view as SocialView)
-      ? { view: search.view as SocialView }
-      : {};
+    const view = allowed.find((entry) => entry === search.view);
+    if (view !== "posts") return view ? { view } : {};
+    const status = search.status;
+    if (status === "review" || (typeof status === "string" && status !== "archived" &&
+      Object.hasOwn(STATUS_LABEL, status))) return { view, status: status as PostStatusFilter };
+    return { view };
   },
   component: () => (
     <RequireFeature
@@ -208,7 +212,11 @@ function SocialWorkspace() {
   const connections = useSocialConnections(workspaceId);
 
   const [platform, setPlatform] = useState<SocialPlatform | "all">("all");
-  const [status, setStatus] = useState<ContentStatus | "all">("all");
+  const lastPostsStatus = useRef<PostStatusFilter>("all");
+  const status = search.status ?? "all";
+  const setStatus = (next: PostStatusFilter) => {
+    void navigate({ to: "/social", search: { view: "posts", status: next === "all" ? undefined : next }, replace: true });
+  };
   const [range, setRange] = useState<DateRange>("all");
 
   const items = useMemo(
@@ -219,7 +227,7 @@ function SocialWorkspace() {
   const filteredItems = useMemo(() => {
     const windowMs = range === "all" ? null : Number(range) * 86_400_000;
     return items.filter((item) => {
-      if (status !== "all" && item.status !== status) return false;
+      if (status === "review" ? !["in_review", "changes_requested"].includes(item.status) : status !== "all" && item.status !== status) return false;
       if (platform !== "all" && !itemPlatforms(item).includes(platform)) return false;
       if (windowMs) {
         const date = new Date(itemDate(item)).getTime();
@@ -265,7 +273,9 @@ function SocialWorkspace() {
   );
 
   const setView = (view: SocialView) => {
-    void navigate({ to: "/social", search: view === "overview" ? {} : { view }, replace: true });
+    if (activeView === "posts") lastPostsStatus.current = status;
+    const rememberedStatus = view === "posts" && lastPostsStatus.current !== "all" ? lastPostsStatus.current : undefined;
+    void navigate({ to: "/social", search: view === "overview" ? {} : { view, status: rememberedStatus }, replace: true });
   };
 
   if (content.isLoading || connections.isLoading) {
@@ -790,10 +800,10 @@ function PostsAndInsights({
   items: ContentItem[];
   allItems: ContentItem[];
   platform: SocialPlatform | "all";
-  status: ContentStatus | "all";
+  status: PostStatusFilter;
   range: DateRange;
   setPlatform: (value: SocialPlatform | "all") => void;
-  setStatus: (value: ContentStatus | "all") => void;
+  setStatus: (value: PostStatusFilter) => void;
   setRange: (value: DateRange) => void;
 }) {
   const shortcuts = [
@@ -855,9 +865,10 @@ function PostsAndInsights({
           <FilterSelect
             label="Status"
             value={status}
-            onChange={(value) => setStatus(value as ContentStatus | "all")}
+            onChange={(value) => setStatus(value as PostStatusFilter)}
             options={[
               { value: "all", label: "All statuses" },
+              { value: "review", label: "Needs review" },
               ...(Object.keys(STATUS_LABEL) as ContentStatus[])
                 .filter((value) => value !== "archived")
                 .map((value) => ({ value, label: STATUS_LABEL[value] })),

@@ -83,6 +83,7 @@ function useThumbnail(assetId: string | undefined) {
 /** Phone-only home: status strip, quick actions, Next Up, Needs Attention, Upcoming. */
 export function MobileCommandCenter({
   can,
+  allowsRoute,
   workspaceName,
   stats,
   loading,
@@ -90,6 +91,7 @@ export function MobileCommandCenter({
   workspaceId,
 }: {
   can: (feature: FeatureKey) => boolean;
+  allowsRoute: (to: string) => boolean;
   workspaceName?: string;
   stats?: {
     scheduledCount: number;
@@ -103,41 +105,41 @@ export function MobileCommandCenter({
   approvalsTo: string;
   workspaceId?: string | null;
 }) {
-  const actions = ACTIONS.filter((a) => can(a.feature));
-  const showCalendar = can("can_view_calendar_preview");
+  const actions = ACTIONS.filter((a) => can(a.feature) && allowsRoute(a.to));
+  const showCalendar = can("can_view_calendar_preview") && allowsRoute("/calendar");
   const next = stats?.upcoming[0];
   const thumb = useThumbnail(next?.media_asset_ids?.[0]);
   const v = (n: number | undefined) => (loading ? "…" : (n ?? "—"));
 
   const status = [
     { label: "Scheduled", value: v(stats?.scheduledCount), to: "/calendar", tone: "border-warning/25 bg-warning/10", valueTone: "text-warning" },
-    { label: "Drafts", value: v(stats?.draftCount), to: "/social", tone: "border-border bg-surface", valueTone: "text-foreground" },
-    { label: "Approvals", value: v(stats?.awaitingCount), to: approvalsTo, tone: "border-intelligence/25 bg-intelligence/10", valueTone: "text-intelligence" },
-    { label: "Published", value: v(stats?.publishedCount), to: "/social", tone: "border-success/25 bg-success/10", valueTone: "text-success" },
+    { label: "Drafts", value: v(stats?.draftCount), to: "/social", search: { view: "posts", status: "draft" } as const, tone: "border-border bg-surface", valueTone: "text-foreground" },
+    { label: "Approvals", value: v(stats?.awaitingCount), to: approvalsTo, search: approvalsTo === "/social" ? { view: "posts", status: "review" } as const : undefined, tone: "border-intelligence/25 bg-intelligence/10", valueTone: "text-intelligence" },
+    { label: "Published", value: v(stats?.publishedCount), to: "/social", search: { view: "posts", status: "published" } as const, tone: "border-success/25 bg-success/10", valueTone: "text-success" },
   ];
 
   const attention = [
     stats?.awaitingCount
-      ? { label: `${stats.awaitingCount} ${stats.awaitingCount === 1 ? "post" : "posts"} awaiting approval`, cta: "Review", to: approvalsTo, icon: CheckSquare }
+      ? { label: `${stats.awaitingCount} ${stats.awaitingCount === 1 ? "post" : "posts"} awaiting approval`, cta: "Review", to: approvalsTo, search: approvalsTo === "/social" ? { view: "posts", status: "review" } as const : undefined, icon: CheckSquare }
       : null,
     stats?.failedCount
-      ? { label: `${stats.failedCount} ${stats.failedCount === 1 ? "post" : "posts"} failed to publish`, cta: "Fix", to: "/social", icon: AlertTriangle }
+      ? { label: `${stats.failedCount} ${stats.failedCount === 1 ? "post" : "posts"} failed to publish`, cta: "Fix", to: "/social", search: { view: "posts", status: "failed" } as const, icon: AlertTriangle }
       : null,
-  ].filter(Boolean) as Array<{ label: string; cta: string; to: string; icon: LucideIcon }>;
+  ].filter((item): item is NonNullable<typeof item> => item !== null && allowsRoute(item.to));
 
   return (
     <div className="space-y-5 sm:hidden">
       <div className="grid grid-cols-4 gap-1.5">
-        {status.map((s) => (
-          <Link
-            key={s.label}
-            to={s.to}
-            className={`flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-full border px-2 py-2 ${s.tone}`}
-          >
+        {status.map((s) => {
+          const className = `flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-full border px-2 py-2 ${s.tone}`;
+          const label = <>
             <span className={`text-sm font-semibold tabular-nums ${s.valueTone}`}>{s.value}</span>
             <span className="truncate text-[10px] text-muted-foreground">{s.label}</span>
-          </Link>
-        ))}
+          </>;
+          return allowsRoute(s.to)
+            ? <Link key={s.label} to={s.to} search={s.search} className={className}>{label}</Link>
+            : <span key={s.label} className={className}>{label}</span>;
+        })}
       </div>
 
       {actions.length > 0 && (
@@ -153,7 +155,7 @@ export function MobileCommandCenter({
         </div>
       )}
 
-      <section className="space-y-2">
+      {showCalendar && <section className="space-y-2">
         <h2 className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">Next up</h2>
         {loading ? (
           <div className="h-20 animate-pulse rounded-2xl bg-elevated" />
@@ -184,14 +186,14 @@ export function MobileCommandCenter({
           <div className="flex items-center gap-3 rounded-2xl border border-dashed border-border p-3">
             <CalendarDays className="h-5 w-5 text-muted-foreground" />
             <p className="flex-1 text-sm text-muted-foreground">Nothing scheduled yet</p>
-            {can("can_create_content") && (
+            {can("can_create_content") && allowsRoute("/create") && (
               <Link to="/create" className="text-sm font-semibold text-primary">Plan a post</Link>
             )}
           </div>
         )}
-      </section>
+      </section>}
 
-      {workspaceId && can("can_view_analytics_checkup") && (
+      {workspaceId && can("can_view_analytics_checkup") && allowsRoute("/analytics") && (
         <OverviewPerformanceSummary workspaceId={workspaceId} variant="mobile" />
       )}
 
@@ -199,8 +201,8 @@ export function MobileCommandCenter({
         <section className="space-y-2">
           <h2 className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">Needs attention</h2>
           <div className="divide-y divide-border rounded-2xl border border-border bg-card">
-            {attention.map(({ label, cta, to, icon: Icon }) => (
-              <Link key={label} to={to} className="flex min-h-12 items-center gap-3 px-3 text-sm">
+            {attention.map(({ label, cta, to, search, icon: Icon }) => (
+              <Link key={label} to={to} search={search} className="flex min-h-12 items-center gap-3 px-3 text-sm">
                 <Icon className={`h-4 w-4 ${label.includes("failed") ? "text-destructive" : "text-warning"}`} />
                 <span className="flex-1 text-foreground">{label}</span>
                 <span className="flex items-center text-xs font-semibold text-primary">{cta}<ChevronRight className="h-3.5 w-3.5" /></span>
@@ -210,7 +212,7 @@ export function MobileCommandCenter({
         </section>
       )}
 
-      {stats && stats.upcoming.length > 1 && (
+      {showCalendar && stats && stats.upcoming.length > 1 && (
         <section className="space-y-2">
           <div className="flex items-center justify-between">
             <h2 className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">Upcoming</h2>

@@ -1,271 +1,7 @@
 import { devices, expect, test, type Page } from "@playwright/test";
+import { clientName, contentId, postTitle, routedInvoiceId, userId, useFixture } from "./support/waveos-fixture";
 
-const origin = "https://waveos-fixture.invalid";
-const userId = "00000000-0000-4000-8000-000000000001";
-const workspaceId = "00000000-0000-4000-8000-000000000002";
-const contentId = "00000000-0000-4000-8000-000000000003";
-const appWorkspaceId = "00000000-0000-4000-8000-000000000004";
-const projectId = "00000000-0000-4000-8000-000000000005";
-const routedInvoiceId = "00000000-0000-4000-8000-000000000006";
 const pressRipple = ".waveos-press-ripple";
-const postTitle = "Fixture approval";
-const clientName = "Fixture client";
-
-async function useFixture(
-  page: Page,
-  role: "owner" | "client" | "subscriber" | "inactive" = "owner",
-  options: { missingFrameIo?: boolean } = {},
-) {
-  let approved = false;
-  let active = true;
-  let rejectDecision = true;
-  let projectNotes: { id: string; body: string; visibility: string }[] = [];
-  const workflowDrafts = new Map<string, Record<string, unknown>>();
-  const user = { id: userId, email: "fixture@example.invalid", aud: "authenticated" };
-  let activeUser = user;
-  const workspace = {
-    id: workspaceId,
-    name: clientName,
-    slug: "fixture-client",
-    client_name: clientName,
-    data_source: role === "subscriber" || role === "inactive" ? "os_data" : "client_data",
-    status: "active",
-    account_status: "active",
-    access_tier: "retainer_full",
-    timezone: "America/New_York",
-    created_at: "2026-11-03T00:00:00Z",
-    feature_overrides: {},
-  };
-
-  await page.addInitScript(
-    ({ user, workspaceId }) => {
-      const selectedProfile = sessionStorage.getItem("fixture.profile");
-      if (selectedProfile) user = { ...user, id: selectedProfile };
-      const expires = Math.floor(Date.now() / 1000) + 3600;
-      const token = [
-        btoa('{"alg":"HS256","typ":"JWT"}'),
-        btoa(JSON.stringify({ exp: expires, sub: user.id })),
-        "fixture",
-      ].join(".");
-      localStorage.setItem(
-        "sb-waveos-fixture-auth-token",
-        JSON.stringify({
-          access_token: token,
-          refresh_token: "fixture",
-          token_type: "bearer",
-          expires_at: expires,
-          user,
-        }),
-      );
-      for (const staffType of ["null", "undefined"]) {
-        localStorage.setItem(`waveos.tour.v1:${user.id}:${workspaceId}:retainer_full:${staffType}:false`, JSON.stringify({ done: true }));
-      }
-    },
-    { user, workspaceId },
-  );
-
-  await page.route(`${origin}/**`, async (route) => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const headers = {
-      "access-control-allow-origin": "*",
-      "access-control-allow-headers": "*",
-      "access-control-allow-methods": "GET,POST,PATCH,OPTIONS",
-    };
-    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
-    const one = request.headers().accept?.includes("vnd.pgrst.object");
-    const path = url.pathname;
-    let body: unknown = one ? null : [];
-    if (path === "/auth/v1/user") body = activeUser;
-    if (path === "/rest/v1/profiles")
-      body = { first_name: "Fixture", account_source: workspace.data_source };
-    if (path === "/rest/v1/user_roles") {
-      const row = { role: "dream_wave_owner", staff_type: null };
-      body = role === "owner" ? (one ? row : [row]) : (one ? null : []);
-    }
-    if (path === "/rest/v1/workspace_members")
-      body = [{ workspace_id: workspaceId, role: "owner" }];
-    if (path === "/rest/v1/workspaces") {
-      if (request.method() === "PATCH") active = request.postDataJSON().client_work_active;
-      const row = { ...workspace, client_work_active: active };
-      body = one ? row : [row];
-      if (url.searchParams.get("select") === "id,name,client_name,business_name,data_source") {
-        body = [
-          row,
-          { id: appWorkspaceId, data_source: "os_data", name: "Fixture WaveOS subscriber" },
-        ];
-      }
-    }
-    const today = new Date().toISOString();
-    if (path === "/rest/v1/workspace_social_subscriptions" && role === "subscriber") {
-      const subscription = { workspace_id: workspaceId, plan: "full", status: "active", internal_test_access: true };
-      body = one ? subscription : [subscription];
-    }
-    if (path === "/rest/v1/workflow_drafts") {
-      const method = request.method();
-      if (method === "POST") {
-        const draft = request.postDataJSON();
-        const id = draft.entity_id || `${draft.user_id}:${draft.workflow_key}`;
-        body = { ...draft, id, updated_at: today };
-        workflowDrafts.set(id, body as Record<string, unknown>);
-      } else {
-        const query = (name: string) => url.searchParams.get(name)?.replace(/^eq\./, "");
-        const id = query("id") ?? (query("entity_id") === "is.null"
-          ? `${query("user_id")}:${query("workflow_key")}`
-          : query("entity_id") ?? "");
-        const record = workflowDrafts.get(id);
-        const draft = record?.user_id === activeUser.id ? record : null;
-        if (method === "PATCH" && draft) {
-          body = { ...draft, ...request.postDataJSON(), updated_at: today };
-          workflowDrafts.set(id, body as Record<string, unknown>);
-        } else {
-          body = draft ?? null;
-        }
-      }
-    }
-    if (path === "/rest/v1/social_connections") {
-      body = [{
-        id: "fixture-instagram",
-        provider_account_id: "fixture-instagram-account",
-        display_name: "Fixture Instagram",
-        platform: "instagram",
-        provider: "zernio",
-        connected: true,
-        connection_state: "connected",
-      }];
-    }
-    if (path === "/rest/v1/payment_ledger") {
-      body = [
-        {
-          id: "fixture-ledger",
-          workspace_id: workspaceId,
-          kind: "payment",
-          status: "posted",
-          source: "stripe",
-          occurred_at: today,
-          currency: "USD",
-          amount_cents: 8011,
-        },
-        {
-          id: "fixture-excluded",
-          workspace_id: appWorkspaceId,
-          kind: "payment",
-          status: "posted",
-          source: "stripe",
-          occurred_at: today,
-          currency: "USD",
-          amount_cents: 99999,
-        },
-      ];
-    }
-    if (path === "/rest/v1/workspace_social_subscription_invoices") {
-      body = [
-        {
-          id: "fixture-subscription",
-          workspace_id: appWorkspaceId,
-          status: "paid",
-          stripe_created_at: today,
-          amount_paid_cents: 2200,
-          currency: "usd",
-          invoice_number: "WAV-FIXTURE",
-        },
-      ];
-    }
-    if (path === "/rest/v1/projects") {
-      body = [
-        {
-          id: projectId,
-          name: "Fixture project",
-          status: "draft",
-          project_type: "one_time",
-          is_active: true,
-          workspace_id: workspaceId,
-        },
-      ];
-    }
-    if (path === "/rest/v1/project_notes") {
-      if (request.method() === "POST")
-        projectNotes.push({ id: "fixture-note", ...request.postDataJSON() });
-      if (request.method() === "PATCH")
-        projectNotes = projectNotes.map((note) => ({ ...note, ...request.postDataJSON() }));
-      body = one ? projectNotes[0] : projectNotes;
-    }
-    if (path === "/rest/v1/client_invoices" && url.searchParams.get("select") === "id,number") {
-      const row = { id: "fixture-invoice", number: "INV-FIXTURE" };
-      body = one ? row : [row];
-    }
-    if (path === "/rest/v1/client_invoices" && url.searchParams.get("select") === "id,workspace_id,number,status,due_at") {
-      body = [{ id: routedInvoiceId, workspace_id: workspaceId, number: "INV-ROUTE-FIXTURE", status: "overdue", due_at: today }];
-    }
-    if (
-      path === "/rest/v1/client_invoices" &&
-      url.searchParams.get("select")?.includes(",line_items")
-    ) {
-      const invoice = {
-        id: "fixture-invoice",
-        number: "INV-FIXTURE",
-        currency: "USD",
-        status: "overdue",
-        issued_at: today,
-        due_at: today,
-        amount_cents: 10000,
-        amount_paid_cents: 0,
-        line_items: [],
-        payment_plan: null,
-        processing_fee_at_checkout: false,
-      };
-      body = [invoice, { ...invoice, id: routedInvoiceId, number: "INV-ROUTE-FIXTURE" }];
-    }
-    if (path === "/rest/v1/content_items") {
-      body =
-        approved && url.searchParams.has("status")
-          ? []
-          : [
-              {
-                id: contentId,
-                workspace_id: workspaceId,
-                title: postTitle,
-                primary_caption: "A".repeat(400),
-                status: approved ? "scheduled" : "in_review",
-                updated_at: "2026-12-07T12:00:00Z",
-                scheduled_at: "2026-12-12T17:00:00Z",
-                metadata: { approval_request: { action: "schedule" } },
-              },
-            ];
-      if (options.missingFrameIo) {
-        const post = {
-          id: contentId,
-          workspace_id: workspaceId,
-          title: "Fixture post with removed Frame.io file",
-          primary_caption: "Sample post",
-          status: "failed",
-          created_at: today,
-          updated_at: today,
-          scheduled_at: today,
-          media_asset_ids: [],
-          metadata: { scheduledPublishFailure: "frameio_file_removed_from_share" },
-        };
-        body = one ? post : [post];
-      }
-    }
-    if (path === "/rest/v1/rpc/decide_content_approval") {
-      if (rejectDecision) {
-        rejectDecision = false;
-        return route.fulfill({ status: 400, headers, json: { message: "Fixture write failed" } });
-      }
-      approved = true;
-      body = "scheduled";
-    }
-    await route.fulfill({ status: 200, headers, json: body });
-  });
-  return {
-    async switchProfile(id: string) {
-      activeUser = { ...user, id };
-      await page.evaluate((profileId) => sessionStorage.setItem("fixture.profile", profileId), id);
-      await page.reload();
-    },
-  };
-}
 
 test.beforeEach(() => {
   test.skip(process.env.WAVEOS_FIXTURE !== "1", "requires the local fixture-only Supabase origin");
@@ -322,6 +58,76 @@ test("inactive subscriber only gets Billing and old direct links still redirect"
   await expect(navigation.getByRole("link")).toHaveCount(1);
   await expect(navigation.getByRole("link", { name: "Billing", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(navigation.getByRole("button", { name: "Open all navigation" })).toHaveCount(0);
+});
+
+test("Sales can reach CRM and My Agent without seeing shortcuts that return to Overview", async ({ page }) => {
+  await useFixture(page, "staff-sales");
+  await page.goto("/home");
+  const desktop = page.locator("aside nav");
+  await expect(desktop.getByRole("link", { name: "My Agent", exact: true })).toBeVisible();
+  await expect(desktop.getByRole("link", { name: "Services & Pricing", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Plan Shoot", exact: true })).toHaveCount(0);
+  await desktop.getByRole("link", { name: "CRM", exact: true }).click();
+  await expect(page).toHaveURL(/\/crm$/);
+  await expect(page.getByRole("heading", { name: "WaveCRM", exact: true })).toBeVisible();
+  await page.evaluate(() => window.history.pushState(window.history.state, "", "/create"));
+  await expect(page).toHaveURL(/\/home$/);
+  await desktop.getByRole("link", { name: "Approvals", exact: true }).click();
+  await page.getByRole("region", { name: "Approval queue" }).getByRole("button", { name: new RegExp(postTitle) }).click();
+  await expect(page.getByRole("heading", { name: postTitle })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open in editor", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Approve & schedule", exact: true })).toBeVisible();
+  await desktop.getByRole("link", { name: "My Agent", exact: true }).click();
+  await page.getByRole("button", { name: "Manage clients, deliveries & approvals", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Clients, invoices & contracts" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Content library" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Projects", exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 393, height: 852 });
+  const mobile = page.getByRole("navigation", { name: "Primary mobile navigation" });
+  await expect(mobile.getByRole("button", { name: "Create", exact: true })).toHaveCount(0);
+  await mobile.getByRole("button", { name: "Open all navigation", exact: true }).click();
+  const drawer = page.getByRole("dialog");
+  await expect(drawer.getByRole("link", { name: "Create Post", exact: true })).toHaveCount(0);
+  await expect(drawer.getByRole("link", { name: "Services & Pricing", exact: true })).toHaveCount(0);
+});
+
+test("Crew can read a Calendar post without a shortcut to the restricted editor", async ({ page }) => {
+  await useFixture(page, "staff-crew", { currentCalendar: true });
+  await page.goto("/calendar");
+  await page.getByRole("button", { name: new RegExp(postTitle) }).filter({ visible: true }).first().click();
+  const detail = page.getByRole("dialog", { name: "Scheduled post details" });
+  await expect(detail.getByRole("heading", { name: postTitle })).toBeVisible();
+  await expect(detail.getByRole("link", { name: "Open post", exact: true })).toHaveCount(0);
+  await detail.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(detail).toBeHidden();
+  await expect(page).toHaveURL(/\/calendar$/);
+});
+
+test("mobile status shortcuts open the correct Social post filter", async ({ page }) => {
+  await useFixture(page, "subscriber");
+  await page.setViewportSize({ width: 393, height: 852 });
+  await page.goto("/home");
+  for (const [label, status, filter] of [
+    ["Drafts", "draft", "Drafts"],
+    ["Approvals", "review", "Needs review"],
+    ["Published", "published", "Published"],
+  ]) {
+    await page.getByRole("region", { name: "Mobile overview" }).getByRole("link", {
+      name: new RegExp(label + "$"),
+    }).click();
+    await expect(page).toHaveURL(new RegExp("/social\\?view=posts&status=" + status + "$"));
+    if (status === "review") {
+      await expect(page.getByRole("link", { name: new RegExp(postTitle) })).toBeVisible();
+      await expect(page.getByText(filter, { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: /^Accounts/ }).click();
+      await expect(page).toHaveURL(/\/social\?view=accounts$/);
+      await page.getByRole("button", { name: /^Posts/ }).click();
+      await expect(page).toHaveURL(/\/social\?view=posts&status=review$/);
+    } else {
+      await expect(page.getByRole("button", { name: new RegExp("^" + filter + " \\d+$") })).toHaveAttribute("aria-pressed", "true");
+    }
+    await page.getByRole("navigation", { name: "Primary mobile navigation" }).getByRole("link", { name: "Overview", exact: true }).click();
+  }
 });
 
 test("shows a confirmed missing Frame.io file in Needs attention and Create Post", async ({ page }) => {

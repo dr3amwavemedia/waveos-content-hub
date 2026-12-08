@@ -4,45 +4,9 @@ import { AlertTriangle, RefreshCw } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { AppShell } from "@/components/app/app-shell";
 import { getActingStaff } from "@/hooks/use-acting-staff";
+import { isStaffRouteAllowed } from "@/lib/staff-route-access";
 
-const TEAM_ALLOWED_ROUTES = [
-  "/home",
-  "/my-agent",
-  "/updates",
-  "/deliveries",
-  "/crm",
-  "/approvals",
-  "/vision-studio",
-  "/projects",
-];
 const OUTLOOK_INTEGRATIONS_ENABLED = false;
-const CREW_ALLOWED_ROUTES = [
-  "/my-agent",
-  "/videographer",
-  "/vision-board",
-  "/calendar",
-  "/content",
-  "/deliveries",
-  "/projects",
-];
-const MEDIA_MANAGER_ALLOWED_ROUTES = [
-  ...TEAM_ALLOWED_ROUTES,
-  "/social",
-  "/content",
-  "/calendar",
-  "/create",
-  "/analytics",
-  "/creative-studio",
-  "/video-maker",
-  "/campaigns",
-  "/competitive-intelligence",
-  "/social-accounts",
-  "/brand-voice",
-];
-
-function isStaffRouteAllowed(pathname: string, allowedRoutes: string[]) {
-  return allowedRoutes.some((route) => pathname === route || pathname.startsWith(`${route}/`));
-}
 
 const db = supabase as unknown as {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -146,13 +110,8 @@ export const Route = createFileRoute("/_authenticated")({
       ? { staff_type: actingIdentity.staffType }
       : roleRows.find((role) => role.role === "dream_wave_team");
     const isCrew = teamRole?.staff_type === "crew";
-    const allowedRoutes = isCrew
-      ? CREW_ALLOWED_ROUTES
-      : teamRole?.staff_type === "media_manager"
-        ? MEDIA_MANAGER_ALLOWED_ROUTES
-        : TEAM_ALLOWED_ROUTES;
 
-    if (isTeamMember && !isStaffRouteAllowed(location.pathname, allowedRoutes)) {
+    if (isTeamMember && !isStaffRouteAllowed(location.pathname, teamRole?.staff_type)) {
       throw redirect({ to: isCrew ? "/videographer" : "/home" });
     }
 

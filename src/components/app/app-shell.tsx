@@ -41,6 +41,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { clearAuthenticatedBrowserState } from "@/lib/auth-session-state";
+import { isWorkspaceNavigationAllowed } from "@/lib/staff-route-access";
 import { WorkspaceTour } from "./workspace-tour";
 import { NotificationsBell } from "./notifications-bell";
 
@@ -342,9 +343,11 @@ function Shell({ children }: { children: ReactNode }) {
   const isMediaManager = isTeamMember && user?.staffType === "media_manager";
   const isCrew = isTeamMember && user?.staffType === "crew";
   const isSales = isTeamMember && !isMediaManager && !isCrew;
+  const allowsRoute = (to: string) => isWorkspaceNavigationAllowed(user, to);
 
   const filterByFeature = (items: NavItem[]) =>
     items.filter((i) => {
+      if (!allowsRoute(i.to)) return false;
       if (i.ownerOnly) return isOwner;
       if (i.mediaOnly) return isOwner || isCrew;
       if (i.staffOnly) return isStaff;
@@ -382,7 +385,7 @@ function Shell({ children }: { children: ReactNode }) {
         (item) => ["/my-agent", "/deliveries", "/content", "/calendar"].includes(item.to) && !item.hash,
       )
     : isSales
-      ? TEAM_NAV.slice(0, 1)
+      ? filterByFeature(TEAM_NAV.slice(0, 2))
       : isMediaManager
         ? filterByFeature(MEDIA_MANAGER_CLIENT_NAV)
         : isPublicOs
@@ -444,12 +447,12 @@ function Shell({ children }: { children: ReactNode }) {
             : isLayer1
               ? LAYER1_MOBILE_NAV
               : filterByFeature(MOBILE_NAV);
-  const mobilePrimaryNav = mobileNav.filter((item) => item.label !== "More").slice(0, 4);
+  const mobilePrimaryNav = mobileNav.filter((item) => item.label !== "More" && allowsRoute(item.to)).slice(0, 4);
   const showCreateFab =
     !publicPaymentRequired &&
     !isWeddingClient &&
     !isLayer1 &&
-    !isCrew &&
+    allowsRoute("/create") &&
     (isStaff
       ? can("can_create_content")
       : !permsLoading && visibility("can_create_content") !== "hidden");
@@ -675,7 +678,7 @@ function Shell({ children }: { children: ReactNode }) {
         </div>
       </main>
 
-      {createSheetOpen && (
+      {createSheetOpen && showCreateFab && (
         <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-label="Create">
           <div
             className="absolute inset-0 bg-background/70 backdrop-blur"
@@ -716,7 +719,7 @@ function Shell({ children }: { children: ReactNode }) {
                   show: can("can_use_campaign_manager"),
                 },
               ]
-                .filter((a) => a.show)
+                .filter((a) => a.show && allowsRoute(a.to))
                 .map(({ to, label, icon: Icon }) => (
                   <Link
                     key={to}

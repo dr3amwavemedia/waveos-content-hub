@@ -6,6 +6,7 @@
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 import { mcpPlugin } from "@lovable.dev/mcp-js/stacks/tanstack/vite";
+import { controlSourceMarkers } from "./tests/e2e/support/control-source-markers.ts";
 
 const useBrowserFixtures = process.env.WAVEOS_FIXTURE === "1";
 
@@ -32,6 +33,11 @@ export default defineConfig({
           : "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNsc3VlY2FjdGlqeWplY3h3dXhwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQwODMyMjQsImV4cCI6MjA5OTY1OTIyNH0.7lfS3KCgoSVRz9fPhN3xwzLKTZKVgUxnA_myRLXC8Q4",
       ),
     },
-    plugins: [mcpPlugin()],
+    plugins: [
+      mcpPlugin(),
+      ...(useBrowserFixtures && process.env.WAVEOS_CONTROL_AUDIT === "1"
+        ? [controlSourceMarkers]
+        : []),
+    ],
   },
 });
