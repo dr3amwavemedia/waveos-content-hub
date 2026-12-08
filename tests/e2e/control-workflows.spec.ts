@@ -7670,3 +7670,217 @@ for (const device of ["desktop", "phone"] as const) {
     }
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " passes the selected format into synthetic campaign analysis and edits the result", async ({ page, baseURL }, info) => {
+    test.setTimeout(80_000);
+    page.setDefaultTimeout(15_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1440, height: 852 });
+    const photoId = "00000000-0000-4000-8000-000000000171";
+    const photo = "Synthetic campaign hero photo";
+    const name = "Fictional Stories-only workshop";
+    const calls: Record<string, unknown>[] = [];
+    const writes: Record<string, unknown>[] = [];
+    await isolate(page, baseURL!, async (route) => {
+      const handler = Buffer.from(new URL(route.request().url()).pathname.slice("/_serverFn/".length), "base64url").toString("utf8");
+      if (!handler.includes("generateCampaignDirection_createServerFn_handler")) return false;
+      const { data } = fromJSON(route.request().postDataJSON());
+      calls.push(data);
+      if (calls.length === 1) {
+        await route.fulfill({ status: 503, body: "Synthetic analysis unavailable" });
+        return true;
+      }
+      await route.fulfill({ json: { result: {
+        angle: "Fictional workshop equipment reveal",
+        audienceInsight: "Fixture viewers responded to clear short demonstrations.",
+        pillars: [{ name: "Fictional preparation", purpose: "Show setup", examples: ["Preparation story"] },
+          { name: "Fictional live moment", purpose: "Show next step", examples: ["Finished workshop story"] }],
+        hooks: ["Watch the setup", "Meet the teacher", "Get the details"], notes: ["Synthetic analysis only"],
+        mediaRecommendations: [{ mediaId: photoId, reason: "The fixture photo shows the upcoming workshop environment.", platforms: ["instagram"],
+          suggestedDay: "Day one", caption: "See the workshop setup.", hashtags: ["Fixture"], contentType: "workspace photo",
+          visualSummary: "Synthetic image with a teaching table.", likelyPurpose: "Show the fictional workshop.", hookPotential: "medium",
+          suggestedPlatforms: ["instagram"], placement: data.contentFormats?.includes("feed") ? "both" : data.contentFormats?.length ? "story" : "both",
+          confidence: "medium", inspectionMode: "photo" }],
+      } } });
+      return true;
+    });
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    await page.route(origin + "/rest/v1/media_assets**", (route) => route.fulfill({ json: [{
+      id: photoId, workspace_id: workspaceId, name: photo, mime_type: "image/png", source_provider: "waveos",
+      source_web_url: "/waveos-icon-192.png", tags: [], archived_at: null,
+    }] }));
+    page.on("request", (request) => {
+      if (request.url().startsWith(origin + "/rest/v1/workflow_drafts") && ["POST", "PATCH"].includes(request.method())) {
+        writes.push(request.postDataJSON());
+      }
+    });
+    const path = "/campaigns";
+    const action = recordWorkflow("overnight-campaign-analysis-format-" + device + "-" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    const button = (label: string | RegExp) => page.getByRole("button", { name: label, exact: typeof label === "string" }).filter({ visible: true });
+    const title = page.getByRole("textbox", { name: "Campaign name", exact: true }).filter({ visible: true });
+    await title.fill(name);
+    const formats = page.locator("fieldset").filter({ has: page.locator("legend").getByText("Campaign content", { exact: true }), visible: true });
+    const feed = formats.getByRole("button", { name: /^feed$/i });
+    const story = formats.getByRole("button", { name: /^story$/i });
+    await feed.click();
+    await story.click();
+    await expect(feed).toHaveAttribute("aria-pressed", "false");
+    await expect(story).toHaveAttribute("aria-pressed", "false");
+    if (device === "phone") await button(/^2\. Media(?: \(done\))?$/).click();
+    const library = button(/^Campaign content/).first();
+    if (await library.getAttribute("aria-expanded") === "false") await library.click();
+    const selected = button(new RegExp("^" + photo));
+    await action(selected, "Select exactly one photo for the existing campaign", () => selected.click(), () => expect(selected).toHaveAttribute("aria-pressed", "true"));
+    if (device === "phone") await button(/^3\. Analyze(?: \(done\))?$/).click();
+    const analyze = button(device === "phone" ? "Ask my agent to analyze" : "Analyze & Build Campaign");
+    await expect(analyze).toBeDisabled();
+    expect(calls).toHaveLength(0);
+    if (device === "phone") await button(/^1\. Goal(?: \(done\))?$/).click();
+    await action(story, "Enable the Stories format and leave Feed switched off", () => story.click(), async () => {
+      await expect(story).toHaveAttribute("aria-pressed", "true");
+      await expect(feed).toHaveAttribute("aria-pressed", "false");
+    });
+    if (device === "phone") await button(/^3\. Analyze(?: \(done\))?$/).click();
+    await action(analyze, "Keep the media and settings available after the first synthetic analysis fails", () => analyze.click(), async () => {
+      await expect.poll(() => calls.length).toBe(1);
+      await expect(analyze).toBeEnabled();
+      expect(calls[0]).toMatchObject({ workspaceId, name, platforms: ["instagram"], mediaIds: [photoId], videoFrames: [] });
+    }, "generateCampaignDirection");
+    await action(analyze, "Apply the Stories-only fixture recommendations on retry", () => analyze.click(), async () => {
+      await expect(page.getByText("Organic campaign direction is ready.", { exact: true })).toBeVisible();
+      const interpreted = page.getByRole("textbox", { name: "What WaveOS thinks this is", exact: true }).filter({ visible: true });
+      await expect(interpreted).toHaveValue("workspace photo");
+      expect(calls).toEqual(Array(2).fill(expect.objectContaining({ contentFormats: ["story"], mediaIds: [photoId] })));
+    }, "generateCampaignDirection");
+    const interpretation = page.getByRole("textbox", { name: "What WaveOS thinks this is", exact: true }).filter({ visible: true });
+    await action(interpretation, "Keep the staff member's correction in the shared campaign draft", () => interpretation.fill("Fictional prop demonstration"), () =>
+      expect(interpretation).toHaveValue("Fictional prop demonstration"));
+    const use = button("Confirm understanding and use this content");
+    await action(use, "Confirm the corrected synthetic media and keep it selected", () => use.click(), () =>
+      expect(page.getByText("Using this", { exact: true }).filter({ visible: true })).toBeVisible());
+    const save = button("Save draft").first();
+    await action(save, "Save the edited recommendation as a private draft only", () => save.click(), async () => {
+      await expect(page.getByText("Private server draft saved.", { exact: true })).toBeVisible();
+      expect(writes.at(-1)).toMatchObject({ payload: { builder: {
+        selectedMediaIds: [photoId], confirmedMediaIds: [photoId],
+        campaignDirection: { mediaRecommendations: [expect.objectContaining({ contentType: "Fictional prop demonstration", placement: "story" })] },
+      } } });
+    }, "/rest/v1/workflow_drafts");
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " fills a synthetic contract template and saves a private draft without sending", async ({ page, baseURL }, info) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    await page.addInitScript(() => {
+      window.open = () => {
+        let markup = "";
+        return { opener: null, document: {
+          write: (html: string) => { markup = html; },
+          close: () => { document.body.dataset.auditContract = new DOMParser().parseFromString(markup, "text/html").body.textContent ?? ""; },
+        } } as unknown as Window;
+      };
+    });
+    const templateName = "Synthetic approval window template";
+    const label = "Fictional private contract draft";
+    const contractRequest = "/rest/v1/client_contracts";
+    const writes: Record<string, unknown>[] = [];
+    const sendAttempts: string[] = [];
+    let row: Record<string, unknown> | null = null;
+    await page.route(origin + contractRequest + "**", async (route) => {
+      const request = route.request();
+      if (request.method() === "GET") {
+        expect(new URL(request.url()).searchParams.get("workspace_id")).toBe("eq." + workspaceId);
+        return route.fulfill({ json: row ? [row] : [] });
+      }
+      expect(request.method()).toBe("POST");
+      const data = request.postDataJSON();
+      writes.push(data);
+      if (writes.length === 1) return route.fulfill({ status: 503, json: { message: "Synthetic private draft storage unavailable" } });
+      row = { ...data, id: "fixture-private-draft-contract", created_at: "2026-12-08T13:00:00Z" };
+      return route.fulfill({ json: { id: row.id } });
+    });
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "POST" && /signwell|transactional-email/.test(path)) sendAttempts.push(path);
+    });
+    const design = recordWorkflow("overnight-contract-template-" + device + "-" + info.project.name, "owner", device, "/templates");
+    await page.goto("/templates");
+    const category = page.getByRole("navigation", { name: "Document categories" }).getByRole("button", { name: /^Contracts/ });
+    const newTemplate = page.getByRole("button", { name: "New contract template", exact: true });
+    await design(category, "Open the contract template category", () => category.click(), () => expect(newTemplate).toBeVisible());
+    const wording = page.getByRole("textbox", { name: "Editable contract wording", exact: true });
+    await design(newTemplate, "Open the editable contract template", () => newTemplate.click(), () => expect(wording).toBeVisible());
+    await page.getByPlaceholder("Template name", { exact: true }).fill(templateName);
+    await wording.fill("Client: ");
+    await wording.press("End");
+    const variable = page.getByRole("button", { name: "+ Client name", exact: true });
+    await design(variable, "Insert the built-in client field at the caret", () => variable.click(), () =>
+      expect(wording).toHaveValue("Client: {{client_name}}"));
+    await wording.fill("Client: {{client_name}}\nApproval window: ");
+    await wording.press("End");
+    const custom = page.getByPlaceholder("Custom field, e.g. contract term");
+    const add = page.getByRole("button", { name: "+ Add fill-in field", exact: true });
+    await design(custom, "Enter a custom fictional fill-in field", () => custom.fill("123"), () => expect(custom).toHaveValue("123"));
+    await design(add, "Reject a custom field beginning with a number", () => add.click(), () =>
+      expect(page.getByText("Use a field name that starts with a letter.", { exact: true })).toBeVisible());
+    await custom.fill("Approval window");
+    await design(add, "Add the normalized custom field only at the caret", () => add.click(), async () => {
+      await expect(wording).toHaveValue("Client: {{client_name}}\nApproval window: {{approval_window}}");
+      await expect(custom).toHaveValue("");
+    });
+    const createTemplate = page.getByRole("button", { name: "Create contract template", exact: true });
+    const card = page.getByRole("listitem").filter({ hasText: templateName });
+    await design(createTemplate, "Save a version-one synthetic contract template", () => createTemplate.click(), () =>
+      expect(card).toContainText("v1"), "/rest/v1/document_templates");
+    const sample = card.getByRole("button", { name: "Preview", exact: true });
+    await design(sample, "Render sample values in the isolated template preview", () => sample.click(), async () => {
+      await expect(page.locator("body")).toHaveAttribute("data-audit-contract", /Sample preview/);
+      await expect(page.locator("body")).toHaveAttribute("data-audit-contract", /Sample approval window/i);
+    });
+
+    const path = "/clients?client=" + workspaceId;
+    const draft = recordWorkflow("overnight-contract-builder-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const drawer = page.getByRole("dialog");
+    await drawer.getByRole("button", { name: /^contracts$/i }).click();
+    const choose = drawer.getByRole("button", { name: "Choose contract template", exact: true });
+    const option = drawer.getByRole("button", { name: new RegExp("^" + templateName) });
+    await draft(choose, "Load just the saved contract template in the selected client", () => choose.click(), () => expect(option).toBeVisible());
+    const client = drawer.getByRole("textbox", { name: "Client name", exact: true });
+    const extra = drawer.getByRole("textbox", { name: /^Approval window$/i });
+    const save = drawer.getByRole("button", { name: "Create without sending", exact: true });
+    await draft(option, "Populate the linked fictional client and require the custom entry", () => option.click(), async () => {
+      await expect(client).toHaveValue("Fixture client");
+      await expect(extra).toHaveValue("");
+      await expect(save).toBeDisabled();
+    });
+    await drawer.getByRole("textbox", { name: "Contract title", exact: true }).fill(label);
+    await draft(extra, "Fill the private contract's custom value", () => extra.fill("Fictional two-day window"), () => expect(save).toBeEnabled());
+    const preview = drawer.getByRole("button", { name: "Preview filled contract", exact: true });
+    await draft(preview, "Render the filled preview without exposing raw template tokens", () => preview.click(), async () => {
+      await expect(page.locator("body")).toHaveAttribute("data-audit-contract", /Fictional two-day window/);
+      expect(await page.locator("body").getAttribute("data-audit-contract")).not.toContain("{{");
+    });
+    await draft(save, "Keep the full draft editable after a storage failure", () => save.click(), async () => {
+      await expect(page.getByText("Synthetic private draft storage unavailable", { exact: true })).toBeVisible();
+      await expect(extra).toHaveValue("Fictional two-day window");
+      expect(row).toBeNull();
+    }, contractRequest);
+    await draft(save, "Save only one unsent draft with the final template and client details", () => save.click(), async () => {
+      await expect(page.getByText("Private contract draft created.", { exact: true })).toBeVisible();
+      expect(row).toMatchObject({ workspace_id: workspaceId, title: label, status: "draft", sent_at: null, published_at: null,
+        hosted_url: null, source_template_version: 1, contract_data: { values: { approval_window: "Fictional two-day window" } } });
+      expect(writes).toEqual([writes[0], writes[0]]);
+      expect(sendAttempts).toHaveLength(0);
+    }, contractRequest);
+    await page.reload();
+    await drawer.getByRole("button", { name: /^contracts$/i }).click();
+    await expect(drawer.getByText(label, { exact: true })).toHaveCount(1);
+    expect(sendAttempts).toHaveLength(0);
+  });
+}

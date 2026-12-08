@@ -650,7 +650,7 @@ export function MobileCampaignManager({ controller }: { controller: CampaignMana
             <Button
               className="mt-4 min-h-12 w-full sm:w-auto"
               onClick={() => void generateDirection()}
-              disabled={!input.platforms.length || directionBusy || selectedMediaIds.length === 0}
+              disabled={!input.platforms.length || !input.contentFormats.length || directionBusy || selectedMediaIds.length === 0}
             >
               {directionBusy ? <SurferWaveSpinner className="size-5" /> : <Sparkles />}
               {campaignDirection ? "Analyze again" : "Ask my agent to analyze"}
@@ -1774,6 +1774,7 @@ function ChoiceGroup({
               variant="outline"
               key={value}
               type="button"
+              aria-pressed={active}
               onClick={() => onToggle(value)}
               className={cn(
                 "min-h-10 rounded-full border px-3 text-xs font-semibold capitalize",

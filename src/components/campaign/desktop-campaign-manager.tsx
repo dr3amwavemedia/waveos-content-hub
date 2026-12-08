@@ -184,7 +184,7 @@ export function DesktopCampaignManager({ controller }: { controller: CampaignMan
             </Button>
             <Button
               onClick={() => void generateDirection()}
-              disabled={!input.platforms.length || directionBusy || selectedMediaIds.length === 0}
+              disabled={!input.platforms.length || !input.contentFormats.length || directionBusy || selectedMediaIds.length === 0}
             >
               {directionBusy ? <SurferWaveSpinner className="size-5" /> : <Sparkles />} Analyze &
               Build Campaign
@@ -1319,6 +1319,7 @@ function ChoiceGroup({
               variant="outline"
               key={value}
               type="button"
+              aria-pressed={active}
               onClick={() => onToggle(value)}
               className={cn(
                 "min-h-10 rounded-full border px-3 text-xs font-semibold capitalize",

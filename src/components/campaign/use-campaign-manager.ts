@@ -1167,7 +1167,7 @@ export function useCampaignManager(draftId?: string, leaveDraft?: () => void) {
   }
 
   async function generateDirection() {
-    if (!workspaceId || !input.platforms.length || directionBusy) return;
+    if (!workspaceId || !input.platforms.length || !input.contentFormats.length || !selectedMediaIds.length || directionBusy) return;
     setDirectionBusy(true);
     setDraftsCreated(false);
     setSavedNotice(null);
@@ -1202,7 +1202,8 @@ export function useCampaignManager(draftId?: string, leaveDraft?: () => void) {
           name: input.name,
           goal: input.goal,
           platforms: input.platforms,
-          brief: [brief, `Planned formats: ${input.contentFormats.join(", ")}`].filter(Boolean).join("\n"),
+          contentFormats: input.contentFormats,
+          brief: brief.trim() || undefined,
           mediaIds: selectedMediaIds,
           videoFrames,
         },
