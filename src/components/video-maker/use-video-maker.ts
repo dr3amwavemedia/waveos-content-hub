@@ -183,7 +183,7 @@ export function useVideoMaker() {
         .single();
       if (error) throw error;
       setSelected(data as MediaAsset);
-      await queryClient.invalidateQueries({ queryKey: ["media-assets", workspaceId] });
+      await queryClient.invalidateQueries({ queryKey: ["media", "assets", workspaceId] });
       setRecipeDirty(false);
       toast.success("Edit setup saved with this clip.");
     } catch (error) {

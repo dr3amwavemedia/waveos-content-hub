@@ -32,6 +32,7 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
   ];
   const tables: Record<string, Record<string, unknown>[]> = {
     vision_decks: [],
+    media_folders: [],
     brand_profiles: [{
       id: "fixture-brand-profile", workspace_id: workspaceId, business_name: "Fixture design agency",
       tone_traits: ["Professional"], default_hashtags: ["#fixture"], onboarding_status: "in_progress",
@@ -64,7 +65,7 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
     }],
     project_milestones: [{
       id: "fixture-project-milestone", project_id: projectId, title: "Sample production review",
-      status: "pending", due_at: created, completed: false, position: 0,
+      status: "pending", due_at: created, is_active: true, sort_order: 0,
     }],
   };
   let sequence = 0;
@@ -82,7 +83,7 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
       id: auditVideoId, workspace_id: workspaceId, name: videoSource ? "Fixture playable clip" : "Fixture unavailable clip",
       source_provider: "waveos", source_web_url: videoSource ?? "data:video/webm;base64,AA==", mime_type: "video/mp4",
       width: 1080, height: 1920, duration_seconds: 3, size_bytes: 1, tags: [], source_metadata: {},
-      created_at: created,
+      created_at: created, folder_id: null, archived_at: null,
     }];
   }
   return (request: Request, url: URL, table: string, single: boolean) => {
@@ -90,6 +91,11 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
     const predicate = (row: Record<string, unknown>) => [...url.searchParams].every(([key, value]) => {
       if (value.startsWith("eq.")) return String(row[key]) === value.slice(3);
       if (value.startsWith("neq.")) return String(row[key]) !== value.slice(4);
+      if (value === "is.null") return row[key] == null;
+      if (value === "not.is.null") return row[key] != null;
+      if (value.startsWith("like.")) return String(row[key]).startsWith(value.slice(5).replace(/%$/, ""));
+      if (value.startsWith("ilike.")) return String(row[key]).toLowerCase().includes(value.slice(6).replace(/^%|%$/g, "").toLowerCase());
+      if (value.startsWith("cs.{") && Array.isArray(row[key])) return row[key].includes(value.slice(4, -1));
       return true;
     });
     const rows = tables[table];
@@ -108,6 +114,7 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
         selected = [payload].flat().map((row) => ({
           id: "audit-example-" + ++sequence, created_at: created, updated_at: created,
           ...(table === "crm_tasks" ? { status: "open" } : {}), ...row,
+          ...(table === "project_milestones" ? { status: "pending", is_active: true } : {}),
           ...(table === "vision_decks" ? { status: "draft", share_enabled: false, accent_color: row.accent_color ?? "#14c8f2" } : {}),
         }));
         rows.push(...selected);

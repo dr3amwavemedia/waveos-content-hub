@@ -186,7 +186,7 @@ async function settle(page: Page) {
 
 async function openFixtureRoute(page: Page, path: string) {
   await page.goto(path, { waitUntil: "domcontentloaded", timeout: 15000 });
-  await page.locator(".waveos-app-shell, input[type=email], main h1").first().waitFor({ state: "visible", timeout: 15000 });
+  await page.locator(".waveos-app-shell, input[type=email], main h1").filter({ visible: true }).first().waitFor({ state: "visible", timeout: 15000 });
   await settle(page);
   if (process.env.WAVEOS_CONTROL_BY_ROUTE === "1") {
     // The shell can mount before a lazy screen or its first query finishes.
@@ -286,7 +286,9 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
     fileErrors.push(String(error).slice(0, 160));
   }));
   await useFixture(page, role, {
-    controlAuditRecords: process.env.WAVEOS_CONTROL_RICH_FIXTURE === "1", currentCalendar: true,
+    controlAuditRecords: process.env.WAVEOS_CONTROL_RICH_FIXTURE === "1",
+    mediaDraft: process.env.WAVEOS_CONTROL_MEDIA_DRAFT === "1",
+    currentCalendar: true,
   });
   const completed = new Map<string, string>();
   const observation = new Set<string>();

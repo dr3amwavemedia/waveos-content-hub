@@ -780,6 +780,7 @@ function ProjectDetail({
                 className={inputClass}
               />
               <select
+                aria-label="Project status"
                 value={project.status}
                 onChange={(e) => void onPatch({ status: e.target.value })}
                 className={inputClass}
@@ -1004,6 +1005,7 @@ function ProjectDetail({
                 <span className="min-w-0 truncate text-sm">{m.title}</span>
                 <div className="flex items-center gap-2">
                   <select
+                    aria-label={`Status for ${m.title}`}
                     value={m.status}
                     onChange={(e) =>
                       toggleMilestone.mutate({ id: m.id, patch: { status: e.target.value } })

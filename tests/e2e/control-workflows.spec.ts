@@ -1,8 +1,8 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import { fromJSON } from "seroval";
-import { auditAccountName, auditDraftId, auditLiveAccount, auditLiveKey, liveLibraryFixture } from "./support/control-records";
-import { origin, routedInvoiceId, workspaceId, useFixture } from "./support/waveos-fixture";
+import { auditAccountName, auditDraftId, auditLiveAccount, auditLiveKey, auditVideoId, liveLibraryFixture } from "./support/control-records";
+import { contentId, origin, postTitle, routedInvoiceId, workspaceId, useFixture } from "./support/waveos-fixture";
 
 test.skip(process.env.WAVEOS_FIXTURE !== "1" || process.env.WAVEOS_CONTROL_AUDIT !== "1", "requires the marked loopback fixture");
 test.use({ serviceWorkers: "block" });
@@ -174,6 +174,108 @@ test("Owner access audit and history refresh expose synthetic results", async ({
 });
 
 for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
+  test("Media Manager " + device + " creates a folder and recovers a rejected media edit", async ({ page, baseURL }, info) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-media", { controlAuditRecords: true, mediaDraft: true });
+    let reject = true;
+    await page.route(`${origin}/rest/v1/media_assets**`, async (route) => {
+      if (!reject || route.request().method() !== "PATCH") return route.fallback();
+      reject = false;
+      await route.fulfill({ status: 400, json: { message: "Synthetic media edit failure" } });
+    });
+    const path = "/content";
+    const action = recordWorkflow("staff-media:" + device + ":library-move:" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    const folderName = "Synthetic media folder";
+    const newFolder = page.getByRole("button", { name: "New folder", exact: true });
+    const folderDialog = page.getByRole("dialog", { name: "New folder", exact: true });
+    const folderInput = folderDialog.getByRole("textbox", { name: "Folder name" });
+    await action(newFolder, "Open the folder form", () => newFolder.click(), () => expect(folderInput).toBeVisible());
+    const create = folderDialog.getByRole("button", { name: "Create", exact: true });
+    await expect(create).toBeDisabled();
+    await action(folderInput, "Name the synthetic folder", () => folderInput.fill(folderName), () => expect(create).toBeEnabled());
+    await action(create, "Create and persist the folder", () => create.click(), () => expect(folderDialog).toBeHidden(), "/rest/v1/media_folders");
+    const media = page.getByRole("button", { name: /Fixture unavailable clip/ });
+    const asset = page.getByRole("dialog", { name: "Fixture unavailable clip", exact: true });
+    await action(media, "Open the sample media details", () => media.click(), () => expect(asset).toBeVisible());
+    const folder = asset.getByRole("combobox", { name: "Folder", exact: true });
+    await action(folder, "Move the media into the synthetic folder", () => folder.selectOption({ label: folderName }), () =>
+      expect(folder.locator("option:checked")).toHaveText(folderName));
+    const tag = asset.getByPlaceholder("Add tag…");
+    await tag.fill("Audited asset");
+    const add = asset.getByRole("button", { name: "Add", exact: true });
+    const remove = asset.getByRole("button", { name: "Remove tag audited asset" });
+    await action(add, "Add the normalized media tag", () => add.click(), () => expect(remove).toBeVisible());
+    const save = asset.getByRole("button", { name: "Save", exact: true });
+    await action(save, "Keep the folder and tags after a rejected save", () => save.click(), async () => {
+      await expect(page.getByText("Couldn't save media changes. Try again.", { exact: true })).toBeVisible();
+      await expect(folder.locator("option:checked")).toHaveText(folderName);
+      await expect(remove).toBeVisible();
+    }, "/rest/v1/media_assets");
+    await action(save, "Retry the same media edit", () => save.click(), () => expect(asset).toBeHidden(), "/rest/v1/media_assets");
+    await page.reload();
+    await expect(media).toBeVisible();
+    const sources = page.locator("summary").filter({ hasText: "Sources & folders" });
+    const folderButton = page.getByRole("button", { name: folderName, exact: true });
+    await action(sources, "Open the sources and folders list", () => sources.click(), () => expect(folderButton).toBeVisible());
+    const root = page.getByRole("button", { name: "Uncategorized", exact: true });
+    await action(root, "Hide the moved asset from Uncategorized", () => root.click(), () => expect(media).toHaveCount(0));
+    await action(folderButton, "Find the moved asset in its new folder", () => folderButton.click(), () => expect(media).toBeVisible());
+    const filter = page.getByRole("combobox", { name: "Filter by tag" });
+    await expect(filter.getByRole("option", { name: "audited asset" })).toHaveCount(1);
+    await filter.selectOption("audited asset");
+    const photos = page.getByRole("button", { name: "Photos", exact: true });
+    await action(photos, "Keep the selected tag clearable when Photos has no match", () => photos.click(), async () => {
+      await expect(media).toHaveCount(0);
+      await expect(filter).toHaveValue("audited asset");
+    });
+    await action(filter, "Clear a tag filter even with no matching assets", () => filter.selectOption(""), () => expect(filter).toHaveCount(0));
+  });
+
+  test("Owner " + device + " persists project details and milestone status changes", async ({ page, baseURL }, info) => {
+    test.setTimeout(55_000);
+    await page.setViewportSize({ width, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const path = "/projects";
+    const action = recordWorkflow("owner:" + device + ":project-milestones:" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const open = page.getByRole("button", { name: /Fixture project/ });
+    const name = page.getByPlaceholder("Project name", { exact: true });
+    await action(open, "Open the existing project details", () => open.click(), () => expect(name).toHaveValue("Fixture project"));
+    const status = page.getByRole("combobox", { name: "Project status", exact: true });
+    await action(status, "Move the project into planning", () => status.selectOption("planning"), () => expect(status).toHaveValue("planning"), "/rest/v1/projects");
+    const description = page.getByPlaceholder("Project description");
+    await description.fill("Fixture project continuity notes");
+    const eventDate = page.getByLabel(/Shoot \/ event date/);
+    await action(eventDate, "Enter the shoot date", () => eventDate.fill("2027-02-03"), () => expect(eventDate).toHaveValue("2027-02-03"));
+    const save = page.getByRole("button", { name: "Save details & back to project list", exact: true });
+    await action(save, "Save dates and details and return to the list", () => save.click(), () => expect(open).toBeVisible(), "/rest/v1/projects");
+    await open.click();
+    const label = "Fixture review handoff";
+    const milestones = page.locator("section").filter({ has: page.getByRole("heading", { name: "Milestones", exact: true }) });
+    const titleInput = milestones.getByPlaceholder("Milestone title");
+    const add = milestones.getByRole("button", { name: "Add", exact: true });
+    await expect(add).toBeDisabled();
+    await titleInput.fill(label);
+    const row = milestones.getByRole("listitem").filter({ hasText: label });
+    await action(add, "Create a project milestone", () => add.click(), () => expect(row).toBeVisible(), "/rest/v1/project_milestones");
+    const milestoneStatus = row.getByRole("combobox", { name: `Status for ${label}` });
+    await action(milestoneStatus, "Mark the new milestone done", () => milestoneStatus.selectOption("done"), () => expect(milestoneStatus).toHaveValue("done"), "/rest/v1/project_milestones");
+    const active = row.getByRole("button", { name: "Active", exact: true });
+    const inactive = row.getByRole("button", { name: "Inactive", exact: true });
+    await action(active, "Deactivate only the new milestone", () => active.click(), () => expect(inactive).toBeVisible(), "/rest/v1/project_milestones");
+    await page.reload();
+    await open.click();
+    await expect(status).toHaveValue("planning");
+    await expect(description).toHaveValue("Fixture project continuity notes");
+    await expect(eventDate).toHaveValue("2027-02-03");
+    await expect(milestoneStatus).toHaveValue("done");
+    await expect(inactive).toBeVisible();
+  });
+
   test("Sales " + device + " previews, duplicates and archives only a synthetic Vision Studio copy", async ({ page, baseURL }, info) => {
     test.setTimeout(55_000);
     await page.setViewportSize({ width, height: 852 });
@@ -963,3 +1065,115 @@ test("Owner phone opens the exact outstanding invoice from Payments", async ({ p
     await expect(page.locator(`#client-invoice-${routedInvoiceId}`)).toBeFocused();
   });
 });
+
+for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
+  test("Media Manager " + device + " keeps video edits and hands the clip to both post destinations", async ({ page, baseURL }, info) => {
+    test.setTimeout(55_000);
+    await page.setViewportSize({ width, height: 852 });
+    const canDecode = await page.evaluate(() =>
+      document.createElement("video").canPlayType('video/mp4; codecs="avc1.64001f"') !== "");
+    test.skip(!canDecode, "This browser build does not include an H.264 decoder.");
+    await isolate(page, baseURL!);
+    const clip = readFileSync(new URL("./fixtures/control-audit-clip.mp4", import.meta.url));
+    await useFixture(page, "staff-media", {
+      controlAuditRecords: true,
+      mediaDraft: true,
+      videoSource: "data:video/mp4;base64," + clip.toString("base64"),
+    });
+    const path = "/video-maker";
+    const action = recordWorkflow("media:" + device + ":video-edits:" + info.project.name, "staff-media", device, path);
+    const library = page.getByRole("region", { name: device === "phone" ? "Choose a clip" : "Video library" });
+    const asset = library.getByRole("button", { name: /Fixture playable clip/ });
+    const tools = page.getByRole("region", { name: "Video Maker tools" }).filter({ visible: true });
+    const tab = (name: string) => tools.getByRole(device === "phone" ? "tab" : "button", { name, exact: true });
+    const text = tools.getByRole("textbox", { name: "On-screen text" });
+    const save = tools.getByRole("button", { name: "Save changes" });
+    await page.goto(path);
+    await action(asset, "Select the library clip", () => asset.click(), () => expect(save).toBeDisabled());
+    await action(tab("Text"), "Open the text editing tools", () => tab("Text").click(), () => expect(text).toBeVisible());
+    const overlay = "Synthetic editorial headline";
+    await action(text, "Set a headline on the video preview", () => text.fill(overlay), async () => {
+      await expect(page.getByRole("region", { name: "Video preview" }).getByText(overlay, { exact: true })).toBeVisible();
+      await expect(save).toBeEnabled();
+    });
+    const mute = tools.getByRole("button", { name: "Mute clip", exact: true });
+    await action(tab("Sound"), "Open sound controls", () => tab("Sound").click(), () => expect(mute).toBeVisible());
+    await action(mute, "Mute the clip", () => mute.click(), async () => {
+      await expect(tools.getByRole("button", { name: "Muted", exact: true })).toBeVisible();
+      await expect(tools.getByRole("slider")).toBeDisabled();
+    });
+    await action(save, "Save video edits", () => save.click(), async () => {
+      await expect(page.locator("[data-sonner-toast]").getByText("Edit setup saved with this clip.")).toBeVisible();
+      await expect(save).toBeDisabled();
+    }, "/rest/v1/media_assets");
+    await asset.click();
+    await tab("Text").click();
+    await expect(text).toHaveValue(overlay);
+    await page.reload();
+    await asset.click();
+    await tab("Text").click();
+    await expect(text).toHaveValue(overlay);
+    await tab("Sound").click();
+    await expect(tools.getByRole("button", { name: "Muted", exact: true })).toBeVisible();
+
+    for (const destination of ["Feed", "Story"]) {
+      const next = page.getByRole("button", { name: "Continue to " + destination, exact: true }).filter({ visible: true });
+      await action(next, "Open Create Post for " + destination, () => next.click(), async () => {
+        await expect(page).toHaveURL((url) => url.pathname === "/create" &&
+          url.searchParams.get("media") === auditVideoId &&
+          url.searchParams.get("destination") === destination.toLowerCase());
+        await expect(page.getByRole("heading", { name: /^Create post$/i })).toBeVisible();
+        await expect(page.getByText("Fixture playable clip", { exact: true }).filter({ visible: true }).first()).toBeVisible();
+      });
+      if (destination === "Feed") {
+        await page.goBack();
+        await asset.click();
+      }
+    }
+  });
+}
+
+for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
+  test("Owner " + device + " opens the scheduled post from Calendar and switches planning views", async ({ page, baseURL }, info) => {
+    await page.setViewportSize({ width, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { currentCalendar: true });
+    const now = new Date();
+    const previousMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+      .toLocaleDateString("en-US", { month: "long", year: "numeric" });
+    const path = "/calendar";
+    const action = recordWorkflow("owner:" + device + ":calendar-details:" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const event = page.getByRole("button", { name: new RegExp(postTitle) }).filter({ visible: true });
+    const previous = page.getByRole("button", { name: "Previous month" });
+    const next = page.getByRole("button", { name: "Next month" });
+    await expect(event).toBeVisible();
+    await action(previous, "View the previous calendar month", () => previous.click(), async () => {
+      await expect(page.getByText(previousMonth, { exact: true }).first()).toBeVisible();
+      await expect(event).toHaveCount(0);
+    });
+    await action(next, "Return to the month with the scheduled post", () => next.click(), () => expect(event).toBeVisible());
+    const colors = page.getByRole("button", { name: "Colors", exact: true });
+    const palette = page.getByRole("dialog", { name: "Calendar colors" });
+    await action(colors, "Open Calendar colors", () => colors.click(), () =>
+      expect(palette.getByRole("heading", { name: "Names and colors" })).toBeVisible());
+    const dismiss = palette.getByRole("button", { name: "Close calendar colors" });
+    await action(dismiss, "Close Calendar colors", () => dismiss.click(), () => expect(palette).toHaveCount(0));
+    const ideas = page.getByRole("button", { name: "Ideas & strategy", exact: true });
+    await action(ideas, "Switch to the monthly strategy planner", () => ideas.click(), () =>
+      expect(page.getByRole("heading", { name: "Ideas & strategy", exact: true })).toBeVisible());
+    const calendar = page.getByRole("button", { name: "Calendar", exact: true });
+    await action(calendar, "Return to the calendar", () => calendar.click(), () => expect(event).toBeVisible());
+    const details = page.getByRole("dialog", { name: "Scheduled post details" });
+    await action(event, "Open details for the scheduled fixture", () => event.click(), async () => {
+      await expect(details.getByRole("heading", { name: postTitle })).toBeVisible();
+      await expect(details.getByText("Timezone: America/New_York", { exact: true })).toBeVisible();
+    });
+    const close = details.getByRole("button", { name: "Close details", exact: true });
+    await action(close, "Dismiss the scheduled post details", () => close.click(), () => expect(details).toHaveCount(0));
+    await event.click();
+    const post = details.getByRole("link", { name: "Open post", exact: true });
+    await action(post, "Open the matching scheduled post in Create Post", () => post.click(), () =>
+      expect(page).toHaveURL((url) => url.pathname === "/create" && url.searchParams.get("id") === contentId));
+  });
+}
