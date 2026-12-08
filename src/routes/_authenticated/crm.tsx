@@ -156,7 +156,7 @@ function CrmPage() {
   const [priority, setPriority] = useState<Priority | "all">("all");
   const [assignee, setAssignee] = useState<"all" | "mine" | "unassigned" | string>("all");
   const [addOpen, setAddOpen] = useState(false);
-  const [selected, setSelected] = useState<Account | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const bloomInputRef = useRef<HTMLInputElement>(null);
 
@@ -266,6 +266,7 @@ function CrmPage() {
   });
 
   const accounts = useMemo(() => accountsQ.data ?? [], [accountsQ.data]);
+  const selected = accounts.find((account) => account.id === selectedId);
   const filtered = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return accounts.filter((account) => {
@@ -606,7 +607,7 @@ function CrmPage() {
                   account.crm_contacts?.find((c) => c.is_primary) ?? account.crm_contacts?.[0];
                 return (
                   <article key={account.id} className="space-y-3 p-4">
-                    <button onClick={() => setSelected(account)} className="block w-full text-left">
+                    <button onClick={() => setSelectedId(account.id)} className="block w-full text-left">
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <h3 className="truncate font-semibold text-foreground">
@@ -695,7 +696,7 @@ function CrmPage() {
                       <tr key={account.id} className="hover:bg-elevated/30">
                         <td className="px-4 py-3">
                           <button
-                            onClick={() => setSelected(account)}
+                            onClick={() => setSelectedId(account.id)}
                             className="font-medium hover:text-primary"
                           >
                             {account.business_name}
@@ -789,7 +790,7 @@ function CrmPage() {
                         </td>
                         <td className="px-4 py-3 text-right">
                           <button
-                            onClick={() => setSelected(account)}
+                            onClick={() => setSelectedId(account.id)}
                             className="rounded-md p-2 hover:bg-elevated"
                             aria-label={`Open ${account.business_name}`}
                           >
@@ -818,9 +819,9 @@ function CrmPage() {
       {selected && (
         <AccountDrawer
           account={selected}
-          onClose={() => setSelected(null)}
+          onClose={() => setSelectedId(null)}
           onDeleted={() => {
-            setSelected(null);
+            setSelectedId(null);
             qc.invalidateQueries({ queryKey: ["crm"] });
           }}
           onRefresh={() => qc.invalidateQueries({ queryKey: ["crm"] })}
@@ -1114,7 +1115,7 @@ function AccountDrawer({
   account: Account;
   onClose: () => void;
   onExport: () => void;
-  onRefresh: () => void;
+  onRefresh: () => Promise<void>;
   onDeleted: () => void;
   staff: StaffMember[];
   isOwner: boolean;
@@ -1219,7 +1220,7 @@ function OverviewTab({
 }: {
   account: Account;
   contact: Contact | undefined;
-  onRefresh: () => void;
+  onRefresh: () => Promise<void>;
   onDeleted: () => void;
   isOwner: boolean;
 }) {
@@ -1336,11 +1337,13 @@ function OverviewTab({
         })
         .eq("id", account.id);
       if (error) throw error;
+      return archived;
     },
-    onSuccess: () => {
-      onRefresh();
-      toast.success(account.stage === "archived" ? "Lead restored." : "Lead archived.");
+    onSuccess: async (wasArchived) => {
+      await onRefresh();
+      toast.success(wasArchived ? "Lead restored." : "Lead archived.");
     },
+    onError: (error: unknown) => toast.error(errorMessage(error, "Could not change the lead’s archive status.")),
   });
   const deleteMutation = useMutation({
     mutationFn: async () => {

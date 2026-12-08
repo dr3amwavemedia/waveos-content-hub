@@ -8557,3 +8557,79 @@ for (const device of ["desktop", "phone"] as const) {
     }, resource);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " sees the CRM drawer reflect archiving and restoring one synthetic lead", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    await page.route(origin + "/rest/v1/user_roles**", async (route) => {
+      if (new URL(route.request().url()).searchParams.get("select") !== "user_id,role") return route.fallback();
+      await route.fulfill({ json: [{ user_id: "00000000-0000-4000-8000-000000000001", role: "dream_wave_owner" }] });
+    });
+    const leadId = "00000000-0000-4000-8000-000000000198";
+    const leadName = "Fictional independent retail lead";
+    const linkedName = "Fictional linked storefront";
+    const sharedFields = { priority: "normal", updated_at: "2026-12-08T14:00:00Z", created_at: "2026-12-08T12:00:00Z",
+      archived_at: null, crm_contacts: [], interested_services: [] };
+    const linked = { ...sharedFields, id: "synthetic-linked-account", linked_workspace_id: workspaceId,
+      business_name: linkedName, stage: "qualified" };
+    let lead = { ...sharedFields, id: leadId, linked_workspace_id: null, business_name: leadName, stage: "new_lead" };
+    const mutations: Record<string, unknown>[] = [];
+    let failed = false;
+    const resource = "/rest/v1/crm_accounts";
+    await page.route(origin + resource + "**", async (route) => {
+      const request = route.request();
+      if (request.method() === "GET") return route.fulfill({ json: [linked, lead] });
+      expect(request.method()).toBe("PATCH");
+      expect(new URL(request.url()).searchParams.get("id")).toBe("eq." + leadId);
+      const patch = request.postDataJSON();
+      if (!failed) {
+        failed = true;
+        return route.fulfill({ status: 503, json: { message: "Synthetic archive change unavailable" } });
+      }
+      mutations.push(patch);
+      lead = { ...lead, ...patch };
+      return route.fulfill({ status: 204 });
+    });
+    const path = "/crm";
+    const action = recordWorkflow("overnight-crm-archive-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const account = (name: string) => page.getByRole("button", { name: new RegExp("^" + name) }).filter({ visible: true });
+    await account(linkedName).click();
+    const drawer = page.locator("aside").filter({ has: page.getByRole("heading", { name: linkedName, exact: true }) });
+    await expect(drawer.getByRole("button", { name: "Archive", exact: true })).toBeDisabled();
+    await expect(drawer.getByRole("button", { name: /delete/i })).toBeDisabled();
+    expect(mutations).toHaveLength(0);
+    if (device === "desktop") {
+      const backdrop = page.getByRole("button", { name: "Close", exact: true }).filter({ visible: true });
+      await action(backdrop, "Dismiss the open read-only linked CRM record from the backdrop", () => backdrop.click({ position: { x: 10, y: 10 } }), () =>
+        expect(drawer).toHaveCount(0));
+    } else {
+      await drawer.getByRole("button", { name: "Close CRM record", exact: true }).click();
+    }
+    await account(leadName).click();
+    const record = page.locator("aside").filter({ has: page.getByRole("heading", { name: leadName, exact: true }) });
+    const archive = record.getByRole("button", { name: "Archive", exact: true });
+    const restore = record.getByRole("button", { name: "Restore", exact: true });
+    await action(archive, "Keep the existing CRM stage visible when the isolated archive request fails", () => archive.click(), async () => {
+      await expect(page.getByText("Synthetic archive change unavailable", { exact: true })).toBeVisible();
+      await expect(archive).toBeEnabled();
+      await expect(restore).toHaveCount(0);
+      expect(mutations).toHaveLength(0);
+    }, resource);
+    await action(archive, "Reflect the stored archive status in the open CRM record", () => archive.click(), async () => {
+      await expect(restore).toBeVisible({ timeout: 6_000 });
+      expect(mutations).toEqual([{ stage: "archived", archived_at: expect.any(String) }]);
+    }, resource);
+    await action(restore, "Restore that one lead and return the same drawer to the active state", () => restore.click(), async () => {
+      await expect(archive).toBeVisible();
+      expect(mutations[1]).toEqual({ stage: "new_lead", archived_at: null });
+    }, resource);
+    await page.reload();
+    await account(leadName).click();
+    await expect(archive).toBeEnabled();
+    expect(mutations).toHaveLength(2);
+  });
+}
