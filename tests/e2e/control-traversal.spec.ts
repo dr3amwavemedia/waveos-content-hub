@@ -1,4 +1,4 @@
-import { appendFileSync, readdirSync } from "node:fs";
+import { appendFileSync, readFileSync, readdirSync } from "node:fs";
 import { test, type FileChooser, type Page, type Route } from "@playwright/test";
 import { contentId, origin, useFixture, visionBoardId, type FixtureRole } from "./support/waveos-fixture";
 import { liveLibraryFixture } from "./support/control-records";
@@ -41,7 +41,7 @@ type AuditCase = {
   device: keyof typeof sizes;
   seed: string;
   label: string;
-  entrySteps?: string[];
+  entrySteps?: Array<string | { role: "tab" | "link" | "button"; name: string }>;
   prepareSelect?: { marker: string; value: string };
   match?: string;
 };
@@ -318,6 +318,9 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
   await useFixture(page, role, {
     controlAuditRecords: process.env.WAVEOS_CONTROL_RICH_FIXTURE === "1",
     mediaDraft: process.env.WAVEOS_CONTROL_MEDIA_DRAFT === "1",
+    videoSource: process.env.WAVEOS_CONTROL_VIDEO_FIXTURE === "1"
+      ? "data:video/mp4;base64," + readFileSync(new URL("./fixtures/control-audit-clip.mp4", import.meta.url)).toString("base64")
+      : undefined,
     currentCalendar: true,
   });
   const completed = new Map<string, string>();
@@ -330,7 +333,7 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
   const nestedDepth = Number(process.env.WAVEOS_CONTROL_DEPTH ?? Infinity);
   const routeBudget = Number(process.env.WAVEOS_CONTROL_ROUTE_BUDGET_MS ?? Infinity);
   const routeControlsOnly = process.env.WAVEOS_CONTROL_ROUTE_ONLY === "1";
-  const entrySteps: string[] = auditCase?.entrySteps ?? JSON.parse(process.env.WAVEOS_CONTROL_ENTRY_STEPS ?? "[]");
+  const entrySteps: AuditCase["entrySteps"] = auditCase?.entrySteps ?? JSON.parse(process.env.WAVEOS_CONTROL_ENTRY_STEPS ?? "[]");
   const prepareSelect = auditCase?.prepareSelect;
   const match = auditCase?.match ?? process.env.WAVEOS_CONTROL_MATCH;
   const controlMatch = match ? new RegExp(match, "i") : null;
@@ -363,8 +366,9 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
     } else {
       await openFixtureRoute(page, seed);
     }
-    for (const label of entrySteps) {
-      await page.getByRole("button", { name: new RegExp(label, "i") }).filter({ visible: true }).first().click({ timeout: 6500 });
+    for (const step of entrySteps ?? []) {
+      const { role, name } = typeof step === "string" ? { role: "button" as const, name: step } : step;
+      await page.getByRole(role, { name: new RegExp(name, "i") }).filter({ visible: true }).first().click({ timeout: 6500 });
       await settle(page);
     }
     let current = await readState(page);
@@ -401,7 +405,7 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
     const deadline = Date.now() + routeBudget;
     let start: State;
     try {
-      start = paths[0] === seed && !entrySteps.length && !prepareSelect ? await readState(page) : await restore(seed, []);
+      start = paths[0] === seed && !entrySteps?.length && !prepareSelect ? await readState(page) : await restore(seed, []);
     } catch (error) {
       record({ kind: "route", seed, outcome: "fixture route did not render", reason: String(error).slice(0, 360) });
       unfinished.add(seed);

@@ -2486,3 +2486,125 @@ for (const device of ["desktop", "phone"] as const) {
     await action(settings, "Open workspace settings from the onboarding finish", () => settings.click(), () => expect(page).toHaveURL(/\/settings$/));
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " shares and unshares only a synthetic expense receipt", async ({ page, baseURL }, info) => {
+    test.setTimeout(58_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const resource = "/rest/v1/expense_receipts";
+    const writes: { method: string; body: unknown; workspace: string | null }[] = [];
+    page.on("request", (request) => {
+      if (request.url().startsWith(origin + resource) && ["POST", "PATCH", "DELETE"].includes(request.method())) {
+        writes.push({ method: request.method(), body: request.postDataJSON(), workspace: new URL(request.url()).searchParams.get("workspace_id") });
+      }
+    });
+    const path = "/clients?client=" + workspaceId;
+    const action = recordWorkflow("overnight-expense-receipt-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const open = async () => {
+      await page.getByRole("dialog").getByRole("button", { name: /^documents$/i }).click();
+      await page.getByRole("button", { name: "Expense receipts", exact: true }).click();
+    };
+    await open();
+    const add = page.getByRole("button", { name: "Add expense receipt" });
+    const vendor = page.getByPlaceholder("Vendor");
+    const label = "Fixture equipment hire";
+    await action(add, "Open the private expense receipt editor", () => add.click(), () => expect(vendor).toBeVisible());
+    const amount = page.getByPlaceholder("Amount (USD)");
+    const note = page.getByPlaceholder("Note (optional)");
+    const date = page.locator("form").filter({ has: vendor }).locator('input[type="date"]');
+    await action(vendor, "Enter the fictional expense vendor", () => vendor.fill(label), () => expect(vendor).toHaveValue(label));
+    await action(amount, "Enter the expense amount", () => amount.fill("19.75"), () => expect(amount).toHaveValue("19.75"));
+    await action(date, "Set the expense date", () => date.fill("2027-02-20"), () => expect(date).toHaveValue("2027-02-20"));
+    await action(note, "Save a synthetic receipt note", () => note.fill("Example shoot supplies"), () => expect(note).toHaveValue("Example shoot supplies"));
+    const row = page.getByRole("listitem").filter({ hasText: label });
+    const save = page.getByRole("button", { name: "Save receipt", exact: true });
+    const share = row.getByRole("button", { name: "Share with client", exact: true });
+    const unshare = row.getByRole("button", { name: "Stop sharing", exact: true });
+    await action(save, "Save the receipt privately with exact cents and workspace", () => save.click(), async () => {
+      await expect(row.getByText("private", { exact: true })).toBeVisible();
+      expect(writes[0]).toMatchObject({ method: "POST", body: {
+        workspace_id: workspaceId, vendor: label, amount_cents: 1975, spent_on: "2027-02-20", note: "Example shoot supplies",
+      } });
+    }, resource);
+    await action(share, "Mark this synthetic receipt shared", () => share.click(), async () => {
+      await expect(row.getByText("shared", { exact: true })).toBeVisible();
+      expect(writes.at(-1)).toMatchObject({ workspace: "eq." + workspaceId, body: { shared_with_client: true, shared_at: expect.any(String) } });
+    }, resource);
+    await page.reload();
+    await open();
+    await expect(unshare).toBeVisible();
+    await action(unshare, "Restore private status and clear the share date", () => unshare.click(), async () => {
+      await expect(share).toBeVisible();
+      expect(writes.at(-1)).toMatchObject({ workspace: "eq." + workspaceId, body: { shared_with_client: false, shared_at: null } });
+    }, resource);
+    const remove = row.getByRole("button", { name: "Remove receipt" });
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await action(remove, "Keep the receipt after dismissing deletion", () => remove.click(), () => expect(row).toBeVisible());
+    page.once("dialog", (dialog) => dialog.accept());
+    await action(remove, "Remove only the synthetic expense receipt", () => remove.click(), async () => {
+      await expect(row).toHaveCount(0);
+      expect(writes.at(-1)).toMatchObject({ method: "DELETE", workspace: "eq." + workspaceId });
+    }, resource);
+  });
+
+  test("Owner " + device + " edits synthetic staff details and verifies the crew route after switching view", async ({ page, baseURL }, info) => {
+    test.setTimeout(67_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const calls: { rpc: string; body: Record<string, unknown> }[] = [];
+    const worker = {
+      user_id: "00000000-0000-4000-8000-000000000061", first_name: "Fixture", last_name: "Staff",
+      email: "staff-audit@example.invalid", role: "dream_wave_team", staff_type: "sales", created_at: "2026-12-01T12:00:00Z",
+    };
+    const configs = ["get_staff_directory", "admin_update_staff_name", "set_staff_position"] as const;
+    for (const rpc of configs) {
+      await page.route(origin + "/rest/v1/rpc/" + rpc, async (route) => {
+        const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };
+        if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+        const body = route.request().postDataJSON();
+        if (rpc === "get_staff_directory") return route.fulfill({ headers, json: [worker] });
+        calls.push({ rpc, body });
+        expect(body._target_user).toBe(worker.user_id);
+        if (rpc === "admin_update_staff_name") {
+          worker.first_name = body._first_name;
+          worker.last_name = body._last_name;
+        } else {
+          worker.staff_type = body._position;
+        }
+        await route.fulfill({ headers, json: null });
+      });
+    }
+    const path = "/admin";
+    const action = recordWorkflow("overnight-staff-directory-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const row = page.getByRole("listitem").filter({ hasText: worker.email });
+    const edit = row.getByRole("button", { name: "Edit info" });
+    const first = row.getByPlaceholder("First name", { exact: true });
+    const last = row.getByPlaceholder("Last name", { exact: true });
+    await action(edit, "Open the synthetic staff identity form", () => edit.click(), () => expect(first).toHaveValue("Fixture"));
+    await action(first, "Modify the synthetic staff member's first name", () => first.fill("Updated"), () => expect(first).toHaveValue("Updated"));
+    await action(last, "Modify the synthetic staff member's last name", () => last.fill("Crew"), () => expect(last).toHaveValue("Crew"));
+    const save = row.getByRole("button", { name: "Save", exact: true });
+    await action(save, "Save names only for the targeted fixture member", () => save.click(), async () => {
+      await expect(row.getByText("Updated Crew", { exact: true })).toBeVisible();
+      expect(calls).toEqual([{ rpc: "admin_update_staff_name", body: { _target_user: worker.user_id, _first_name: "Updated", _last_name: "Crew" } }]);
+    }, "/rest/v1/rpc/admin_update_staff_name");
+    const position = row.getByRole("combobox", { name: "Staff position for " + worker.email });
+    await expect(position).toHaveValue("sales");
+    await action(position, "Set the isolated synthetic staff position to Crew", () => position.selectOption("crew"), async () => {
+      await expect(position).toHaveValue("crew");
+      await expect(page.getByText("Staff position updated.", { exact: true })).toBeVisible();
+      expect(calls.at(-1)).toMatchObject({ rpc: "set_staff_position", body: { _target_user: worker.user_id, _position: "crew" } });
+    }, "/rest/v1/rpc/set_staff_position");
+    await page.reload();
+    await expect(position).toHaveValue("crew");
+    const view = row.getByRole("button", { name: "View", exact: true });
+    await action(view, "Open the same synthetic crew member's restricted view", () => view.click(), () => expect(page).toHaveURL(/\/videographer$/));
+    await page.goto("/admin");
+    await expect(page).toHaveURL(/\/videographer$/);
+  });
+}

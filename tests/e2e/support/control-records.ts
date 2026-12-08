@@ -35,6 +35,7 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
     media_folders: [],
     client_forms: [],
     document_templates: [],
+    expense_receipts: [],
     client_request_internal_notes: [],
     brand_profiles: [{
       id: "fixture-brand-profile", workspace_id: workspaceId, business_name: "Fixture design agency",
@@ -130,6 +131,7 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
           ...(table === "projects" ? { status: "draft", is_active: true, client_visible: false } : {}),
           ...(table === "client_forms" ? { version: 1, published_at: null } : {}),
           ...(table === "document_templates" ? { version: 1, is_active: true } : {}),
+          ...(table === "expense_receipts" ? { currency: "USD", shared_with_client: false, shared_at: null } : {}),
           ...row,
           ...(table === "project_milestones" ? { status: "pending", is_active: true } : {}),
           ...(table === "vision_decks" ? { status: "draft", share_enabled: false, accent_color: row.accent_color ?? "#14c8f2" } : {}),
