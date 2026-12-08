@@ -1,4 +1,5 @@
 import { FilterSelect } from "@/components/ui/select";
+import { scheduledMediaFailureMessage } from "@/lib/publish-failure-guidance";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1588,6 +1589,7 @@ function PostList({
     <ul className="space-y-2">
       {items.map((item) => {
         const platforms = itemPlatforms(item);
+        const mediaFailure = scheduledMediaFailureMessage(item.status, item.metadata);
         return (
           <li key={item.id}>
             <div className="flex flex-col gap-3 rounded-xl border border-border bg-background/30 p-3.5 transition hover:border-primary/30 hover:bg-elevated/60 sm:flex-row sm:items-center">
@@ -1610,7 +1612,9 @@ function PostList({
                       {STATUS_LABEL[item.status]}
                     </span>
                   </div>
-                  {!compact && (
+                  {mediaFailure ? (
+                    <p className="mt-1 text-xs text-rose-300">{mediaFailure}</p>
+                  ) : !compact && (
                     <p className="mt-1 line-clamp-1 text-xs text-muted-foreground">
                       {item.primary_caption || "No caption yet"}
                     </p>

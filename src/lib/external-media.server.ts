@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { classifyGoogleRefresh } from "@/lib/google-refresh-outcome";
+import { FRAMEIO_FILE_REMOVED } from "@/lib/publish-failure-guidance";
 
 import type { Database } from "@/integrations/supabase/types";
 
@@ -380,7 +381,7 @@ export async function resolveMediaAssetUrl(asset: {
       source.frameio_share_id,
     );
     if (!currentFiles.some((file) => file.id === asset.external_file_id))
-      throw new Error("frameio_file_removed_from_share");
+      throw new Error(FRAMEIO_FILE_REMOVED);
     return frameioFileOriginalUrl(source.frameio_account_id, asset.external_file_id);
   }
   return createExternalPublishingUrl({

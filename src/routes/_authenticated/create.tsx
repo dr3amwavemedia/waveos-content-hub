@@ -1,4 +1,5 @@
 import { RequireFeature } from "@/components/app/require-feature";
+import { scheduledMediaFailureMessage } from "@/lib/publish-failure-guidance";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -553,6 +554,7 @@ function CreatePost() {
   });
   const storyReady = storyDestinations.length > 0 && pickedMedia.length === 1;
   const status = existing.data?.item?.status ?? "draft";
+  const mediaFailure = scheduledMediaFailureMessage(status, existing.data?.item?.metadata);
   const isReview = status === "in_review";
   const canManageReview =
     reviewAccess.data?.canManage === true &&
@@ -1094,6 +1096,7 @@ function CreatePost() {
               {activeWorkspace.name} ·{" "}
               <span className="capitalize">{status.replaceAll("_", " ")}</span>
             </p>
+            {mediaFailure && <p role="status" className="mt-2 text-sm text-rose-300">{mediaFailure}</p>}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">

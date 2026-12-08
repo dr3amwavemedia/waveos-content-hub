@@ -1,6 +1,17 @@
 // Shared "What to check" guidance for failed publish attempts, used by both the
 // Posts page and the social publish-results dialog so the copy cannot diverge.
 
+import type { Json } from "@/integrations/supabase/types";
+
+export const FRAMEIO_FILE_REMOVED = "frameio_file_removed_from_share";
+export const FRAMEIO_FILE_REMOVED_GUIDANCE =
+  "A selected file is no longer shared in Frame.io. Replace it or restore access to it, then review the post and schedule it again.";
+
+export function scheduledMediaFailureMessage(status: string, metadata: Json | undefined) {
+  if (status !== "failed" || !metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
+  return metadata.scheduledPublishFailure === FRAMEIO_FILE_REMOVED ? FRAMEIO_FILE_REMOVED_GUIDANCE : null;
+}
+
 type AttemptReference = {
   provider_post_id?: string | null;
   ayrshare_post_id?: string | null;

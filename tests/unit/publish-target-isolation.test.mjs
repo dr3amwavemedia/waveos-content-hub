@@ -12,7 +12,12 @@ import {
   unexpectedTargetMessage,
 } from "../../src/lib/publish-targets.ts";
 import { toZernioPlatform } from "../../src/lib/zernio.server.ts";
-import { failureGuidance } from "../../src/lib/publish-failure-guidance.ts";
+import {
+  failureGuidance,
+  FRAMEIO_FILE_REMOVED,
+  FRAMEIO_FILE_REMOVED_GUIDANCE,
+  scheduledMediaFailureMessage,
+} from "../../src/lib/publish-failure-guidance.ts";
 import { alsoPublishStory, isStoryDestination } from "../../src/lib/post-story-destination.ts";
 import { readVideoCover } from "../../src/lib/post-video-cover.ts";
 
@@ -24,6 +29,15 @@ const igBody = (overrides = {}) => ({
   platforms: [{ platform: "instagram", accountId: IG.provider_account_id }],
   publishNow: true,
   ...overrides,
+});
+
+test("a confirmed removed Frame.io file moves scheduled publishing to Needs attention before a send", () => {
+  const originalMetadata = { alsoPublishToStory: true, scheduledPublishFailure: FRAMEIO_FILE_REMOVED };
+  assert.equal(scheduledMediaFailureMessage("failed", originalMetadata), FRAMEIO_FILE_REMOVED_GUIDANCE);
+  assert.equal(scheduledMediaFailureMessage("scheduled", originalMetadata), null);
+  assert.equal(scheduledMediaFailureMessage("failed", { scheduledPublishFailure: "frameio_share_not_ready" }), null);
+  const publisher = readFileSync("src/lib/zernio-publish.server.ts", "utf8");
+  assert.match(publisher, /cause\.message !== FRAMEIO_FILE_REMOVED[\s\S]*?!actorUserId && isScheduledPublish[\s\S]*?status: "failed", metadata: \{ \.\.\.metadata, scheduledPublishFailure: FRAMEIO_FILE_REMOVED \}[\s\S]*?\.eq\("updated_at", item\.updated_at\)[\s\S]*?status: "publishing"/);
 });
 
 test("Story is an explicit opt-in and its own request targets the same account", () => {

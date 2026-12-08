@@ -11,7 +11,11 @@ const pressRipple = ".waveos-press-ripple";
 const postTitle = "Fixture approval";
 const clientName = "Fixture client";
 
-async function useFixture(page: Page, role: "owner" | "client" | "subscriber" | "inactive" = "owner") {
+async function useFixture(
+  page: Page,
+  role: "owner" | "client" | "subscriber" | "inactive" = "owner",
+  options: { missingFrameIo?: boolean } = {},
+) {
   let approved = false;
   let active = true;
   let rejectDecision = true;
@@ -228,6 +232,21 @@ async function useFixture(page: Page, role: "owner" | "client" | "subscriber" | 
                 metadata: { approval_request: { action: "schedule" } },
               },
             ];
+      if (options.missingFrameIo) {
+        const post = {
+          id: contentId,
+          workspace_id: workspaceId,
+          title: "Fixture post with removed Frame.io file",
+          primary_caption: "Sample post",
+          status: "failed",
+          created_at: today,
+          updated_at: today,
+          scheduled_at: today,
+          media_asset_ids: [],
+          metadata: { scheduledPublishFailure: "frameio_file_removed_from_share" },
+        };
+        body = one ? post : [post];
+      }
     }
     if (path === "/rest/v1/rpc/decide_content_approval") {
       if (rejectDecision) {
@@ -303,6 +322,17 @@ test("inactive subscriber only gets Billing and old direct links still redirect"
   await expect(navigation.getByRole("link")).toHaveCount(1);
   await expect(navigation.getByRole("link", { name: "Billing", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(navigation.getByRole("button", { name: "Open all navigation" })).toHaveCount(0);
+});
+
+test("shows a confirmed missing Frame.io file in Needs attention and Create Post", async ({ page }) => {
+  await useFixture(page, "owner", { missingFrameIo: true });
+  await page.goto("/social?view=posts");
+  await page.getByRole("button", { name: /Needs attention/ }).click();
+  const failedPost = page.getByRole("link", { name: /Fixture post with removed Frame.io file/ });
+  await expect(failedPost).toContainText("A selected file is no longer shared in Frame.io.");
+  await failedPost.click();
+  await expect(page).toHaveURL(/\/create\?id=/);
+  await expect(page.getByRole("status").filter({ hasText: "A selected file is no longer shared in Frame.io." })).toBeVisible();
 });
 
 test.describe("iPhone 15 Pro browser dimensions", () => {

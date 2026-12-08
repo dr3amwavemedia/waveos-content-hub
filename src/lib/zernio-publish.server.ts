@@ -27,6 +27,7 @@ import { snapshotAccountIds, unpublishBlockReason } from "@/lib/published-post-m
 import { orderedPostMedia } from "@/lib/content-review";
 import { FRAME_COVER_PLATFORMS, IMAGE_COVER_PLATFORMS, readVideoCover } from "@/lib/post-video-cover";
 import { alsoPublishStory, isStoryDestination, STORY_PLATFORMS } from "@/lib/post-story-destination";
+import { FRAMEIO_FILE_REMOVED, FRAMEIO_FILE_REMOVED_GUIDANCE } from "@/lib/publish-failure-guidance";
 
 type ZernioTarget = {
   platform?: string;
@@ -222,7 +223,25 @@ export async function publishContentItemWithZernio(
       throw new Error("One or more selected media files do not belong to this client workspace.");
     }
   }
-  const mediaUrls = await Promise.all(assets.map((asset) => resolveMediaAssetUrl(asset)));
+  const mediaUrls = await Promise.all(assets.map((asset) => resolveMediaAssetUrl(asset))).catch(async (cause: unknown) => {
+    if (!(cause instanceof Error) || cause.message !== FRAMEIO_FILE_REMOVED) throw cause;
+    if (!actorUserId && isScheduledPublish) {
+      const metadata = item.metadata && typeof item.metadata === "object" && !Array.isArray(item.metadata)
+        ? item.metadata
+        : {};
+      // No provider post has been created. Stop retrying this confirmed missing
+      // file, but leave a concurrent edit or status change alone.
+      const { error: holdError } = await supabaseAdmin
+        .from("content_items")
+        .update({ status: "failed", metadata: { ...metadata, scheduledPublishFailure: FRAMEIO_FILE_REMOVED } })
+        .eq("id", item.id)
+        .eq("workspace_id", item.workspace_id)
+        .eq("status", item.status)
+        .eq("updated_at", item.updated_at);
+      if (holdError) throw holdError;
+    }
+    throw new Error(FRAMEIO_FILE_REMOVED_GUIDANCE, { cause });
+  });
   const mediaItems = mediaUrls.map((url, index) => ({
     url,
     type: assets[index]?.mime_type.startsWith("video/") ? "video" : "image",
