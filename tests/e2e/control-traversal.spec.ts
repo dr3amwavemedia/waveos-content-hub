@@ -30,6 +30,8 @@ const controlSelector = [
 type Control = {
   marker: string; name: string; tag: string; type: string; role: string; href: string;
   disabled: boolean; scope: string; domId: string; selected: string; options: string[];
+  nativeOptions: Record<string, { marker: string; name: string }>;
+  nativeValue: string | null;
 };
 type State = { route: string; title: string; panels: string; alerts: string; controls: Control[] };
 type Trace = { control: Control; action: string }[];
@@ -40,6 +42,7 @@ type AuditCase = {
   seed: string;
   label: string;
   entrySteps?: string[];
+  prepareSelect?: { marker: string; value: string };
   match?: string;
 };
 
@@ -115,13 +118,20 @@ async function readState(page: Page): Promise<State> {
       // Loading indicators can insert controls while a snapshot is in use.
       // Keep targeting this node rather than its position in the page.
       if (!node.dataset.waveosAuditDom) node.dataset.waveosAuditDom = crypto.randomUUID();
+      const enabledOptions = node instanceof HTMLSelectElement
+        ? Array.from(node.options).filter((option) => !option.matches(":disabled"))
+        : [];
       controls.push({
         marker, name, tag: node.isContentEditable ? "contenteditable" : node.tagName.toLowerCase(), type, role,
         href: link ? link.origin === location.origin ? link.pathname + link.search + link.hash : link.protocol + "//" + link.host + link.pathname : "",
         disabled: node.matches(":disabled,[disabled]") || Boolean(node.closest("[aria-disabled=true]")),
-        scope, domId: node.dataset.waveosAuditDom, selected: selection, options: node instanceof HTMLSelectElement
-          ? Array.from(node.options).filter((option) => !option.disabled && option.value !== node.value).map((option) => option.value)
-          : [],
+        scope, domId: node.dataset.waveosAuditDom, selected: selection,
+        options: node instanceof HTMLSelectElement ? enabledOptions.map((option) => option.value).filter((value) => value !== node.value) : [],
+        nativeOptions: Object.fromEntries(enabledOptions.map((option) => [option.value, {
+          marker: option.getAttribute("data-waveos-control-source") || "",
+          name: clean(option.label),
+        }])),
+        nativeValue: node instanceof HTMLSelectElement ? node.value : null,
       });
     }
     const title = Array.from(document.querySelectorAll("main h1,main h2")).filter(visible).slice(0, 6)
@@ -146,9 +156,8 @@ async function attachSample(chooser: FileChooser) {
   return chooser.setFiles({ name: "fixture.csv", mimeType: "text/csv", buffer: Buffer.from("name,email\nFixture audit,audit@example.invalid\n") });
 }
 
-async function operate(page: Page, control: Control, verb: string) {
+async function operate(page: Page, control: Control, verb: string, timeout = 1000) {
   const element = page.locator('[data-waveos-audit-dom="' + control.domId + '"]');
-  const timeout = 1000;
   if (verb.startsWith("select:")) return element.selectOption(verb.slice(7), { timeout });
   if (verb === "change value") return element.press("ArrowRight", { timeout });
   if (verb === "attach fixture file") {
@@ -322,6 +331,7 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
   const routeBudget = Number(process.env.WAVEOS_CONTROL_ROUTE_BUDGET_MS ?? Infinity);
   const routeControlsOnly = process.env.WAVEOS_CONTROL_ROUTE_ONLY === "1";
   const entrySteps: string[] = auditCase?.entrySteps ?? JSON.parse(process.env.WAVEOS_CONTROL_ENTRY_STEPS ?? "[]");
+  const prepareSelect = auditCase?.prepareSelect;
   const match = auditCase?.match ?? process.env.WAVEOS_CONTROL_MATCH;
   const controlMatch = match ? new RegExp(match, "i") : null;
   let attempts = 0;
@@ -358,6 +368,24 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
       await settle(page);
     }
     let current = await readState(page);
+    if (prepareSelect) {
+      const findSelect = () => current.controls.find((item) => item.tag === "select" && !item.disabled &&
+        item.marker.split(";").includes(prepareSelect.marker) && item.options.includes(prepareSelect.value));
+      let control = findSelect();
+      const until = Date.now() + 4000;
+      while (!control && Date.now() < until) {
+        await page.waitForTimeout(120);
+        current = await readState(page);
+        control = findSelect();
+      }
+      if (!control) throw new Error("The required initial dropdown state did not render: " + prepareSelect.marker);
+      await operate(page, control, "select:" + prepareSelect.value, 4500);
+      await settle(page);
+      current = await readState(page);
+      if (!current.controls.some((item) => item.domId === control.domId && item.nativeValue === prepareSelect.value)) {
+        throw new Error("The dropdown did not retain its initial selection: " + prepareSelect.marker);
+      }
+    }
     for (const step of trace) {
       const item = current.controls.find((candidate) => identity(candidate) === identity(step.control) &&
         candidate.selected === step.control.selected && !candidate.disabled);
@@ -373,7 +401,7 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
     const deadline = Date.now() + routeBudget;
     let start: State;
     try {
-      start = paths[0] === seed && !entrySteps.length ? await readState(page) : await restore(seed, []);
+      start = paths[0] === seed && !entrySteps.length && !prepareSelect ? await readState(page) : await restore(seed, []);
     } catch (error) {
       record({ kind: "route", seed, outcome: "fixture route did not render", reason: String(error).slice(0, 360) });
       unfinished.add(seed);
@@ -413,7 +441,9 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
             outcome: control.disabled ? "disabled in observed state" : "rendered" });
         }
         for (const action of actions(control)) {
-          if (controlMatch && ![control.name, control.marker, state.panels].some((value) => controlMatch.test(value))) continue;
+          const optionValue = action.startsWith("select:") ? action.slice(7) : null;
+          const option = optionValue === null ? undefined : control.nativeOptions[optionValue];
+          if (controlMatch && ![control.name, control.marker, state.panels, option?.marker || ""].some((value) => controlMatch.test(value))) continue;
           if (routeControlsOnly && ["navigation", "shell"].includes(control.scope) &&
             !control.marker.includes("/routes/")) continue;
           const family = actionFamily(control, state.route) + "|" + action;
@@ -433,6 +463,7 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
           let attemptedNetwork: Network[] = [];
           let attemptedPrompts: string[] = [];
           let errors: string[] = [];
+          let nativeSelectionVerified = false;
           const id = auditId + ":" + ++attempts;
           try {
             const find = () => live.controls.find((item) =>
@@ -455,6 +486,10 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
             await operate(page, actual, action);
             await settle(page);
             after = await readState(page);
+            const actualId = actual.domId;
+            nativeSelectionVerified = optionValue !== null && after.controls.some((item) =>
+              item.domId === actualId && item.nativeValue === optionValue,
+            );
             attemptedNetwork = [...network];
             attemptedPrompts = [...prompts];
             errors = [...fileErrors];
@@ -464,7 +499,7 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
             else if (beforeAfterChange(live, after)) outcome = "observed effect";
             else if (attemptedNetwork.length) outcome = "synthetic request only";
             else if (control.href === live.route) outcome = "already at linked destination";
-            else if (action === "enter valid fixture input" || action === "change value" || action.startsWith("select:") ||
+            else if (action === "enter valid fixture input" || action === "change value" || nativeSelectionVerified ||
               ["checkbox", "radio", "file"].includes(control.type)) outcome = "input action completed";
             else outcome = "activated without observable effect";
             live = after;
@@ -478,6 +513,12 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
           record({ kind: "action", id, seed, route: state.route, panels: state.panels, control, action, outcome, reason,
             destination: after.route, title: after.title, nextPanels: after.panels, alerts: after.alerts, network: attemptedNetwork,
             prompts: attemptedPrompts, errors });
+          if (option?.marker && !reason && nativeSelectionVerified) {
+            // The option declaration shares the select action only when the DOM
+            // still shows that exact value after the application handles it.
+            record({ kind: "equivalent", seed, route: state.route, panels: state.panels,
+              control: { ...control, ...option, tag: "option", selected: "true" }, action, reference: id });
+          }
           if (reason || trace.length >= nestedDepth || !sameLocalDocument(state, after)) continue;
           const candidate = stateKey(after);
           if (seenStates.has(candidate)) continue;

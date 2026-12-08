@@ -33,6 +33,9 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
   const tables: Record<string, Record<string, unknown>[]> = {
     vision_decks: [],
     media_folders: [],
+    client_forms: [],
+    document_templates: [],
+    client_request_internal_notes: [],
     brand_profiles: [{
       id: "fixture-brand-profile", workspace_id: workspaceId, business_name: "Fixture design agency",
       tone_traits: ["Professional"], default_hashtags: ["#fixture"], onboarding_status: "in_progress",
@@ -125,6 +128,8 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
           ...(table === "crm_accounts" ? { stage: "new_lead", assigned_to: null, country: "US" } : {}),
           ...(table === "crm_tasks" ? { status: "open" } : {}),
           ...(table === "projects" ? { status: "draft", is_active: true, client_visible: false } : {}),
+          ...(table === "client_forms" ? { version: 1, published_at: null } : {}),
+          ...(table === "document_templates" ? { version: 1, is_active: true } : {}),
           ...row,
           ...(table === "project_milestones" ? { status: "pending", is_active: true } : {}),
           ...(table === "vision_decks" ? { status: "draft", share_enabled: false, accent_color: row.accent_color ?? "#14c8f2" } : {}),

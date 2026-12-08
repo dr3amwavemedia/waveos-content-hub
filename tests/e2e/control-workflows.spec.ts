@@ -3,7 +3,7 @@ import { expect, test, type Locator, type Page, type Route } from "@playwright/t
 import { fromJSON } from "seroval";
 import { unavailableAnalyticsSource } from "../../src/lib/analytics-transparency";
 import { auditAccountName, auditDraftId, auditLiveAccount, auditLiveKey, auditVideoId, liveLibraryFixture } from "./support/control-records";
-import { contentId, origin, postTitle, routedInvoiceId, workspaceId, useFixture } from "./support/waveos-fixture";
+import { contentId, origin, postTitle, projectId, routedInvoiceId, workspaceId, useFixture } from "./support/waveos-fixture";
 
 test.skip(process.env.WAVEOS_FIXTURE !== "1" || process.env.WAVEOS_CONTROL_AUDIT !== "1", "requires the marked loopback fixture");
 test.use({ serviceWorkers: "block" });
@@ -29,12 +29,41 @@ function recordWorkflow(auditId: string, role: string, device: string, route: st
   const runId = process.env.WAVEOS_CONTROL_RUN ? auditId + ":" + process.env.WAVEOS_CONTROL_RUN : auditId;
   let sequence = 0;
   return async (target: Locator, name: string, act: () => Promise<unknown>, verify: () => Promise<unknown>, resource?: string) => {
-    const marker = await target.evaluate((node) =>
-      [node.getAttribute("data-waveos-control-callsite"), node.getAttribute("data-waveos-control-source")].filter(Boolean).join(";"));
+    const before = await target.evaluate((node) => {
+      const form = node instanceof HTMLButtonElement && node.type === "submit" ? node.form : null;
+      const formMarker = form?.getAttribute("data-waveos-control-source");
+      const submission = formMarker ? "data-waveos-submit-" + crypto.randomUUID() : null;
+      if (form && formMarker && submission) {
+        form.addEventListener("submit", (event) => {
+          if (event.submitter === node) document.documentElement.setAttribute(submission, formMarker);
+        }, { capture: true, once: true });
+      }
+      return {
+        markers: [node.getAttribute("data-waveos-control-callsite"), node.getAttribute("data-waveos-control-source")],
+        nativeValue: node instanceof HTMLSelectElement ? node.value : null,
+        submission,
+      };
+    });
     await act();
     await verify();
     const output = process.env.WAVEOS_CONTROL_LOG;
     if (output) {
+      if (before.submission) {
+        const formMarker = await target.page().evaluate((attribute) => {
+          const marker = document.documentElement.getAttribute(attribute);
+          document.documentElement.removeAttribute(attribute);
+          return marker;
+        }, before.submission).catch(() => null);
+        before.markers.push(formMarker);
+      }
+      if (before.nativeValue !== null) {
+        const optionMarker = await target.evaluate((node, previous) =>
+          node instanceof HTMLSelectElement && node.value !== previous
+            ? node.selectedOptions[0]?.getAttribute("data-waveos-control-source")
+            : null, before.nativeValue, { timeout: 500 }).catch(() => null);
+        before.markers.push(optionMarker ?? null);
+      }
+      const marker = before.markers.filter(Boolean).join(";");
       const { pathname, search } = new URL(target.page().url());
       appendFileSync(output, JSON.stringify({
         auditId: runId, id: runId + ":" + ++sequence, role, device, kind: "action", seed: route, route,
@@ -1889,5 +1918,571 @@ for (const device of ["desktop", "phone"] as const) {
       });
       expect(invitationRequests).toBe(0);
     }, rpc);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " creates and publishes only a synthetic client questionnaire", async ({ page, baseURL }, info) => {
+    test.setTimeout(75_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const resource = "/rest/v1/client_forms";
+    const mutations: { method: string; body: unknown; workspace: string | null }[] = [];
+    let failPublish = true;
+    await page.route(origin + resource + "**", async (route) => {
+      const request = route.request();
+      const method = request.method();
+      if (["POST", "PATCH", "DELETE"].includes(method)) {
+        mutations.push({ method, body: request.postDataJSON(), workspace: new URL(request.url()).searchParams.get("workspace_id") });
+      }
+      if (method === "PATCH" && failPublish) {
+        failPublish = false;
+        await route.fulfill({ status: 503, json: { message: "Synthetic form publication unavailable" } });
+        return;
+      }
+      await route.fallback();
+    });
+    const path = "/clients?client=" + workspaceId;
+    const action = recordWorkflow("overnight-client-form-" + device + "-" + info.project.name, "owner", device, path);
+    const openForms = async () => {
+      await page.getByRole("dialog").getByRole("button", { name: /^documents$/i }).click();
+      await page.getByRole("button", { name: "Forms", exact: true }).click();
+    };
+    await page.goto(path);
+    await openForms();
+    const title = "Synthetic production consent";
+    const newForm = page.getByRole("button", { name: "New form", exact: true });
+    const titleInput = page.getByPlaceholder("Form title");
+    await action(newForm, "Open the client-bound questionnaire draft", () => newForm.click(), () => expect(titleInput).toBeVisible());
+    await action(titleInput, "Name the draft questionnaire", () => titleInput.fill(title), () => expect(titleInput).toHaveValue(title));
+    const description = page.getByPlaceholder("Short intro for the client (optional)");
+    const due = page.getByLabel("Due date (optional)");
+    const question = page.getByPlaceholder("Question 1");
+    await action(description, "Set questionnaire instructions", () => description.fill("Synthetic approval exercise"), () => expect(description).toHaveValue("Synthetic approval exercise"));
+    await action(due, "Set the questionnaire due date", () => due.fill("2027-02-25"), () => expect(due).toHaveValue("2027-02-25"));
+    await action(question, "Write the approval question", () => question.fill("May this fixture be published?"), () => expect(question).toHaveValue("May this fixture be published?"));
+    const type = page.locator("form").filter({ has: titleInput }).getByRole("combobox").first();
+    await action(type, "Choose the Yes / no question type", () => type.selectOption("yes_no"), () => expect(type).toHaveValue("yes_no"));
+    const add = page.getByRole("button", { name: "Add question", exact: true });
+    await action(add, "Add a second question to the draft", () => add.click(), () => expect(page.getByPlaceholder("Question 2")).toBeVisible());
+    const removeQuestion = page.getByRole("button", { name: "Remove question", exact: true }).nth(1);
+    await action(removeQuestion, "Remove only the second question", () => removeQuestion.click(), () => expect(page.getByPlaceholder("Question 2")).toHaveCount(0));
+    const save = page.getByRole("button", { name: "Create without sending" });
+    const row = page.getByRole("listitem").filter({ hasText: title });
+    const send = row.getByRole("button", { name: "Send form", exact: true });
+    await action(save, "Save only a private draft in the selected client workspace", () => save.click(), async () => {
+      await expect(row.getByText("draft", { exact: true })).toBeVisible();
+      expect(mutations).toHaveLength(1);
+      expect(mutations[0].body).toMatchObject({
+        workspace_id: workspaceId, status: "draft", title, due_at: "2027-02-25T12:00:00.000Z",
+        fields: [{ label: "May this fixture be published?", type: "yes_no" }],
+      });
+    }, resource);
+    await page.reload();
+    await openForms();
+    await expect(row.getByText("1 question(s)", { exact: false })).toBeVisible();
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await action(send, "Cancel publication and leave the draft private", () => send.click(), async () => {
+      await expect(row.getByText("draft", { exact: true })).toBeVisible();
+      expect(mutations).toHaveLength(1);
+    });
+    page.once("dialog", (dialog) => dialog.accept());
+    await action(send, "Keep the draft available after failed publication", () => send.click(), async () => {
+      await expect(page.getByText(/Synthetic form publication unavailable|Could not send the form/)).toBeVisible();
+      await expect(row.getByText("draft", { exact: true })).toBeVisible();
+      await expect(send).toBeEnabled();
+    }, resource);
+    page.once("dialog", (dialog) => dialog.accept());
+    await action(send, "Publish the fixture to its own portal on retry", () => send.click(), async () => {
+      await expect(row.getByText("sent", { exact: true })).toBeVisible();
+      expect(mutations.at(-1)).toMatchObject({ method: "PATCH", workspace: "eq." + workspaceId, body: { status: "published" } });
+    }, resource);
+    const remove = row.getByRole("button", { name: "Remove form" });
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await action(remove, "Cancel deletion and keep the sent sample", () => remove.click(), () => expect(row).toBeVisible());
+    page.once("dialog", (dialog) => dialog.accept());
+    await action(remove, "Remove the synthetic form from the same client workspace", () => remove.click(), async () => {
+      await expect(row).toHaveCount(0);
+      expect(mutations.at(-1)).toMatchObject({ method: "DELETE", workspace: "eq." + workspaceId });
+    }, resource);
+  });
+
+  test("Owner " + device + " validates and downloads a synthetic private project file", async ({ page, baseURL, browserName }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const bucket = "private-project-files";
+    const storage = "/storage/v1/object";
+    const resource = storage + "/" + bucket;
+    const binary = Buffer.from("%PDF-1.4\n% Synthetic production note\n%%EOF\n");
+    const filename = "production-note.pdf";
+    await page.addInitScript((uploadPrefix) => {
+      const fetchRequest = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.startsWith(uploadPrefix) && init?.body instanceof FormData) {
+          const file = Array.from(init.body.values()).find((value) => value instanceof File);
+          if (file instanceof File) document.body.dataset.auditUploadBytes = await file.text();
+        }
+        return fetchRequest(input, init);
+      };
+    }, origin + resource + "/");
+    let listUnavailable = true;
+    const uploaded: Array<{ id: string; name: string }> = [];
+    const signed: Array<{ path: string; expiresIn: number }> = [];
+    await page.route(origin + storage + "/**", async (route) => {
+      const request = route.request();
+      const { pathname } = new URL(request.url());
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };
+      if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      if (pathname === storage + "/list/" + bucket) {
+        expect(request.postDataJSON()).toMatchObject({ prefix: projectId, limit: 100 });
+        if (listUnavailable) {
+          return route.fulfill({ status: 503, headers, json: { message: "Synthetic file list unavailable" } });
+        }
+        return route.fulfill({ headers, json: uploaded });
+      }
+      if (pathname.startsWith(resource + "/") && request.method() === "POST") {
+        expect(pathname).toContain("/" + projectId + "/");
+        expect(request.headers()["x-upsert"]).toBe("false");
+        const multipart = request.postDataBuffer();
+        expect(multipart?.toString()).toContain('filename="' + filename + '"');
+        if (browserName !== "webkit") expect(multipart?.includes(binary)).toBe(true);
+        uploaded.push({ id: "fixture-private-project-file", name: decodeURIComponent(pathname.split("/").at(-1)!) });
+        return route.fulfill({ headers, json: { Key: pathname.slice(storage.length + 1) } });
+      }
+      const signPath = storage + "/sign/" + bucket + "/" + projectId + "/";
+      if (pathname.startsWith(signPath) && request.method() === "POST") {
+        signed.push({ path: pathname, expiresIn: request.postDataJSON().expiresIn });
+        return route.fulfill({ headers, json: { signedURL: pathname.slice("/storage/v1".length) + "?token=fictional" } });
+      }
+      if (pathname.startsWith(signPath) && request.method() === "GET") {
+        return route.fulfill({ headers: { "content-type": "application/pdf", "content-disposition": 'attachment; filename="' + filename + '"' }, body: binary });
+      }
+      await route.fallback();
+    });
+    const action = recordWorkflow("overnight-project-file-" + device + "-" + info.project.name, "owner", device, "/projects");
+    await page.goto("/projects");
+    const project = page.getByRole("button", { name: /Fixture project/ });
+    await project.click();
+    const retry = page.getByRole("button", { name: "Files couldn’t load. Try again" });
+    await expect(retry).toBeVisible({ timeout: 18_000 });
+    listUnavailable = false;
+    await action(retry, "Recover a failed private file list", () => retry.click(), () => expect(page.getByText("No files yet.", { exact: true })).toBeVisible(), storage + "/list/" + bucket);
+    const add = page.getByRole("button", { name: "Add PDF or Word document" });
+    const choose = async (file: string, mimeType: string, buffer: Buffer) => {
+      const chooser = page.waitForEvent("filechooser");
+      await add.click();
+      await (await chooser).setFiles({ name: file, mimeType, buffer });
+    };
+    await action(add, "Reject a file whose type is outside PDF or Word", () => choose("notes.txt", "text/plain", Buffer.from("synthetic")), async () => {
+      await expect(page.getByText("Choose a PDF or Word document under 25 MB.", { exact: true })).toBeVisible();
+      expect(uploaded).toEqual([]);
+    });
+    const file = page.getByRole("button", { name: filename, exact: true });
+    await action(add, "Upload a PDF under the assigned project's private path", () => choose(filename, "application/pdf", binary), async () => {
+      await expect(file).toBeVisible();
+      await expect(page.locator("body")).toHaveAttribute("data-audit-upload-bytes", binary.toString());
+      expect(uploaded[0]?.name).toMatch(/^[0-9a-f-]{36}_production-note\.pdf$/i);
+    }, resource);
+    await page.reload();
+    await project.click();
+    await expect(file).toBeVisible();
+    const downloadAction = browserName === "webkit" ? "Open the signed PDF attachment response" : "Download and compare the fixture PDF";
+    await action(file, downloadAction, async () => {
+      if (browserName === "webkit") {
+        // WebKit's intercepted attachment reaches the signed endpoint without
+        // producing a Playwright download artifact in this harness.
+        const attachment = page.waitForResponse((response) =>
+          response.url().startsWith(origin + storage + "/sign/" + bucket + "/") && response.request().method() === "GET",
+        );
+        await file.click();
+        const response = await attachment;
+        expect(response.status()).toBe(200);
+        expect(response.headers()["content-disposition"]).toBe('attachment; filename="' + filename + '"');
+        return;
+      }
+      const download = page.waitForEvent("download", { timeout: 12_000 });
+      await file.click();
+      const result = await download;
+      expect(result.suggestedFilename()).toBe(filename);
+      expect(readFileSync((await result.path())!)).toEqual(binary);
+    }, async () => {
+      expect(signed).toEqual([{ path: storage + "/sign/" + bucket + "/" + projectId + "/" + uploaded[0].name, expiresIn: 60 }]);
+    }, storage + "/sign/" + bucket);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " versions and restores a synthetic priced invoice template", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    await page.addInitScript(() => {
+      window.open = () => {
+        let markup = "";
+        return { opener: null, document: {
+          write: (html: string) => { markup = html; },
+          close: () => { document.body.dataset.auditPreview = new DOMParser().parseFromString(markup, "text/html").body.textContent ?? ""; },
+        } } as unknown as Window;
+      };
+    });
+    const path = "/templates";
+    const resource = "/rest/v1/document_templates";
+    const action = recordWorkflow("overnight-priced-items-" + device + "-" + info.project.name, "owner", device, path);
+    const writes: Record<string, unknown>[] = [];
+    page.on("request", (request) => {
+      if (request.url().startsWith(origin + resource) && ["POST", "PATCH"].includes(request.method())) writes.push(request.postDataJSON());
+    });
+    await page.goto(path);
+    const newTemplate = page.getByRole("button", { name: "New invoice item template" });
+    const name = page.getByPlaceholder("Item collection name");
+    const firstTitle = page.getByLabel("Item title", { exact: true }).first();
+    const firstDescription = page.getByLabel("Item description", { exact: true }).first();
+    const quantity = page.getByLabel("Qty", { exact: true }).first();
+    const price = page.getByLabel("Price (USD)", { exact: true }).first();
+    const label = "Synthetic production rates";
+    await action(newTemplate, "Open the invoice item template editor", () => newTemplate.click(), () => expect(name).toBeVisible());
+    await action(name, "Enter the invoice item collection name", () => name.fill(label), () => expect(name).toHaveValue(label));
+    await action(firstTitle, "Name the first invoice item", () => firstTitle.fill("Sample planning"), () => expect(firstTitle).toHaveValue("Sample planning"));
+    await action(firstDescription, "Describe the first invoice item", () => firstDescription.fill("Fictional creative briefing"), () => expect(firstDescription).toHaveValue("Fictional creative briefing"));
+    await action(quantity, "Set two units of the first item", () => quantity.fill("2"), () => expect(quantity).toHaveValue("2"));
+    await action(price, "Price the first item at $42.50", () => price.fill("42.50"), () => expect(page.getByText("Template total: $85.00")).toBeVisible());
+    const add = page.getByRole("button", { name: /Add priced item/ });
+    const titles = page.getByLabel("Item title", { exact: true });
+    await action(add, "Add a new price row", () => add.click(), () => expect(titles).toHaveCount(2));
+    const remove = page.getByRole("button", { name: "Remove", exact: true }).last();
+    await action(remove, "Remove only the new price row", () => remove.click(), () => expect(titles).toHaveCount(1));
+    const create = page.getByRole("button", { name: "Create priced items" });
+    const row = page.getByRole("listitem").filter({ hasText: label });
+    await action(create, "Save a version-one priced fixture with amounts in cents", () => create.click(), async () => {
+      await expect(row.getByText("v1")).toBeVisible();
+      expect(writes[0]).toMatchObject({ kind: "invoice", name: label, body: {
+        items: [{ title: "Sample planning", description: "Fictional creative briefing", quantity: 2, unitCents: 4250 }],
+      } });
+    }, resource);
+    const preview = row.getByRole("button", { name: "Preview" });
+    await action(preview, "Render the priced preview with the calculated amount", () => preview.click(), async () => {
+      await expect(page.locator("body")).toHaveAttribute("data-audit-preview", /Fictional creative briefing.*\$85\.00/s);
+    });
+    const edit = row.getByRole("button", { name: "Edit", exact: true });
+    await action(edit, "Reopen the saved template with its exact unit price", () => edit.click(), () => expect(price).toHaveValue("42.50"));
+    await price.fill("50.00");
+    const save = page.getByRole("button", { name: "Save as version 2" });
+    await action(save, "Save the updated template version", () => save.click(), async () => {
+      await expect(row.getByText("v2")).toBeVisible();
+      expect(writes.at(-1)).toMatchObject({ version: 2, body: { items: [{ unitCents: 5000 }] } });
+    }, resource);
+    const archive = row.getByRole("button", { name: "Archive" });
+    await action(archive, "Hide the fixture from active templates", () => archive.click(), () => expect(row).toHaveCount(0), resource);
+    const archived = page.getByRole("checkbox", { name: "Show archived" });
+    await action(archived, "Reveal the archived fixture and retain version two", () => archived.check(), () => expect(row.getByText("archived", { exact: true })).toBeVisible());
+    const restore = row.getByRole("button", { name: "Restore" });
+    await action(restore, "Restore the archived fixture", () => restore.click(), () => expect(archive).toBeVisible(), resource);
+    await page.reload();
+    await expect(row.getByText("v2")).toBeVisible();
+  });
+
+  test("Owner " + device + " creates a synthetic approval request and saves a staff-only note", async ({ page, baseURL }, info) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const rpc = "/rest/v1/rpc/phase4_create_request";
+    const endpoint = "/rest/v1/client_requests";
+    let records: Record<string, unknown>[] = [];
+    let emailRequestCount = 0;
+    page.on("request", (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/functions/v1/transactional-email") emailRequestCount++;
+    });
+    await page.route(origin + rpc, async (route) => {
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };
+      if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      const data = route.request().postDataJSON();
+      expect(data).toMatchObject({ _workspace_id: workspaceId, _request_type: "decision" });
+      records = [{
+        id: "fixture-decision-request", title: data._title, description: data._description,
+        due_at: data._due_at, request_type: data._request_type, decision: "pending",
+      }];
+      await route.fulfill({ headers, json: null });
+    });
+    await page.route(origin + endpoint + "**", async (route) => {
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };
+      if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      await route.fulfill({ headers, json: records });
+    });
+    const path = "/approvals";
+    const action = recordWorkflow("overnight-request-note-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const clientCenter = page.getByRole("button", { name: "Client center", exact: true });
+    const newRequest = page.getByRole("button", { name: "New request", exact: true });
+    await action(clientCenter, "Open the client request center from Approvals", () => clientCenter.click(), () => expect(newRequest).toBeVisible());
+    const create = page.getByRole("button", { name: "Create request", exact: true });
+    await action(newRequest, "Open the staff request form", () => newRequest.click(), () => expect(create).toBeDisabled());
+    const title = "Fixture decision request";
+    const titleInput = page.getByPlaceholder("What needs approval?");
+    const instructions = page.getByPlaceholder("Instructions for the client");
+    const type = page.locator("form").filter({ has: titleInput }).getByRole("combobox");
+    const due = page.locator('input[type="datetime-local"]').filter({ visible: true });
+    await action(titleInput, "Enter the synthetic request title", () => titleInput.fill(title), () => expect(create).toBeEnabled());
+    await action(instructions, "Enter the visible instructions", () => instructions.fill("Choose an example format."), () => expect(instructions).toHaveValue("Choose an example format."));
+    await action(type, "Request a decision", () => type.selectOption("decision"), () => expect(type).toHaveValue("decision"));
+    await action(due, "Set the synthetic request due date", () => due.fill("2027-02-25T13:30"), () => expect(due).toHaveValue("2027-02-25T13:30"));
+    const heading = page.getByRole("heading", { name: title, exact: true });
+    await action(create, "Create a fixture request in the selected workspace", () => create.click(), () => expect(heading).toBeVisible(), rpc);
+    const internal = page.getByPlaceholder("Staff-only note");
+    const note = "Private fixture production note";
+    await action(internal, "Enter an internal note without changing the client instructions", () => internal.fill(note), () => expect(internal).toHaveValue(note));
+    const addNote = page.getByRole("button", { name: "Add", exact: true });
+    await action(addNote, "Save the staff-only note for the selected request", () => addNote.click(), () => expect(page.getByText(note, { exact: true })).toBeVisible(), "/rest/v1/client_request_internal_notes");
+    await page.reload();
+    await clientCenter.click();
+    await expect(heading).toBeVisible();
+    await expect(page.getByText("Choose an example format.", { exact: true })).toBeVisible();
+    await expect(page.getByText(note, { exact: true })).toBeVisible();
+    expect(emailRequestCount).toBe(0);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Sales " + device + " persists a Vision Studio reference and keeps prospect email outside the preview", async ({ page, baseURL }, info) => {
+    test.setTimeout(58_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-sales", { controlAuditRecords: true });
+    const path = "/vision-studio";
+    const table = "/rest/v1/vision_decks";
+    const action = recordWorkflow("overnight-vision-reference-" + device + "-" + info.project.name, "staff-sales", device, path);
+    const updates: Record<string, unknown>[] = [];
+    page.on("request", (request) => {
+      if (request.url().startsWith(origin + table + "?") && request.method() === "PATCH") updates.push(request.postDataJSON());
+    });
+    await page.goto(path);
+    const open = page.getByRole("button", { name: "New vision deck", exact: true });
+    const title = page.getByLabel("Internal title", { exact: true });
+    const email = page.getByRole("textbox", { name: /^Prospect email/ });
+    const headline = page.getByRole("textbox", { name: "Headline", exact: true });
+    const supporting = page.getByRole("textbox", { name: "Supporting statement", exact: true });
+    const name = "Fixture reference deck";
+    const headlineValue = "A synthetic spring campaign";
+    await open.click();
+    await title.fill(name);
+    await action(email, "Set the internal-only prospect email", () => email.fill("prospect@example.invalid"), () => expect(email).toHaveValue("prospect@example.invalid"));
+    await action(headline, "Set the opening slide headline", () => headline.fill(headlineValue), () => expect(headline).toHaveValue(headlineValue));
+    await action(supporting, "Set the opening slide supporting statement", () => supporting.fill("Synthetic supporting statement"), () => expect(supporting).toHaveValue("Synthetic supporting statement"));
+    const direction = page.getByRole("button", { name: /^Creative direction/ });
+    const add = page.getByRole("button", { name: "Add reference", exact: true });
+    await action(direction, "Expand Creative direction", () => direction.click(), () => expect(add).toBeVisible());
+    const label = page.getByPlaceholder("Reference label");
+    await action(add, "Add one creative reference", () => add.click(), () => expect(label).toHaveCount(1));
+    const kind = page.getByRole("combobox").filter({ has: page.getByRole("option", { name: "Image", exact: true }) });
+    await action(kind, "Switch the reference to Link", () => kind.selectOption("link"), () => expect(kind).toHaveValue("link"));
+    await action(label, "Label the synthetic creative reference", () => label.fill("Example visual guide"), () => expect(label).toHaveValue("Example visual guide"));
+    const url = page.getByPlaceholder("https://…", { exact: true }).filter({ visible: true });
+    await action(url, "Enter a fixture-only reference URL", () => url.fill("https://example.invalid/visual-guide"), () => expect(url).toHaveValue("https://example.invalid/visual-guide"));
+    const notes = page.getByPlaceholder("Why this reference matters…");
+    await action(notes, "Describe why the reference matters", () => notes.fill("Fixture production reference"), () => expect(notes).toHaveValue("Fixture production reference"));
+    await add.click();
+    const remove = page.getByRole("button", { name: "Remove reference", exact: true }).last();
+    await action(remove, "Remove only the second added reference", () => remove.click(), () => expect(label).toHaveCount(1));
+    const save = page.getByRole("button", { name: "Save", exact: true });
+    await action(save, "Persist the opening and single synthetic reference to the draft", () => save.click(), async () => {
+      await expect(page.getByText("Vision deck saved.", { exact: true })).toBeVisible();
+      expect(updates.at(-1)).toMatchObject({
+        prospect_email: "prospect@example.invalid",
+        content: {
+          cover: { headline: headlineValue, subhead: "Synthetic supporting statement" },
+          direction: { references: [{ kind: "link", label: "Example visual guide", url: "https://example.invalid/visual-guide", note: "Fixture production reference" }] },
+        },
+      });
+    }, table);
+    const preview = page.getByRole("button", { name: "Preview", exact: true });
+    const stage = page.locator(".vision-stage");
+    await action(preview, "Preview the saved opening and keep the contact email out of the presentation", () => preview.click(), async () => {
+      await expect(stage.getByText(headlineValue, { exact: true })).toBeVisible();
+      await expect(stage.getByText("prospect@example.invalid", { exact: true })).toHaveCount(0);
+    });
+    await page.reload();
+    await page.getByRole("button", { name: new RegExp(name) }).click();
+    await direction.click();
+    await expect(label).toHaveValue("Example visual guide");
+    await expect(kind).toHaveValue("link");
+  });
+
+  test("Client " + device + " responds to a synthetic request without staff controls", async ({ page, baseURL }, info) => {
+    test.setTimeout(48_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "client", { controlAuditRecords: true });
+    const read = "/rest/v1/client_requests";
+    const response = "/rest/v1/rpc/phase4_respond_to_request";
+    const title = "Fixture client decision";
+    const row = { id: "fixture-client-request-response", title, request_type: "decision", decision: "pending", response_note: "" };
+    const calls: Record<string, unknown>[] = [];
+    let noteReads = 0;
+    page.on("request", (request) => {
+      if (request.url().startsWith(origin + "/rest/v1/client_request_internal_notes")) noteReads++;
+    });
+    await page.route(origin + read + "**", async (route) => {
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };
+      if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      expect(new URL(route.request().url()).searchParams.get("workspace_id")).toBe("eq." + workspaceId);
+      await route.fulfill({ headers, json: [row] });
+    });
+    await page.route(origin + response, async (route) => {
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };
+      if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      const body = route.request().postDataJSON();
+      calls.push(body);
+      row.decision = body._decision;
+      row.response_note = body._response_note;
+      await route.fulfill({ headers, json: null });
+    });
+    const action = recordWorkflow("overnight-client-request-response-" + device + "-" + info.project.name, "client", device, "/approvals");
+    await page.goto("/approvals");
+    const panel = page.getByRole("button", { name: "Client center", exact: true });
+    const request = page.getByRole("heading", { name: title });
+    await action(panel, "Open the client's own pending request", () => panel.click(), () => expect(request).toBeVisible());
+    const feedback = page.getByPlaceholder("Add feedback");
+    const note = "Use the example outline.";
+    await expect(page.getByRole("button", { name: "New request", exact: true })).toHaveCount(0);
+    await expect(page.getByPlaceholder("Staff-only note")).toHaveCount(0);
+    await action(feedback, "Enter the client response", () => feedback.fill(note), () => expect(feedback).toHaveValue(note));
+    const choose = page.getByRole("button", { name: "changes requested", exact: true });
+    await action(choose, "Request changes for this pending fixture and preserve the note", () => choose.click(), async () => {
+      await expect(page.getByText("Response: " + note, { exact: true })).toBeVisible();
+      expect(calls).toEqual([{ _request_id: row.id, _decision: "changes_requested", _response_note: note }]);
+      await expect(feedback).toHaveCount(0);
+    }, response);
+    await page.reload();
+    await panel.click();
+    await expect(page.getByText("Response: " + note, { exact: true })).toBeVisible();
+    expect(noteReads).toBe(0);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Staff " + device + " recovers a synthetic Agent profile save and switches profiles safely", async ({ page, baseURL }, info) => {
+    test.setTimeout(62_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    const { switchProfile } = await useFixture(page, "staff-media");
+    const path = "/my-agent";
+    const resource = "/rest/v1/workflow_drafts";
+    const writes: Record<string, unknown>[] = [];
+    let rejectSave = true;
+    await page.route(origin + resource + "**", async (route) => {
+      if (route.request().method() === "POST") {
+        writes.push(route.request().postDataJSON());
+        if (rejectSave) {
+          rejectSave = false;
+          return route.fulfill({ status: 503, json: { message: "Synthetic Agent save unavailable" } });
+        }
+      }
+      await route.fallback();
+    });
+    const action = recordWorkflow("overnight-agent-profile-" + device + "-" + info.project.name, "staff-media", device, path);
+    const profile = page.getByText("Agent profile", { exact: true });
+    const goals = page.getByLabel("Goals", { exact: true });
+    const preferences = page.getByLabel("Working preferences", { exact: true });
+    const save = page.getByRole("button", { name: "Save agent profile", exact: true });
+    await page.goto(path);
+    await action(profile, "Open the active Agent profile", () => profile.click(), () => expect(goals).toBeEditable());
+    const original = "Synthetic campaign pacing";
+    const style = "Brief and measured";
+    await action(goals, "Enter the first profile's private goals", () => goals.fill(original), () => expect(goals).toHaveValue(original));
+    await action(preferences, "Enter the working preferences", () => preferences.fill(style), () => expect(preferences).toHaveValue(style));
+    await action(save, "Retain the draft when the synthetic profile save fails", () => save.click(), async () => {
+      await expect(page.getByText("Could not save your agent profile. Try again.", { exact: true })).toBeVisible();
+      await expect(goals).toHaveValue(original);
+      await expect(preferences).toHaveValue(style);
+    }, resource);
+    await action(save, "Save the same private profile on retry", () => save.click(), () =>
+      expect(page.getByText("Agent profile saved.", { exact: true })).toBeVisible(), resource);
+    expect(writes[0]).toEqual(writes[1]);
+    const firstUser = writes[1].user_id;
+    expect(firstUser).toEqual(expect.any(String));
+    const secondUser = "00000000-0000-4000-8000-000000000042";
+    await switchProfile(secondUser);
+    await profile.click();
+    await expect(goals).toHaveValue("");
+    await expect(preferences).toHaveValue("");
+    await goals.fill("Second synthetic profile");
+    await action(save, "Persist the second profile under its own identity", () => save.click(), async () => {
+      await expect(page.getByText("Agent profile saved.", { exact: true })).toBeVisible();
+      expect(writes.at(-1)).toMatchObject({ user_id: secondUser, payload: { goals: "Second synthetic profile" } });
+    }, resource);
+    await switchProfile(String(firstUser));
+    await profile.click();
+    await expect(goals).toHaveValue(original);
+    await expect(preferences).toHaveValue(style);
+  });
+
+  test("Owner " + device + " completes synthetic brand onboarding after a recoverable error", async ({ page, baseURL }, info) => {
+    test.setTimeout(58_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner");
+    const path = "/onboarding";
+    const rpc = "/rest/v1/rpc/create_brand_workspace";
+    const writes: Record<string, unknown>[] = [];
+    await page.route(origin + rpc, async (route) => {
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };
+      if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      writes.push(route.request().postDataJSON());
+      if (writes.length === 1) return route.fulfill({ status: 503, headers, json: { message: "Synthetic workspace creation unavailable" } });
+      await route.fulfill({ headers, json: { id: workspaceId } });
+    });
+    const action = recordWorkflow("overnight-brand-onboarding-" + device + "-" + info.project.name, "owner", device, path);
+    const open = page.getByRole("button", { name: "Create Brand Workspace", exact: true });
+    const heading = page.getByRole("heading", { name: "Tell us about your brand" });
+    await page.goto(path);
+    await action(open, "Open the brand onboarding form", () => open.click(), () => expect(heading).toBeVisible());
+    const create = page.getByRole("button", { name: "Create workspace", exact: true });
+    await expect(create).toBeDisabled();
+    for (const [label, value] of [
+      ["e.g. Acme Coffee", "Fixture brand"], ["Legal / display name", "Fixture Brand LLC"],
+      ["https://example.com", "https://example.invalid/fixture"],
+      ["e.g. Denver metro, USA, Global", "Fixture town"], ["Who are you talking to?", "Synthetic target audience"],
+    ]) {
+      const input = page.getByPlaceholder(label, { exact: true });
+      if (label === "Legal / display name") {
+        await input.click();
+        await expect(input).toHaveValue("Fixture brand");
+      }
+      await action(input, "Set " + label + " in the fixture onboarding form", () => input.fill(value), () => expect(input).toHaveValue(value));
+    }
+    const language = page.getByRole("combobox", { name: "Primary language" });
+    const timezone = page.getByRole("combobox", { name: "Timezone" });
+    const industry = page.getByRole("combobox", { name: "Industry" });
+    const sector = await industry.locator("option").nth(1).getAttribute("value");
+    expect(sector).toBeTruthy();
+    await action(industry, "Select a valid industry", () => industry.selectOption(sector!), () => expect(industry).toHaveValue(sector!));
+    await action(timezone, "Choose the Los Angeles timezone", () => timezone.selectOption("America/Los_Angeles"), () => expect(timezone).toHaveValue("America/Los_Angeles"));
+    await action(language, "Choose Spanish as the primary language", () => language.selectOption("es"), () => expect(language).toHaveValue("es"));
+    const back = page.getByRole("button", { name: "Back", exact: true });
+    await action(back, "Return to the welcome step", () => back.click(), () => expect(open).toBeVisible());
+    await open.click();
+    await expect(language).toHaveValue("es");
+    await expect(timezone).toHaveValue("America/Los_Angeles");
+    await action(create, "Keep the complete brand form after a failed fixture RPC", () => create.click(), async () => {
+      await expect(page.getByText("Couldn't create workspace. Please try again.", { exact: true })).toBeVisible();
+      await expect(language).toHaveValue("es");
+    }, rpc);
+    await action(create, "Complete synthetic onboarding on retry", () => create.click(), async () => {
+      await expect(page.getByRole("heading", { name: "Your workspace is ready" })).toBeVisible();
+      expect(writes).toHaveLength(2);
+      expect(writes[0]).toEqual(writes[1]);
+      expect(writes[1]).toMatchObject({
+        _name: "Fixture brand", _business_name: "Fixture Brand LLC", _industry: sector,
+        _timezone: "America/Los_Angeles", _primary_language: "es", _service_area: "Fixture town",
+        _target_audience: "Synthetic target audience",
+      });
+    }, rpc);
+    const settings = page.getByRole("button", { name: "Invite team", exact: true });
+    await action(settings, "Open workspace settings from the onboarding finish", () => settings.click(), () => expect(page).toHaveURL(/\/settings$/));
   });
 }
