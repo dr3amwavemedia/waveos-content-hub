@@ -129,6 +129,7 @@ function Landing() {
             <Link
               to="/auth"
               search={{ mode: "signup" }}
+              data-button-press
               className="group inline-flex min-h-12 items-center gap-2 rounded-full bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground shadow-[var(--shadow-glow)] transition-all hover:brightness-110"
             >
               Start with WaveOS
@@ -137,6 +138,7 @@ function Landing() {
             <Link
               to="/auth"
               search={{}}
+              data-button-press
               className="inline-flex min-h-12 items-center gap-2 rounded-full border border-border bg-surface/60 px-6 py-3 text-sm font-medium text-foreground backdrop-blur transition-colors hover:bg-elevated"
             >
               Sign in to your workspace

@@ -257,16 +257,24 @@ function CatalogEditor({ item, onDone }: { item: CatalogItemWithTemplate; onDone
         return cents;
       };
       if (!name.trim()) throw new Error("Give the item a name.");
+      const amounts = {
+        price_cents: money(price),
+        monthly_price_cents: money(monthly),
+        annual_price_cents: money(annual),
+        minimum_price_cents: money(minimum),
+        maximum_price_cents: money(maximum),
+      };
+      const amountsChanged = Object.entries(amounts).some(
+        ([field, value]) => item[field as keyof typeof amounts] !== value,
+      );
       const { error } = await supabase
         .from("catalog_items")
         .update({
           name: name.trim(),
           description: description.trim() || null,
-          price_cents: money(price),
-          monthly_price_cents: money(monthly),
-          annual_price_cents: money(annual),
-          minimum_price_cents: money(minimum),
-          maximum_price_cents: money(maximum),
+          ...amounts,
+          // An imported display label describes the previous prices.
+          ...(amountsChanged && item.price_display ? { price_display: null } : {}),
           active,
         })
         .eq("id", item.id);
@@ -289,7 +297,7 @@ function CatalogEditor({ item, onDone }: { item: CatalogItemWithTemplate; onDone
       className="space-y-3 rounded-xl border border-primary/25 bg-primary/5 p-4"
     >
       <p className="text-sm font-semibold text-foreground">Editing {item.name}</p>
-      <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} required />
+      <input aria-label="Item name" value={name} onChange={(e) => setName(e.target.value)} className={inputCls} required />
       <textarea
         value={description}
         onChange={(e) => setDescription(e.target.value)}

@@ -1,4 +1,5 @@
 import { FilterSelect } from "@/components/ui/select";
+import { scheduledMediaFailureMessage } from "@/lib/publish-failure-guidance";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -71,15 +72,19 @@ import { getSocialPostingGoal, setSocialPostingGoal } from "@/lib/social-goals.f
 import { weeklyPostingProgress } from "@/lib/social-goals";
 
 type SocialView = "overview" | "posts" | "live" | "analytics" | "accounts";
+type PostStatusFilter = Exclude<ContentStatus, "archived"> | "all" | "review";
 type DateRange = "all" | "7" | "30" | "90";
 type AccountState = "connected" | "action_required" | "expired" | "error" | "not_connected";
 
 export const Route = createFileRoute("/_authenticated/social")({
-  validateSearch: (search: Record<string, unknown>): { view?: SocialView } => {
+  validateSearch: (search: Record<string, unknown>): { view?: SocialView; status?: PostStatusFilter } => {
     const allowed: SocialView[] = ["overview", "posts", "live", "analytics", "accounts"];
-    return typeof search.view === "string" && allowed.includes(search.view as SocialView)
-      ? { view: search.view as SocialView }
-      : {};
+    const view = allowed.find((entry) => entry === search.view);
+    if (view !== "posts") return view ? { view } : {};
+    const status = search.status;
+    if (status === "review" || (typeof status === "string" && status !== "archived" &&
+      Object.hasOwn(STATUS_LABEL, status))) return { view, status: status as PostStatusFilter };
+    return { view };
   },
   component: () => (
     <RequireFeature
@@ -207,7 +212,11 @@ function SocialWorkspace() {
   const connections = useSocialConnections(workspaceId);
 
   const [platform, setPlatform] = useState<SocialPlatform | "all">("all");
-  const [status, setStatus] = useState<ContentStatus | "all">("all");
+  const lastPostsStatus = useRef<PostStatusFilter>("all");
+  const status = search.status ?? "all";
+  const setStatus = (next: PostStatusFilter) => {
+    void navigate({ to: "/social", search: { view: "posts", status: next === "all" ? undefined : next }, replace: true });
+  };
   const [range, setRange] = useState<DateRange>("all");
 
   const items = useMemo(
@@ -218,7 +227,7 @@ function SocialWorkspace() {
   const filteredItems = useMemo(() => {
     const windowMs = range === "all" ? null : Number(range) * 86_400_000;
     return items.filter((item) => {
-      if (status !== "all" && item.status !== status) return false;
+      if (status === "review" ? !["in_review", "changes_requested"].includes(item.status) : status !== "all" && item.status !== status) return false;
       if (platform !== "all" && !itemPlatforms(item).includes(platform)) return false;
       if (windowMs) {
         const date = new Date(itemDate(item)).getTime();
@@ -264,7 +273,9 @@ function SocialWorkspace() {
   );
 
   const setView = (view: SocialView) => {
-    void navigate({ to: "/social", search: view === "overview" ? {} : { view }, replace: true });
+    if (activeView === "posts") lastPostsStatus.current = status;
+    const rememberedStatus = view === "posts" && lastPostsStatus.current !== "all" ? lastPostsStatus.current : undefined;
+    void navigate({ to: "/social", search: view === "overview" ? {} : { view, status: rememberedStatus }, replace: true });
   };
 
   if (content.isLoading || connections.isLoading) {
@@ -789,10 +800,10 @@ function PostsAndInsights({
   items: ContentItem[];
   allItems: ContentItem[];
   platform: SocialPlatform | "all";
-  status: ContentStatus | "all";
+  status: PostStatusFilter;
   range: DateRange;
   setPlatform: (value: SocialPlatform | "all") => void;
-  setStatus: (value: ContentStatus | "all") => void;
+  setStatus: (value: PostStatusFilter) => void;
   setRange: (value: DateRange) => void;
 }) {
   const shortcuts = [
@@ -854,9 +865,10 @@ function PostsAndInsights({
           <FilterSelect
             label="Status"
             value={status}
-            onChange={(value) => setStatus(value as ContentStatus | "all")}
+            onChange={(value) => setStatus(value as PostStatusFilter)}
             options={[
               { value: "all", label: "All statuses" },
+              { value: "review", label: "Needs review" },
               ...(Object.keys(STATUS_LABEL) as ContentStatus[])
                 .filter((value) => value !== "archived")
                 .map((value) => ({ value, label: STATUS_LABEL[value] })),
@@ -1197,7 +1209,10 @@ function AccountsView({
       await disconnectAccount({
         data: { workspaceId, platform: account.platform, connectionId: account.row?.id },
       });
-      await queryClient.invalidateQueries({ queryKey: ["social-connections", workspaceId] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["social-connections", workspaceId] }),
+        status.refetch(),
+      ]);
       toast.success(`${accountName} disconnected.`);
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : "Could not disconnect the account.");
@@ -1323,7 +1338,7 @@ function AccountsView({
               key={account.key}
               account={account}
               canConnect={Boolean(status.data?.configured && status.data.hasProfile)}
-              limitReached={accountLimitReached && account.state !== "connected"}
+              accountLimitReached={accountLimitReached}
               busy={busy === `connect:${account.platform}:primary`}
               adding={busy === `connect:${account.platform}:additional`}
               disconnecting={busy === `disconnect:${account.key}`}
@@ -1384,7 +1399,7 @@ function AccountSummaryRow({ account }: { account: AccountRow }) {
 function AccountCard({
   account,
   canConnect,
-  limitReached,
+  accountLimitReached,
   busy,
   adding,
   disconnecting,
@@ -1396,7 +1411,7 @@ function AccountCard({
 }: {
   account: AccountRow;
   canConnect: boolean;
-  limitReached: boolean;
+  accountLimitReached: boolean;
   busy: boolean;
   adding: boolean;
   disconnecting: boolean;
@@ -1406,6 +1421,7 @@ function AccountCard({
   onAddAnother: () => void;
   onDisconnect: () => void;
 }) {
+  const limitReached = accountLimitReached && account.state !== "connected";
   const Icon = PLATFORM_ICON[account.platform] ?? Globe;
   const state = ACCOUNT_STATE[account.state];
   const StateIcon = state.icon;
@@ -1526,7 +1542,7 @@ function AccountCard({
         <button
           type="button"
           onClick={onAddAnother}
-          disabled={!canConnect || limitReached || busy || adding || disconnecting}
+          disabled={!canConnect || accountLimitReached || busy || adding || disconnecting}
           className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-sky-400/30 bg-sky-400/10 px-3 py-2 text-xs font-semibold text-sky-200 hover:border-sky-400/50 disabled:cursor-not-allowed disabled:opacity-45"
         >
           {adding ? (
@@ -1534,8 +1550,8 @@ function AccountCard({
           ) : (
             <Plus className="h-3.5 w-3.5" />
           )}
-          {limitReached
-            ? "Eight-account limit reached"
+          {accountLimitReached
+            ? "Account limit reached"
             : `Add another ${PLATFORM_LABEL[account.platform]}`}
         </button>
       )}
@@ -1588,6 +1604,7 @@ function PostList({
     <ul className="space-y-2">
       {items.map((item) => {
         const platforms = itemPlatforms(item);
+        const mediaFailure = scheduledMediaFailureMessage(item.status, item.metadata);
         return (
           <li key={item.id}>
             <div className="flex flex-col gap-3 rounded-xl border border-border bg-background/30 p-3.5 transition hover:border-primary/30 hover:bg-elevated/60 sm:flex-row sm:items-center">
@@ -1610,7 +1627,9 @@ function PostList({
                       {STATUS_LABEL[item.status]}
                     </span>
                   </div>
-                  {!compact && (
+                  {mediaFailure ? (
+                    <p className="mt-1 text-xs text-rose-300">{mediaFailure}</p>
+                  ) : !compact && (
                     <p className="mt-1 line-clamp-1 text-xs text-muted-foreground">
                       {item.primary_caption || "No caption yet"}
                     </p>

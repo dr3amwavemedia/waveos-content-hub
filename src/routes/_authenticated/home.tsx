@@ -1,10 +1,11 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useRouterState } from "@tanstack/react-router";
 import { Mail } from "lucide-react";
 
 import { Layer1Overview } from "@/components/app/layer1-overview";
 import { MobileClassicHome } from "@/components/app/mobile-classic-home";
 import { OceanIntelligenceDashboard } from "@/components/app/ocean-intelligence-dashboard";
 import { ProductReleaseProvider } from "@/components/app/product-releases";
+import { StaffClientInvoices } from "@/components/app/staff-client-invoices";
 import { WeddingOverview } from "@/components/app/wedding-overview";
 import { useWorkspace } from "@/components/app/workspace-context";
 import { usePermissions } from "@/hooks/use-permissions";
@@ -35,6 +36,7 @@ export const Route = createFileRoute("/_authenticated/home")({
 });
 
 function HomeRoute() {
+  const hash = useRouterState({ select: (state) => state.location.hash });
   const { access, isStaff, isLoading } = usePermissions();
   const {
     activeWorkspace,
@@ -100,6 +102,8 @@ function HomeRoute() {
     if (access.tier === "wedding_client") return <WeddingOverview />;
     return <Layer1Overview />;
   }
+
+  if (isStaff && user.isDreamWaveOwner && hash === "invoices") return <StaffClientInvoices />;
 
   return <HomeDashboard />;
 }

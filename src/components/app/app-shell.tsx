@@ -40,7 +40,9 @@ import {
   ChevronDown,
 } from "lucide-react";
 import { toast } from "sonner";
+import { canViewClientFinancials } from "@/lib/client-account-access";
 import { clearAuthenticatedBrowserState } from "@/lib/auth-session-state";
+import { isWorkspaceNavigationAllowed } from "@/lib/staff-route-access";
 import { WorkspaceTour } from "./workspace-tour";
 import { NotificationsBell } from "./notifications-bell";
 
@@ -73,6 +75,15 @@ interface NavItem {
   // When set, the nav item is only shown if the active workspace can access
   // this feature. Undefined = universal (always shown to any workspace member).
   feature?: FeatureKey;
+}
+
+const CLIENT_FINANCIAL_SECTIONS = new Set(["invoices", "contracts", "wedding-contracts", "wedding-invoices"]);
+const HOME_NAV_SECTIONS = new Set(["invoices", "wedding-contracts", "wedding-invoices", "wedding-contact"]);
+
+function isCurrentNavItem(item: NavItem, { pathname, hash }: { pathname: string; hash: string }) {
+  if (item.hash) return pathname === item.to && hash === item.hash;
+  if (item.to === "/home" && HOME_NAV_SECTIONS.has(hash)) return false;
+  return pathname === item.to || pathname.startsWith(`${item.to}/`);
 }
 
 const CLIENT_NAV: NavItem[] = [
@@ -171,7 +182,7 @@ const OUTLOOK_INTEGRATIONS_ENABLED = false;
 
 const STAFF_NAV: NavItem[] = [
   { to: "/videographer", label: "Production", icon: Camera, staffOnly: true, mediaOnly: true },
-  { to: "/projects", label: "Projects", icon: FolderKanban, staffOnly: true, ownerOnly: true },
+  { to: "/projects", label: "Projects", icon: FolderKanban, staffOnly: true },
   { to: "/crm", label: "CRM", icon: BriefcaseBusiness, staffOnly: true },
   ...(OUTLOOK_INTEGRATIONS_ENABLED
     ? [
@@ -204,6 +215,9 @@ const TEAM_NAV: NavItem[] = [
   { to: "/approvals", label: "Approvals", icon: CheckSquare, staffOnly: true },
   { to: "/vision-studio", label: "Vision Studio", icon: Sparkles, staffOnly: true },
 ];
+
+const ADMIN_SECTION_PATHS = ["/projects", "/crm", "/vision-studio", "/templates", "/payments"];
+const ADMIN_SECTION_LABELS: Record<string, string> = { "/projects": "My Projects", "/templates": "Documents" };
 
 const MEDIA_MANAGER_CLIENT_NAV = CLIENT_NAV.filter(
   (item) => item.hash !== "invoices" && item.to !== "/feedback" && item.to !== "/settings",
@@ -331,9 +345,14 @@ function Shell({ children }: { children: ReactNode }) {
   const isMediaManager = isTeamMember && user?.staffType === "media_manager";
   const isCrew = isTeamMember && user?.staffType === "crew";
   const isSales = isTeamMember && !isMediaManager && !isCrew;
+  const allowsRoute = (to: string) => isWorkspaceNavigationAllowed(user, to);
+  const canViewFinancials = isStaff || canViewClientFinancials(activeWorkspace?.role);
+  const allowsNavSection = ({ to, hash }: NavItem) =>
+    canViewFinancials || to !== "/home" || !hash || !CLIENT_FINANCIAL_SECTIONS.has(hash);
 
   const filterByFeature = (items: NavItem[]) =>
     items.filter((i) => {
+      if (!allowsRoute(i.to)) return false;
       if (i.ownerOnly) return isOwner;
       if (i.mediaOnly) return isOwner || isCrew;
       if (i.staffOnly) return isStaff;
@@ -350,6 +369,7 @@ function Shell({ children }: { children: ReactNode }) {
   const isPublicOs = !isStaff && activeWorkspace?.data_source === "os_data";
   const publicPaymentRequired =
     isPublicOs && !permsLoading && !publicSubscriptionActive(subscription);
+  const billingNav: NavItem[] = [{ to: "/settings", label: "Billing", icon: Settings }];
 
   useEffect(() => {
     if (isWeddingClient && !WEDDING_ALLOWED_PATHS.includes(pathname)) {
@@ -363,12 +383,14 @@ function Shell({ children }: { children: ReactNode }) {
     }
   }, [navigate, pathname, publicPaymentRequired]);
 
-  const baseClientNav = isCrew
+  const baseClientNav = publicPaymentRequired
+    ? billingNav
+    : isCrew
     ? CLIENT_NAV.filter(
         (item) => ["/my-agent", "/deliveries", "/content", "/calendar"].includes(item.to) && !item.hash,
       )
     : isSales
-      ? TEAM_NAV.slice(0, 1)
+      ? filterByFeature(TEAM_NAV.slice(0, 2))
       : isMediaManager
         ? filterByFeature(MEDIA_MANAGER_CLIENT_NAV)
         : isPublicOs
@@ -388,24 +410,35 @@ function Shell({ children }: { children: ReactNode }) {
     !isStaff && !isWeddingClient && !isPublicOs && !!activeWorkspace?.id,
   );
   const hasClientProjects = (clientProjects.data?.projects.length ?? 0) > 0;
-  const clientNav =
+  const clientNav = (
     hasClientProjects && !isStaff && !isWeddingClient
       ? [
           baseClientNav[0],
           { to: "/my-projects", label: "Your Projects", icon: FolderKanban } as NavItem,
           ...baseClientNav.slice(1),
         ].filter(Boolean)
-      : baseClientNav;
+      : baseClientNav
+  ).filter(allowsNavSection);
 
   const staffNav = isStaff
     ? isCrew
-      ? filterByFeature(STAFF_NAV.filter((item) => item.to === "/videographer"))
+      ? filterByFeature(STAFF_NAV.filter((item) => item.to === "/videographer" || item.to === "/projects"))
       : filterByFeature(STAFF_NAV)
     : [];
-  const mobileNav = isCrew
+  const distinctStaffNav = staffNav.filter((item) =>
+    !clientNav.some((clientItem) => clientItem.to === item.to && clientItem.hash === item.hash),
+  );
+  const adminSection = isOwner
+    ? ADMIN_SECTION_PATHS.flatMap((path) => staffNav.filter((item) => item.to === path)
+        .map((item) => ({ ...item, label: ADMIN_SECTION_LABELS[path] ?? item.label })))
+    : [];
+  const inAdminSection = adminSection.some((item) => item.to === pathname);
+  const mobileNav = publicPaymentRequired
+    ? billingNav
+    : isCrew
     ? filterByFeature([
         { to: "/my-agent", label: "My Agent", icon: Sparkles, feature: "can_use_ai_tools" },
-        ...STAFF_NAV.filter((item) => item.to === "/videographer"),
+        ...STAFF_NAV.filter((item) => item.to === "/videographer" || item.to === "/projects"),
       ])
     : isSales
       ? TEAM_NAV
@@ -420,11 +453,12 @@ function Shell({ children }: { children: ReactNode }) {
             : isLayer1
               ? LAYER1_MOBILE_NAV
               : filterByFeature(MOBILE_NAV);
-  const mobilePrimaryNav = mobileNav.filter((item) => item.label !== "More").slice(0, 4);
+  const mobilePrimaryNav = mobileNav.filter((item) => item.label !== "More" && allowsRoute(item.to) && allowsNavSection(item)).slice(0, 4);
   const showCreateFab =
+    !publicPaymentRequired &&
     !isWeddingClient &&
     !isLayer1 &&
-    !isCrew &&
+    allowsRoute("/create") &&
     (isStaff
       ? can("can_create_content")
       : !permsLoading && visibility("can_create_content") !== "hidden");
@@ -454,7 +488,7 @@ function Shell({ children }: { children: ReactNode }) {
   const guideDestinations = (() => {
     const available = [
       ...nav.filter((item) => !item.feature || can(item.feature)),
-      ...(!isStaff && !isWeddingClient
+      ...(!isStaff && !isWeddingClient && canViewFinancials
         ? [{ to: "/home", hash: "contracts", label: "Contracts" } as NavItem]
         : []),
     ];
@@ -498,8 +532,10 @@ function Shell({ children }: { children: ReactNode }) {
   return (
     <div
       className="ocean-dashboard waveos-app-shell min-h-screen overflow-x-clip bg-background text-foreground"
-      style={workspaceThemeStyle(branding.data?.accentColor)}
-      data-workspace-color-customized={branding.data?.hasSavedAccent ? "true" : "false"}
+      style={isWeddingClient
+        ? workspaceThemeStyle(branding.data?.accentColor)
+        : { "--waveos-water-flow": branding.data?.hasSavedAccent ? branding.data.accentColor : undefined } as React.CSSProperties}
+      data-workspace-color-customized={isWeddingClient && branding.data?.hasSavedAccent ? "true" : "false"}
     >
       {/* Sidebar — desktop */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-cyan-200/10 bg-[#031326]/95 shadow-[16px_0_50px_rgba(0,5,18,.18)] backdrop-blur-xl lg:flex">
@@ -508,13 +544,19 @@ function Shell({ children }: { children: ReactNode }) {
         </div>
         <WorkspaceSwitcher />
         <nav className="mt-2 flex-1 overflow-y-auto px-3 pb-6">
+          {inAdminSection && (
+            <div aria-label="Admin navigation" className="mb-6">
+              <p className="mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">Admin</p>
+              <NavGroup items={adminSection} />
+            </div>
+          )}
           <NavGroup items={clientNav} />
           {isStaff && (
             <>
               <div className="mt-6 mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
                 Dream Wave Media
               </div>
-              <NavGroup items={staffNav.filter((item) => item.to !== "/saas-dashboard")} />
+              <NavGroup items={distinctStaffNav.filter((item) => item.to !== "/saas-dashboard" && (!inAdminSection || !ADMIN_SECTION_PATHS.includes(item.to)))} />
               {isOwner && (
                 <>
                   <div className="mt-6 mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
@@ -534,7 +576,7 @@ function Shell({ children }: { children: ReactNode }) {
         data-global-mobile-header
         className="mobile-classic-header sticky top-0 z-30 w-full max-w-[100dvw] border-b border-cyan-200/10 bg-[#04172b]/90 backdrop-blur-xl lg:hidden"
       >
-        <div className="flex h-[calc(4rem+env(safe-area-inset-top))] min-w-0 items-center justify-between gap-2 px-3 pb-3 pt-[calc(env(safe-area-inset-top)+0.5rem)]">
+        <div className="flex h-[var(--waveos-mobile-header-height)] min-w-0 items-center justify-between gap-2 px-3 pt-[env(safe-area-inset-top)]">
           <WaveLogo compact className="min-w-0" />
           <div className="flex shrink-0 items-center gap-1">
             <NotificationsBell />
@@ -562,7 +604,7 @@ function Shell({ children }: { children: ReactNode }) {
               <WaveLogo />
               <button
                 onClick={() => setMobileOpen(false)}
-                className="rounded-lg p-1.5 text-muted-foreground hover:text-foreground"
+                className="inline-flex size-11 items-center justify-center rounded-lg text-muted-foreground hover:text-foreground"
                 aria-label="Close menu"
               >
                 <X className="h-5 w-5" />
@@ -580,7 +622,7 @@ function Shell({ children }: { children: ReactNode }) {
                 </div>
               )}
             </div>
-            <UserFooter />
+            <UserFooter onExitClientView={() => setMobileOpen(false)} />
           </div>
         </div>
       )}
@@ -593,7 +635,7 @@ function Shell({ children }: { children: ReactNode }) {
         <AccountStatusBanner />
         <div
           className={cn(
-            "mx-auto min-w-0 px-3 pb-[calc(7rem+env(safe-area-inset-bottom))] pt-4 sm:px-6 lg:pt-8 lg:pb-10",
+            "waveos-route-content mx-auto min-w-0 px-3 pb-[calc(4.5rem+env(safe-area-inset-bottom))] pt-3 sm:px-6 sm:pt-4 lg:pt-8 lg:pb-10",
             useWideCanvas ? "max-w-none lg:px-8 xl:px-10" : "max-w-7xl lg:px-10",
           )}
         >
@@ -642,7 +684,7 @@ function Shell({ children }: { children: ReactNode }) {
         </div>
       </main>
 
-      {createSheetOpen && (
+      {createSheetOpen && showCreateFab && (
         <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-label="Create">
           <div
             className="absolute inset-0 bg-background/70 backdrop-blur"
@@ -683,11 +725,12 @@ function Shell({ children }: { children: ReactNode }) {
                   show: can("can_use_campaign_manager"),
                 },
               ]
-                .filter((a) => a.show)
+                .filter((a) => a.show && allowsRoute(a.to))
                 .map(({ to, label, icon: Icon }) => (
                   <Link
                     key={to}
                     to={to}
+                    data-button-press
                     className="flex min-h-14 items-center gap-3 rounded-2xl border border-border bg-elevated px-3 text-sm font-medium text-foreground"
                   >
                     <Icon className="h-5 w-5 text-primary" />
@@ -700,7 +743,7 @@ function Shell({ children }: { children: ReactNode }) {
       )}
 
       {/* Mobile bottom nav */}
-      <nav className="mobile-classic-nav fixed inset-x-0 bottom-0 z-30 flex max-w-[100dvw] items-end justify-around rounded-t-3xl border-t border-cyan-200/10 bg-[#04172b]/92 px-1 pb-[max(.35rem,env(safe-area-inset-bottom))] pt-1.5 shadow-[var(--shadow-elevated)] backdrop-blur-xl lg:hidden">
+      <nav aria-label="Primary mobile navigation" className="mobile-classic-nav fixed inset-x-0 bottom-0 z-30 flex max-w-[100dvw] items-end justify-around rounded-t-2xl border-t border-cyan-200/10 bg-[#04172b]/92 px-1 pb-[max(.25rem,env(safe-area-inset-bottom))] pt-1 shadow-[var(--shadow-elevated)] backdrop-blur-xl lg:hidden">
         {(showCreateFab ? barNav.slice(0, 2) : barNav).map((item) => (
           <MobileNavLink key={`${item.to}#${item.hash ?? ""}`} item={item} />
         ))}
@@ -710,10 +753,10 @@ function Shell({ children }: { children: ReactNode }) {
               type="button"
               onClick={() => setCreateSheetOpen(true)}
               aria-label="Create"
-              className="-mt-6 flex flex-1 flex-col items-center justify-start"
+              className="-mt-3 flex min-w-0 flex-1 flex-col items-center justify-start"
             >
-              <span className="flex h-14 w-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[var(--shadow-elevated)] ring-4 ring-background">
-                <Plus className="h-7 w-7" strokeWidth={2.5} />
+              <span className="flex size-12 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-[var(--shadow-elevated)] ring-2 ring-background">
+                <Plus className="size-6" strokeWidth={2.5} />
               </span>
             </button>
             {barNav.slice(2, 3).map((item) => (
@@ -721,15 +764,15 @@ function Shell({ children }: { children: ReactNode }) {
             ))}
           </>
         )}
-        <button
+        {!publicPaymentRequired && <button
           type="button"
           onClick={() => setMobileOpen(true)}
-          className="flex min-h-14 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1.5 py-2 text-[10px] font-semibold text-muted-foreground"
+          className="flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] leading-tight font-semibold text-muted-foreground"
           aria-label="Open all navigation"
         >
-          <Menu className="h-5 w-5" />
+          <Menu className="size-[18px]" />
           More
-        </button>
+        </button>}
       </nav>
     </div>
   );
@@ -775,18 +818,21 @@ function ManagedClientBanner() {
 }
 
 function NavGroup({ items, className }: { items: NavItem[]; className?: string }) {
-  const pathname = useRouterState({ select: (r) => r.location.pathname });
+  const location = useRouterState({ select: (r) => r.location });
   const { can, isLoading } = usePermissions();
   return (
     <ul className={cn("space-y-0.5", className)}>
       {items.map((item) => {
-        const active = pathname === item.to || pathname.startsWith(item.to + "/");
+        const active = isCurrentNavItem(item, location);
         const Icon = item.icon;
         return (
           <li key={`${item.to}#${item.hash ?? ""}`}>
             <Link
               to={item.to}
               hash={item.hash}
+              activeOptions={{ includeHash: true }}
+              aria-current={active ? (item.hash ? "location" : "page") : undefined}
+              data-button-press
               className={cn(
                 "group flex min-h-12 items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all",
                 active
@@ -841,21 +887,17 @@ const MOBILE_PERSONAL_PATHS = new Set([
   "/deliveries",
 ]);
 const MOBILE_BUSINESS_PATHS = new Set([
+  ...ADMIN_SECTION_PATHS,
   "/clients",
-  "/projects",
-  "/crm",
-  "/payments",
-  "/templates",
   "/catalog",
   "/videographer",
-  "/vision-studio",
   "/admin",
   "/tools",
 ]);
 const MOBILE_OS_PATHS = new Set(["/os-data", "/saas-dashboard"]);
 
 function MobileAdminNav({ items, onNavigate }: { items: NavItem[]; onNavigate: () => void }) {
-  const pathname = useRouterState({ select: (r) => r.location.pathname });
+  const location = useRouterState({ select: (r) => r.location });
   const [openGroups, setOpenGroups] = useState(() => new Set(["Personal", "Business"]));
   const orderedItems = (paths: Set<string>) =>
     [...paths].flatMap((path) => items.filter((item) => !item.hash && item.to === path));
@@ -908,11 +950,11 @@ function MobileAdminNav({ items, onNavigate }: { items: NavItem[]; onNavigate: (
                 className="space-y-0.5 border-t border-cyan-200/10 p-1.5"
               >
                 {group.items.map((item) => {
-                  const active =
-                    !item.hash && (pathname === item.to || pathname.startsWith(item.to + "/"));
+                  const active = isCurrentNavItem(item, location);
                   const Icon = item.icon;
                   const labels: Record<string, string> = {
-                    "/social": "Social Accounts",
+                    ...ADMIN_SECTION_LABELS,
+                    "/social": "Social Media",
                     "/analytics": "Analytics",
                     "/competitive-intelligence": "Competitive Intelligence",
                     "/content": "Content",
@@ -925,9 +967,12 @@ function MobileAdminNav({ items, onNavigate }: { items: NavItem[]; onNavigate: (
                       <Link
                         to={item.to}
                         hash={item.hash}
+                        activeOptions={{ includeHash: true }}
+                        aria-current={active ? (item.hash ? "location" : "page") : undefined}
                         onClick={onNavigate}
+                        data-button-press
                         className={cn(
-                          "grid min-h-10 min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium leading-tight transition-colors",
+                          "grid min-h-11 min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-2 rounded-lg px-2 py-1 text-xs font-medium leading-tight transition-colors",
                           active
                             ? "bg-primary/12 text-foreground ring-1 ring-inset ring-primary/30"
                             : "text-muted-foreground hover:bg-surface/60 hover:text-foreground",
@@ -949,19 +994,22 @@ function MobileAdminNav({ items, onNavigate }: { items: NavItem[]; onNavigate: (
 }
 
 function MobileNavLink({ item }: { item: NavItem }) {
-  const pathname = useRouterState({ select: (r) => r.location.pathname });
-  const active = pathname === item.to || pathname.startsWith(item.to + "/");
+  const location = useRouterState({ select: (r) => r.location });
+  const active = isCurrentNavItem(item, location);
   const Icon = item.icon;
   return (
     <Link
       to={item.to}
       hash={item.hash}
+      activeOptions={{ includeHash: true }}
+      aria-current={active ? (item.hash ? "location" : "page") : undefined}
+      data-button-press
       className={cn(
-        "flex min-h-14 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-1.5 py-2 text-[10px] font-semibold",
+        "flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-center text-[11px] leading-tight font-semibold",
         active ? "text-primary" : "text-muted-foreground",
       )}
     >
-      <Icon className="h-5 w-5" />
+      <Icon className="size-[18px] shrink-0" />
       {item.label}
     </Link>
   );
@@ -1030,7 +1078,7 @@ function WorkspaceSwitcher() {
   );
 }
 
-function UserFooter() {
+function UserFooter({ onExitClientView }: { onExitClientView?: () => void }) {
   const { data: user } = useCurrentUser();
   const { activeWorkspace, setActiveWorkspaceId } = useWorkspace();
   const impersonate = useImpersonateClient();
@@ -1042,6 +1090,7 @@ function UserFooter() {
     impersonate.disable();
     setActiveWorkspaceId("11111111-1111-1111-1111-111111111111");
     qc.clear();
+    onExitClientView?.();
     toast.success("Returned to staff view");
     navigate({ to: "/clients", replace: true });
   }

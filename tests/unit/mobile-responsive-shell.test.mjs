@@ -20,18 +20,20 @@ test("mobile chrome fits narrow safe-area viewports without covering top control
   const notifications = read("src/components/app/notifications-bell.tsx");
   const previewBanner = read("src/components/app/impersonation-banner.tsx");
   const studio = read("src/routes/_authenticated/creative-studio.tsx");
+  const styles = read("src/styles.css");
 
   assert.match(shell, /max-w-\[100dvw\]/);
-  assert.match(shell, /h-\[calc\(4rem\+env\(safe-area-inset-top\)\)\]/);
+  assert.match(shell, /h-\[var\(--waveos-mobile-header-height\)\]/);
+  assert.match(styles, /--waveos-mobile-header-height: calc\(3\.375rem \+ env\(safe-area-inset-top\)\)/);
   assert.match(shell, /mobile-classic-header sticky top-0 z-30/);
   assert.match(shell, /fixed inset-0 z-50 lg:hidden/);
   assert.match(notifications, /-right-\[3\.25rem\][\s\S]*calc\(100vw-1rem\)/);
   assert.doesNotMatch(previewBanner, /className="sticky top-0 z-30/);
   assert.match(previewBanner, /sm:sticky sm:top-0 sm:z-30/);
-  assert.match(studio, /top-\[calc\(4rem\+env\(safe-area-inset-top\)\)\]/);
+  assert.match(studio, /top-\[var\(--waveos-mobile-header-height\)\]/);
 });
 
-test("saved workspace colors theme both responsive experiences without changing their layouts", () => {
+test("saved workspace colors customize the water glow in both responsive layouts", () => {
   const shell = read("src/components/app/app-shell.tsx");
   const branding = read("src/hooks/use-workspace-branding.ts");
   const styles = read("src/styles.css");
@@ -41,8 +43,9 @@ test("saved workspace colors theme both responsive experiences without changing 
   assert.match(shell, /workspaceThemeStyle\(branding\.data\?\.accentColor\)/);
   assert.match(branding, /hasSavedAccent: typeof data\?\.accent_color === "string"/);
   assert.match(styles, /\.waveos-app-shell:not\(\[data-workspace-color-customized="true"\]\)/);
-  assert.match(styles, /color-mix\(in oklab, var\(--primary\) 32%, transparent\)/);
-  assert.match(styles, /\.ocean-dashboard[\s\S]*var\(--primary\)/);
-  assert.match(settings, /Personalize[\s\S]*color palette on web and mobile/);
-  assert.match(settings, /Dashboard[\s\S]*structure, navigation, and features stay unchanged/);
+  assert.match(shell, /"--waveos-water-flow": branding\.data\?\.hasSavedAccent/);
+  assert.match(styles, /color-mix\(in oklab, var\(--waveos-water-flow, var\(--primary\)\) 32%, transparent\)/);
+  assert.match(styles, /\.ocean-dashboard\s*\{[\s\S]*?var\(--waveos-water-flow, var\(--primary\)\)/);
+  assert.match(settings, /Water glow color/);
+  assert.match(settings, /Water glow preview/);
 });

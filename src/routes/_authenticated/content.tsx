@@ -76,9 +76,10 @@ function ContentLibrary() {
 
   const allTags = useMemo(() => {
     const s = new Set<string>();
+    if (tag) s.add(tag);
     (assetsQ.data ?? []).forEach((a) => a.tags.forEach((t) => s.add(t)));
     return Array.from(s).sort();
-  }, [assetsQ.data]);
+  }, [assetsQ.data, tag]);
 
   if (!activeWorkspace) {
     return (
@@ -285,6 +286,7 @@ function ContentLibrary() {
             />
             {allTags.length > 0 && (
               <select
+                aria-label="Filter by tag"
                 value={tag ?? ""}
                 onChange={(e) => setTag(e.target.value || null)}
                 className="rounded-lg border border-input bg-surface/60 px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/40"
@@ -418,6 +420,7 @@ function FolderRow({
   return (
     <button
       onClick={onClick}
+      aria-pressed={active}
       className={cn(
         "flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm transition-colors",
         active
@@ -446,6 +449,7 @@ function SegmentedFilter({
         <button
           key={o.value}
           onClick={() => onChange(o.value)}
+          aria-pressed={value === o.value}
           className={cn(
             "px-3 py-2 text-xs font-medium transition-colors",
             value === o.value
@@ -571,6 +575,7 @@ function NewFolderModal({
       >
         <input
           autoFocus
+          aria-label="Folder name"
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="e.g. Reels, Testimonials, Product photos"
@@ -665,8 +670,9 @@ function AssetPreview({
           <MetaRow label="Uploaded" value={new Date(asset.created_at).toLocaleString()} />
 
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-muted-foreground">Folder</label>
+            <label htmlFor="media-asset-folder" className="mb-1.5 block text-xs font-medium text-muted-foreground">Folder</label>
             <select
+              id="media-asset-folder"
               value={folderId ?? ""}
               onChange={(e) => setFolderId(e.target.value || null)}
               className="w-full rounded-lg border border-input bg-surface/60 px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/40"
@@ -692,6 +698,7 @@ function AssetPreview({
                   {t}
                   <button
                     onClick={() => setTags(tags.filter((x) => x !== t))}
+                    aria-label={`Remove tag ${t}`}
                     className="ml-0.5 text-muted-foreground hover:text-foreground"
                   >
                     <X className="h-3 w-3" />
@@ -734,6 +741,8 @@ function AssetPreview({
                 setSaving(true);
                 try {
                   await onSave(tags, folderId);
+                } catch {
+                  toast.error("Couldn't save media changes. Try again.");
                 } finally {
                   setSaving(false);
                 }
@@ -772,11 +781,11 @@ function ModalShell({
   wide?: boolean;
 }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center px-4 py-8" role="dialog">
+    <div className="fixed inset-0 z-50 flex items-center justify-center px-4 py-8" role="dialog" aria-label={title}>
       <div className="absolute inset-0 bg-background/70 backdrop-blur" onClick={onClose} />
       <div
         className={cn(
-          "surface-card relative w-full overflow-hidden p-6",
+          "surface-card relative max-h-[calc(100dvh-4rem)] w-full overflow-y-auto p-6",
           wide ? "max-w-4xl" : "max-w-md",
         )}
       >
@@ -784,6 +793,7 @@ function ModalShell({
           <h2 className="truncate text-base font-semibold text-foreground">{title}</h2>
           <button
             onClick={onClose}
+            aria-label="Close"
             className="rounded-lg p-1.5 text-muted-foreground hover:bg-elevated hover:text-foreground"
           >
             <X className="h-4 w-4" />

@@ -109,6 +109,7 @@ export const getZernioAnalytics = createServerFn({ method: "POST" })
       lastSuccessAt: null as string | null,
       accounts: 0,
     };
+    let connectedAccountIds: string[] = [];
     try {
       const response = await zernioRequest<{
         accounts?: Array<{
@@ -124,6 +125,9 @@ export const getZernioAnalytics = createServerFn({ method: "POST" })
           profile.profile_id,
       );
       sync.accounts = accounts.length;
+      connectedAccountIds = accounts.flatMap((account) =>
+        account._id && account.isActive !== false && !account.needsReconnection ? [account._id] : [],
+      ).sort();
       if (!accounts.length) {
         sync.state = "not_synced";
         sync.message = "No accounts resolve to this provider profile. Check Social Media accounts.";
@@ -260,6 +264,8 @@ export const getZernioAnalytics = createServerFn({ method: "POST" })
               availableRangeStart?: string;
               availableRangeEnd?: string;
               dailyRecords?: number;
+              accountSignature?: string;
+              state?: string;
             }
           | undefined;
         historicalRangeStart = previousBackfill?.availableRangeStart ?? null;
@@ -271,9 +277,15 @@ export const getZernioAnalytics = createServerFn({ method: "POST" })
         const previousAttempt = previousBackfill?.attemptedAt
           ? Date.parse(previousBackfill.attemptedAt)
           : Number.NaN;
-        const backfillRetryDue =
-          !Number.isFinite(previousAttempt) || Date.now() - previousAttempt >= 24 * 60 * 60 * 1000;
-        if (!previousBackfill?.completedAt && backfillRetryDue) {
+        const accountBytes = new Uint8Array(await crypto.subtle.digest(
+          "SHA-256", new TextEncoder().encode(connectedAccountIds.join(",")),
+        ));
+        const accountSignature = Array.from(accountBytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+        const sameAccountSet = previousBackfill?.accountSignature === accountSignature;
+        const backfillRetryDue = !Number.isFinite(previousAttempt) ||
+          Date.now() - previousAttempt >= 24 * 60 * 60 * 1000 ||
+          !sameAccountSet;
+        if (connectedAccountIds.length && (data.refresh || backfillRetryDue)) {
           type DashboardDaily = {
             date?: string;
             impressions?: number;
@@ -304,6 +316,7 @@ export const getZernioAnalytics = createServerFn({ method: "POST" })
           const windows = [{ fromDate: newestStart, toDate: newestEnd }];
 
           const dashboardResults: DashboardPayload[] = [];
+          let backfillState = "no_dated_data";
           for (const window of windows) {
             try {
               const params = new URLSearchParams({
@@ -318,20 +331,20 @@ export const getZernioAnalytics = createServerFn({ method: "POST" })
               );
             } catch (reason) {
               const failure = classifyAnalyticsError(reason);
+              backfillState = failure.availability;
               if (!["unsupported", "permission_missing"].includes(failure.availability))
                 throw reason;
             }
           }
 
-          const allDaily = dashboardResults
-            .flatMap((result) => result.daily ?? [])
-            .filter((row) => typeof row.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.date))
-            .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+          const allDaily = Array.from(new Map(
+            dashboardResults.flatMap((result) => result.daily ?? [])
+              .filter((row) => typeof row.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.date) &&
+                row.date >= newestStart && row.date <= newestEnd)
+              .map((row) => [row.date, row]),
+          ).values()).sort((a, b) => String(a.date).localeCompare(String(b.date)));
 
-          // A single daily record cannot produce a trend and would be inserted
-          // again on the next retry. Persist history only once the provider has
-          // returned at least two comparable observations.
-          if (allDaily.length >= 2) {
+          if (allDaily.length) {
             const capturedAt = now;
             const backfillRows = allDaily.flatMap((row) => {
               const values: Array<[string, number | undefined]> = [
@@ -342,8 +355,8 @@ export const getZernioAnalytics = createServerFn({ method: "POST" })
                 ["followers_gained", row.followersGained],
               ];
               return values.flatMap(([metricKey, rawValue]) => {
-                const value = Number(rawValue);
-                if (!Number.isFinite(value) || value < 0) return [];
+                if (typeof rawValue !== "number" || !Number.isFinite(rawValue) || rawValue < 0) return [];
+                const value = rawValue;
                 return [
                   {
                     workspace_id: data.workspaceId,
@@ -360,20 +373,31 @@ export const getZernioAnalytics = createServerFn({ method: "POST" })
                     source_reference: "zernio analytics dashboard daily",
                     calculation_version: "waveos-zernio-dashboard-daily-v1",
                     evidence: {
-                      coverage: "complete",
+                      coverage: "provider_reported",
                       mode: "combined",
                       historicalBackfill: true,
+                      accountSignature,
                     },
                   },
                 ];
               });
             });
 
-            // Keep inserts comfortably below request-size limits.
+            // A date and metric get one dashboard row per account set.
+            // Retrying a partial write updates completed chunks without duplicates.
             for (let index = 0; index < backfillRows.length; index += 500) {
+              const batch = await Promise.all(backfillRows.slice(index, index + 500).map(async (row) => {
+                const identity = JSON.stringify([row.profile_id, accountSignature, row.metric_key, row.range_start]);
+                const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity)));
+                hash[6] = (hash[6] & 15) | 128;
+                hash[8] = (hash[8] & 63) | 128;
+                const hex = Array.from(hash.slice(0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
+                const id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+                return { ...row, id };
+              }));
               const saved = await supabaseAdmin
                 .from("social_intelligence_snapshots" as never)
-                .insert(backfillRows.slice(index, index + 500) as never);
+                .upsert(batch as never, { onConflict: "id" });
               if (saved.error) throw saved.error;
             }
 
@@ -391,6 +415,8 @@ export const getZernioAnalytics = createServerFn({ method: "POST" })
               historicalBackfill: {
                 attemptedAt: now,
                 completedAt: now,
+                accountSignature,
+                state: backfillRows.length ? "available" : "no_dated_data",
                 requestedRangeStart: newestStart,
                 requestedRangeEnd: newestEnd,
                 availableRangeStart: historicalRangeStart,
@@ -416,11 +442,14 @@ export const getZernioAnalytics = createServerFn({ method: "POST" })
               historicalBackfill: {
                 ...previousBackfill,
                 attemptedAt: now,
+                accountSignature,
+                state: backfillState,
                 requestedRangeStart: newestStart,
                 requestedRangeEnd: newestEnd,
-                availableRangeStart: previousBackfill?.availableRangeStart ?? null,
-                availableRangeEnd: previousBackfill?.availableRangeEnd ?? null,
-                dailyRecords: Math.max(previousBackfill?.dailyRecords ?? 0, allDaily.length),
+                availableRangeStart: sameAccountSet ? previousBackfill?.availableRangeStart ?? null : null,
+                availableRangeEnd: sameAccountSet ? previousBackfill?.availableRangeEnd ?? null : null,
+                dailyRecords: sameAccountSet ? previousBackfill?.dailyRecords ?? 0 : 0,
+                ...(!sameAccountSet ? { topPosts: [], dataAsOf: null } : {}),
               },
             };
             const metadataUpdate = await supabaseAdmin
@@ -429,6 +458,9 @@ export const getZernioAnalytics = createServerFn({ method: "POST" })
               .eq("workspace_id", data.workspaceId);
             if (metadataUpdate.error) throw metadataUpdate.error;
             intelligenceProfile.metadata = metadata;
+            historicalRangeStart = metadata.historicalBackfill.availableRangeStart;
+            historicalRangeEnd = metadata.historicalBackfill.availableRangeEnd;
+            historicalRecordCount = metadata.historicalBackfill.dailyRecords;
           }
         }
 
@@ -605,6 +637,8 @@ export const getSocialIntelligenceProfile = createServerFn({ method: "POST" })
       updated_at: string;
       metadata: {
         historicalBackfill?: {
+          accountSignature?: string;
+          state?: string;
           requestedRangeStart?: string;
           requestedRangeEnd?: string;
           availableRangeStart?: string;
@@ -640,6 +674,7 @@ export const getSocialIntelligenceProfile = createServerFn({ method: "POST" })
         .eq("profile_id", profile.id)
         .order("range_end", { ascending: false })
         .order("captured_at", { ascending: false })
+        .order("id")
         .range(start, start + pageSize - 1);
       if (schemaIsUnavailable(snapshotResult.error)) {
         return {
@@ -667,12 +702,15 @@ export const getSocialIntelligenceProfile = createServerFn({ method: "POST" })
       captured_at: string;
       source_reference: string | null;
       calculation_version: string | null;
-      evidence: { coverage?: string; mode?: string } | null;
+      evidence: { coverage?: string; mode?: string; historicalBackfill?: boolean; accountSignature?: string } | null;
     };
+    const accountSignature = profile.metadata?.historicalBackfill?.accountSignature;
     return {
       schemaAvailable: true,
       profile,
-      snapshots: (snapshotRows as Snapshot[]).map((row) => ({
+      snapshots: (snapshotRows as Snapshot[]).filter((row) =>
+        !accountSignature || !row.evidence?.historicalBackfill || row.evidence.accountSignature === accountSignature,
+      ).map((row) => ({
         ...row,
         value: row.value === null || !Number.isFinite(Number(row.value)) ? null : Number(row.value),
       })),

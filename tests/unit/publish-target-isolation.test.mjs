@@ -12,7 +12,14 @@ import {
   unexpectedTargetMessage,
 } from "../../src/lib/publish-targets.ts";
 import { toZernioPlatform } from "../../src/lib/zernio.server.ts";
-import { failureGuidance } from "../../src/lib/publish-failure-guidance.ts";
+import {
+  failureGuidance,
+  FRAMEIO_FILE_REMOVED,
+  FRAMEIO_FILE_REMOVED_GUIDANCE,
+  scheduledMediaFailureMessage,
+} from "../../src/lib/publish-failure-guidance.ts";
+import { alsoPublishStory, isStoryDestination } from "../../src/lib/post-story-destination.ts";
+import { readVideoCover } from "../../src/lib/post-video-cover.ts";
 
 const IG = { platform: "instagram", provider_account_id: "6abfc6708b07279eae20f01d" };
 const FB = { platform: "facebook", provider_account_id: "6abfca8f8ae593e3354f6197" };
@@ -22,6 +29,40 @@ const igBody = (overrides = {}) => ({
   platforms: [{ platform: "instagram", accountId: IG.provider_account_id }],
   publishNow: true,
   ...overrides,
+});
+
+test("a confirmed removed Frame.io file moves scheduled publishing to Needs attention before a send", () => {
+  const originalMetadata = { alsoPublishToStory: true, scheduledPublishFailure: FRAMEIO_FILE_REMOVED };
+  assert.equal(scheduledMediaFailureMessage("failed", originalMetadata), FRAMEIO_FILE_REMOVED_GUIDANCE);
+  assert.equal(scheduledMediaFailureMessage("scheduled", originalMetadata), null);
+  assert.equal(scheduledMediaFailureMessage("failed", { scheduledPublishFailure: "frameio_share_not_ready" }), null);
+  const publisher = readFileSync("src/lib/zernio-publish.server.ts", "utf8");
+  assert.match(publisher, /cause\.message !== FRAMEIO_FILE_REMOVED[\s\S]*?!actorUserId && isScheduledPublish[\s\S]*?status: "failed", metadata: \{ \.\.\.metadata, scheduledPublishFailure: FRAMEIO_FILE_REMOVED \}[\s\S]*?\.eq\("updated_at", item\.updated_at\)[\s\S]*?status: "publishing"/);
+});
+
+test("Story is an explicit opt-in and its own request targets the same account", () => {
+  assert.equal(alsoPublishStory({ alsoPublishToStory: true }), true);
+  assert.equal(alsoPublishStory({ alsoPublishToStory: "true" }), false);
+  const story = igBody({
+    content: "",
+    platforms: [{ ...igBody().platforms[0], platformSpecificData: { contentType: "story" } }],
+  });
+  assert.equal(isStoryDestination(story), true);
+  assert.equal(isStoryDestination(igBody()), false);
+  assert.deepEqual(
+    assertSingleTargetRequest({ variantPlatform: "instagram", requestBody: igBody(), connection: IG }),
+    assertSingleTargetRequest({ variantPlatform: "instagram", requestBody: story, connection: IG }),
+  );
+});
+
+test("video covers retain the exact frame and never apply to replacement media or carousels", () => {
+  const frame = { videoId: "video-a", type: "frame", offsetMs: 1043 };
+  const image = { videoId: "video-a", type: "image", assetId: "00000000-0000-4000-8000-000000000001" };
+  assert.deepEqual(readVideoCover({ videoCover: frame }, ["video-a"]), frame);
+  assert.deepEqual(readVideoCover({ videoCover: image }, ["video-a"]), image);
+  assert.equal(readVideoCover({ videoCover: frame }, ["video-a", "slide"]), null);
+  assert.equal(readVideoCover({ videoCover: image }, ["replacement"]), null);
+  assert.equal(readVideoCover({ videoCover: { ...frame, offsetMs: -1 } }, ["video-a"]), null);
 });
 
 test("platform mapping matches the Zernio publisher", () => {
@@ -214,7 +255,7 @@ test("editor publishes the saved selection it showed and shows the destination a
   );
   assert.match(
     editor,
-    /publishFn\(\{\s*data: \{ contentId: id, allowDuplicate, expectedPlatforms \},?\s*\}\)/,
+    /publishFn\(\{\s*data: \{ contentId: id, allowDuplicate, expectedPlatforms, expectedAlsoStory \},?\s*\}\)/,
   );
   // Both the desktop Post now and mobile Publish have the destination block before them.
   const desktop = editor.indexOf("<PublishDestinations title={destinationTitle}");

@@ -45,7 +45,7 @@ import { useWorkspace } from "@/components/app/workspace-context";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useWorkflowDraft } from "@/hooks/use-workflow-draft";
-import { getMediaPreviewUrl, useMediaAssets, useUploadAsset } from "@/hooks/use-media";
+import { getMediaPreviewUrl, useMediaAssets, useUploadAsset, type MediaAsset } from "@/hooks/use-media";
 import { useWorkspaceBranding, workspacePalette } from "@/hooks/use-workspace-branding";
 import { supabase } from "@/integrations/supabase/client";
 import { cn } from "@/lib/utils";
@@ -552,8 +552,8 @@ function CreativeStudioPage() {
     setSelectedId(element.id);
   }
 
-  async function addImage(assetId: string, options?: { photoEditor?: boolean }) {
-    const asset = mediaAssets.data?.find((candidate) => candidate.id === assetId);
+  async function addImage(assetId: string, options?: { photoEditor?: boolean; uploadedAsset?: MediaAsset }) {
+    const asset = options?.uploadedAsset ?? mediaAssets.data?.find((candidate) => candidate.id === assetId);
     let loadedImage: HTMLImageElement;
     try {
       const url =
@@ -565,14 +565,14 @@ function CreativeStudioPage() {
       toast.error(
         "This photo cannot be loaded for editing. The existing design is unchanged. Try another image or reconnect its media source.",
       );
-      return;
+      return false;
     }
     if (replaceId) {
       changeDocument((current) => replaceStudioMedia(current, replaceId, { assetId }));
       setSelectedId(replaceId);
       setReplaceId(null);
       setMobileTool(null);
-      return;
+      return true;
     }
     const selectedBackground = mediaSlots.find(
       (item) => item.layer.id === selectedId && item.role === "background",
@@ -583,7 +583,7 @@ function CreativeStudioPage() {
       );
       setSelectedId(selectedBackground.layer.id);
       setMobileTool(null);
-      return;
+      return true;
     }
     const sourceWidth = asset?.width ?? loadedImage.naturalWidth ?? 800;
     const sourceHeight = asset?.height ?? loadedImage.naturalHeight ?? 800;
@@ -631,6 +631,7 @@ function CreativeStudioPage() {
     setSelectedId(element.id);
     setMobileStarted(true);
     setMobileTool(null);
+    return true;
   }
   useEffect(() => {
     if (
@@ -764,11 +765,9 @@ function CreativeStudioPage() {
         folderId: null,
         tags: ["creative-studio"],
       });
-      const url = await getMediaPreviewUrl(asset, 60 * 60 * 6);
-      if (!url) throw new Error("The uploaded image does not have a preview URL.");
-      setAssetUrls((current) => ({ ...current, [asset.id]: url }));
-      await addImage(asset.id);
-      toast.success("Image uploaded to the Media Library and added to this design.");
+      if (await addImage(asset.id, { uploadedAsset: asset })) {
+        toast.success("Image uploaded to the Media Library and added to this design.");
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Image could not be uploaded.");
     } finally {
@@ -1311,7 +1310,7 @@ function CreativeStudioPage() {
         </div>
       )}
       {mobileStarted && (
-        <header className="studio-focus-header sticky top-[calc(4rem+env(safe-area-inset-top))] z-20 flex min-w-0 items-center gap-1 border-b border-border bg-background py-2 sm:hidden">
+        <header className="studio-focus-header sticky top-[var(--waveos-mobile-header-height)] z-20 flex min-w-0 items-center gap-1 border-b border-border bg-background py-2 sm:hidden">
           <Button
             size="icon"
             variant="ghost"

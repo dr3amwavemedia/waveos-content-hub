@@ -35,6 +35,7 @@ import { useContentItems } from "@/hooks/use-content";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useProductionCalendar } from "@/hooks/use-production-calendar";
 import { useCurrentUser } from "@/hooks/use-waveos";
+import { isWorkspaceNavigationAllowed } from "@/lib/staff-route-access";
 import {
   combineAnalyticsMetric,
   deriveEngagements,
@@ -122,7 +123,9 @@ export function OceanIntelligenceDashboard() {
   const analyticsFn = useServerFn(getZernioAnalytics);
   const intelligenceFn = useServerFn(getSocialIntelligenceProfile);
   const healthFn = useServerFn(getAdminOperationalHealth);
-  const canSeeAnalytics = can("can_view_analytics_checkup");
+  const allowsRoute = (to: string) => isWorkspaceNavigationAllowed(user, to);
+  const canSeeAnalytics = can("can_view_analytics_checkup") && allowsRoute("/analytics");
+  const canPlanShoot = Boolean(user?.isStaff && allowsRoute("/videographer"));
   const isOwner = user?.isDreamWaveOwner === true;
 
   const analytics = useQuery({
@@ -149,7 +152,7 @@ export function OceanIntelligenceDashboard() {
   const items = content.data ?? [];
   const shootItems = shoots.data ?? [];
   const workload = oceanWorkload(items, shootItems, now);
-  const timeline = buildOceanTimeline(items, shootItems, now);
+  const timeline = buildOceanTimeline(items, shootItems, now).filter((item) => allowsRoute(item.to));
   const portfolio = authorizedPortfolio(workspaces, activeWorkspace?.id);
   const sources = (analytics.data?.sources ?? []) as AnalyticsSource[];
   const history = ((intelligence.data?.snapshots ?? []) as HistoryObservation[]).filter(
@@ -196,7 +199,7 @@ export function OceanIntelligenceDashboard() {
               label="Content"
               value={workloadUnavailable ? null : workload.content}
               hint="active workflow"
-              to="/content"
+              to={allowsRoute("/content") ? "/content" : undefined}
               color="#2de8dd"
               loading={content.isPending}
             />
@@ -205,7 +208,7 @@ export function OceanIntelligenceDashboard() {
               label="Shoots"
               value={shoots.isError ? null : workload.shoots}
               hint="today"
-              to={user?.isStaff ? "/videographer" : "/calendar"}
+              to={canPlanShoot ? "/videographer" : allowsRoute("/calendar") ? "/calendar" : undefined}
               color="#42c8ff"
               loading={shoots.isPending}
             />
@@ -214,7 +217,7 @@ export function OceanIntelligenceDashboard() {
               label="Approvals"
               value={workloadUnavailable ? null : workload.approvals}
               hint="awaiting review"
-              to="/approvals"
+              to={allowsRoute("/approvals") ? "/approvals" : undefined}
               color="#a884ff"
               loading={content.isPending}
             />
@@ -223,7 +226,7 @@ export function OceanIntelligenceDashboard() {
               label="Publishing"
               value={workloadUnavailable ? null : workload.publishing}
               hint="scheduled or sending"
-              to="/calendar"
+              to={allowsRoute("/calendar") ? "/calendar" : undefined}
               color="#45b9ff"
               loading={content.isPending}
             />
@@ -462,12 +465,12 @@ export function OceanIntelligenceDashboard() {
               </p>
             )}
             <div className="mt-3 flex flex-wrap gap-2 text-[11px]">
-              {can("can_use_campaign_manager") && (
+              {can("can_use_campaign_manager") && allowsRoute("/campaigns") && (
                 <Link to="/campaigns" className="ocean-chip">
                   Plan a campaign
                 </Link>
               )}
-              {user?.isStaff && (
+              {canPlanShoot && (
                 <Link to="/videographer" className="ocean-chip">
                   Create a shoot plan
                 </Link>
@@ -488,10 +491,10 @@ export function OceanIntelligenceDashboard() {
               Quick Actions
             </h2>
             <div className="mt-3 grid grid-cols-2 gap-2">
-              {can("can_create_content") && (
+              {can("can_create_content") && allowsRoute("/create") && (
                 <QuickAction to="/create" icon={PenSquare} label="Create Content" color="#2de8dd" />
               )}
-              {user?.isStaff && (
+              {canPlanShoot && (
                 <QuickAction to="/videographer" icon={Camera} label="Plan Shoot" color="#42c8ff" />
               )}
               <QuickAction
@@ -500,7 +503,7 @@ export function OceanIntelligenceDashboard() {
                 label="Review Approvals"
                 color="#a884ff"
               />
-              {can("can_view_calendar_preview") && (
+              {can("can_view_calendar_preview") && allowsRoute("/calendar") && (
                 <QuickAction to="/calendar" icon={Send} label="Schedule Publish" color="#45b9ff" />
               )}
             </div>
@@ -565,15 +568,12 @@ function WorkloadCard({
   label: string;
   value: number | null;
   hint: string;
-  to: DashboardRoute;
+  to?: DashboardRoute;
   color: string;
   loading: boolean;
 }) {
-  return (
-    <Link
-      to={to}
-      className="ocean-panel group min-w-0 p-3 transition hover:-translate-y-0.5 hover:border-cyan-200/30 sm:p-4"
-    >
+  const className = "ocean-panel group min-w-0 p-3 sm:p-4";
+  const metric = (
       <div className="flex items-start gap-3">
         <span
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border"
@@ -591,8 +591,10 @@ function WorkloadCard({
           </p>
         </div>
       </div>
-    </Link>
   );
+  return to
+    ? <Link to={to} className={className + " transition hover:-translate-y-0.5 hover:border-cyan-200/30"}>{metric}</Link>
+    : <div className={className}>{metric}</div>;
 }
 
 function QuickAction({

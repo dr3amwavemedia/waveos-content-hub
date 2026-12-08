@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, Outlet, useMatchRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   CalendarDays,
@@ -14,8 +14,13 @@ import { useCurrentUser } from "@/hooks/use-waveos";
 import { supabase } from "@/integrations/supabase/client";
 
 export const Route = createFileRoute("/_authenticated/vision-board")({
-  component: VisionBoardLibrary,
+  component: VisionBoardRoute,
 });
+
+function VisionBoardRoute() {
+  const matchRoute = useMatchRoute();
+  return matchRoute({ to: "/vision-board/$boardId" }) ? <Outlet /> : <VisionBoardLibrary />;
+}
 
 type BoardSummary = {
   id: string;

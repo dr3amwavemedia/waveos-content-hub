@@ -1,67 +1,18 @@
-import { useEffect, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Image, Loader2, Palette, Upload } from "lucide-react";
-import { toast } from "sonner";
-
-import { supabase } from "@/integrations/supabase/client";
-import { DEFAULT_WORKSPACE_ACCENT, useWorkspaceBranding, workspaceBrandingError, workspacePalette, workspaceThemeStyle } from "@/hooks/use-workspace-branding";
-
-const db = supabase as unknown as {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  from: (table: string) => any;
-};
+import { useWorkspaceBrandingEditor } from "@/hooks/use-workspace-branding";
 
 export function ClientBrandingEditor({ workspaceId, workspaceName }: { workspaceId: string; workspaceName: string }) {
-  const qc = useQueryClient();
-  const branding = useWorkspaceBranding(workspaceId);
-  const [accentColor, setAccentColor] = useState(DEFAULT_WORKSPACE_ACCENT);
-  const [pendingLogo, setPendingLogo] = useState<File | null>(null);
+  const { branding, accentColor, setAccentColor, pendingLogo, setPendingLogo, save, previewUrl, palette } =
+    useWorkspaceBrandingEditor(workspaceId, `${workspaceName} branding updated.`);
 
-  useEffect(() => {
-    setAccentColor(branding.data?.accentColor ?? DEFAULT_WORKSPACE_ACCENT);
-    setPendingLogo(null);
-  }, [branding.data?.accentColor, workspaceId]);
-
-  const save = useMutation({
-    mutationFn: async () => {
-      if (!/^#[0-9a-f]{6}$/i.test(accentColor)) throw new Error("Choose a valid brand color.");
-      let logoPath = branding.data?.logoPath ?? null;
-      if (pendingLogo) {
-        if (!/^image\/(png|jpeg|webp)$/.test(pendingLogo.type)) throw new Error("Use a PNG, JPG, or WebP logo.");
-        if (pendingLogo.size > 5 * 1024 * 1024) throw new Error("Logo must be smaller than 5 MB.");
-        const extension = pendingLogo.name.split(".").pop()?.toLowerCase() || "png";
-        logoPath = `${workspaceId}/logo-${crypto.randomUUID()}.${extension}`;
-        const { error } = await supabase.storage.from("workspace-branding").upload(logoPath, pendingLogo, {
-          contentType: pendingLogo.type,
-          upsert: false,
-        });
-        if (error) throw error;
-      }
-      const { error } = await db.from("workspace_branding").upsert({
-        workspace_id: workspaceId,
-        logo_path: logoPath,
-        accent_color: accentColor.toUpperCase(),
-      });
-      if (error) throw error;
-    },
-    onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ["workspace-branding", workspaceId] });
-      setPendingLogo(null);
-      toast.success(`${workspaceName} branding updated.`);
-    },
-    onError: (error) => toast.error(workspaceBrandingError(error)),
-  });
-
-  const previewUrl = pendingLogo ? URL.createObjectURL(pendingLogo) : branding.data?.logoUrl;
-  const palette = workspacePalette(accentColor);
   return (
-    <div className="space-y-5" style={workspaceThemeStyle(accentColor)}>
+    <div className="space-y-5">
       <div className="rounded-xl border border-primary/20 bg-primary/5 p-4">
         <div className="flex items-start gap-3">
           <Palette className="mt-0.5 h-5 w-5 text-primary" />
           <div>
             <h3 className="text-sm font-semibold text-foreground">{workspaceName} workspace identity</h3>
-            <p className="mt-1 text-xs leading-5 text-muted-foreground">The logo appears on the client overview and workspace switcher. The selected color generates a coordinated palette across web and mobile without changing either dashboard layout.</p>
+            <p className="mt-1 text-xs leading-5 text-muted-foreground">Add a logo for the client overview and workspace switcher. Choose a color for the water glow.</p>
           </div>
         </div>
       </div>
@@ -75,10 +26,10 @@ export function ClientBrandingEditor({ workspaceId, workspaceName }: { workspace
             <span className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-border bg-elevated px-4 py-3 text-sm font-medium text-foreground hover:border-primary/40">
               <Upload className="h-4 w-4 text-primary" /> {pendingLogo ? pendingLogo.name : branding.data?.logoPath ? "Replace logo" : "Upload logo"}
             </span>
-            <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" onChange={(event) => setPendingLogo(event.target.files?.[0] ?? null)} />
+            <input type="file" disabled={save.isPending} accept="image/png,image/jpeg,image/webp" className="sr-only" onChange={(event) => setPendingLogo(event.target.files?.[0] ?? null)} />
           </label>
           <label className="space-y-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Workspace color</span>
+            <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Water glow color</span>
             <span className="flex items-center gap-3 rounded-xl border border-border bg-elevated px-3 py-2">
               <input type="color" value={accentColor} onChange={(event) => setAccentColor(event.target.value)} className="h-8 w-10 cursor-pointer rounded border-0 bg-transparent p-0" aria-label="Brand accent color" />
               <input value={accentColor} onChange={(event) => setAccentColor(event.target.value)} maxLength={7} className="min-w-0 flex-1 bg-transparent font-mono text-sm uppercase text-foreground outline-none" aria-label="Brand accent hex value" />
@@ -95,11 +46,9 @@ export function ClientBrandingEditor({ workspaceId, workspaceName }: { workspace
                 />
               ))}
             </span>
-            <span className="flex items-center gap-1.5" aria-label="Generated workspace palette">
-              {Object.values(palette).map((color, index) => (
-                <span key={`${color}-${index}`} className="h-2.5 flex-1 rounded-full" style={{ background: color }} />
-              ))}
-            </span>
+            <span className="block h-9 rounded-md" role="img" aria-label="Water glow preview"
+              style={{ background: `radial-gradient(ellipse at 75% 0%, ${palette.primary}, #031125 75%)` }}
+            />
           </label>
         </div>
       </div>
@@ -108,7 +57,7 @@ export function ClientBrandingEditor({ workspaceId, workspaceName }: { workspace
           {save.isPending && <Loader2 className="h-4 w-4 animate-spin" />} Save client branding
         </button>
       </div>
-      <p className="text-right text-xs text-muted-foreground">The preview changes immediately. Save once to apply the palette to this client workspace on every device.</p>
+      <p className="text-right text-xs text-muted-foreground">Save to use this water glow on every device.</p>
     </div>
   );
 }

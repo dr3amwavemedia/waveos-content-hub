@@ -26,9 +26,14 @@ import { InvoiceExportTools } from "@/components/app/invoice-export-tools";
 import { InvoiceDocumentTools } from "@/components/app/invoice-document-tools";
 import { PaymentProgress } from "@/components/app/payment-progress";
 import { createFileRoute, Link, redirect } from "@tanstack/react-router";
+import {
+  ClientWorkStatus,
+  ClientWorkStatusControl,
+  useClientWorkStatuses,
+} from "@/components/app/client-work-status";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useState, type ReactNode } from "react";
+import { cloneElement, isValidElement, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   Archive,
   BellRing,
@@ -203,6 +208,10 @@ function tierStorage(tier: ClientAccessTier, current: Record<string, boolean> = 
 }
 
 export const Route = createFileRoute("/_authenticated/clients")({
+  validateSearch: (search: Record<string, unknown>): { client?: string; invoice?: string } => {
+    const uuid = (value: unknown) => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value) ? value : undefined;
+    return { client: uuid(search.client), invoice: uuid(search.invoice) };
+  },
   beforeLoad: async () => {
     const { data } = await supabase.auth.getUser();
     if (!data.user) throw redirect({ to: "/auth" });
@@ -282,6 +291,9 @@ const db = supabase as unknown as {
 };
 
 function ClientsPage() {
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
+  const workStatuses = useClientWorkStatuses();
   const [open, setOpen] = useState(false);
   const [clientSearch, setClientSearch] = useState("");
   const [newInviteLink, setNewInviteLink] = useState<{
@@ -289,7 +301,7 @@ function ClientsPage() {
     email: string;
     workspace: string;
   } | null>(null);
-  const [selectedWs, setSelectedWs] = useState<ClientWorkspace | null>(null);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
 
   const qc = useQueryClient();
 
@@ -431,26 +443,15 @@ function ClientsPage() {
       workspace.access_tier,
     ].some((value) => value?.toLocaleLowerCase().includes(normalizedClientSearch));
   });
-
-  const setLegacyStatus = useMutation({
-    mutationFn: async ({ id, status }: { id: string; status: WorkspaceStatusLegacy }) => {
-      const { error } = await supabase
-        .from("workspaces")
-        .update({
-          status,
-          is_archived: status === "archived",
-        })
-        .eq("id", id);
-      if (error) throw error;
-    },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["clients", "workspaces"] });
-      qc.invalidateQueries({ queryKey: ["waveos", "workspaces"] });
-      toast.success("Workspace updated.");
-    },
-    onError: (e: unknown) =>
-      toast.error(e instanceof Error ? e.message : "Failed to update workspace."),
-  });
+  const drawerWorkspaceId = selectedWorkspaceId ?? search.client;
+  const drawerWorkspace = workspacesQ.data?.find(
+    (workspace) => workspace.id === drawerWorkspaceId && workspace.data_source === "client_data",
+  );
+  const linkedInvoice = !selectedWorkspaceId && drawerWorkspace ? search.invoice : undefined;
+  function closeWorkspace() {
+    setSelectedWorkspaceId(null);
+    if (search.client) void navigate({ search: {}, replace: true });
+  }
 
   return (
     <div className="space-y-6">
@@ -556,8 +557,26 @@ function ClientsPage() {
               />
             </div>
           ) : (
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              {visibleWorkspaces.map((w) => {
+            <div className="space-y-5">
+              {workStatuses.isError && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  Client work statuses couldn’t load.
+                </p>
+              )}
+              {(workStatuses.data ? [true, false] : [undefined]).map((active) => {
+                const group = visibleWorkspaces.filter(
+                  (w) => active === undefined || (workStatuses.data?.[w.id] ?? true) === active,
+                );
+                return (
+                  <section key={String(active)} className="space-y-2" aria-label={active === false ? "Inactive clients" : active ? "Active clients" : "Client profiles"}>
+                    {active !== undefined && (
+                      <h2 className="text-sm font-semibold">
+                        {active ? "Active clients" : "Inactive clients"} <span className="text-muted-foreground">({group.length})</span>
+                      </h2>
+                    )}
+                    {group.length === 0 && <p className="text-sm text-muted-foreground">No matching clients.</p>}
+                    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                      {group.map((w) => {
                 const clientName = w.client_name?.trim() || w.name;
                 const businessName = w.business_name?.trim() || w.name;
                 const initials = clientName
@@ -570,7 +589,7 @@ function ClientsPage() {
                   <button
                     key={w.id}
                     type="button"
-                    onClick={() => setSelectedWs(w)}
+                    onClick={() => setSelectedWorkspaceId(w.id)}
                     className="group flex min-h-24 w-full min-w-0 items-center gap-4 rounded-2xl border border-border bg-surface/70 p-4 text-left transition duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:bg-elevated/70 hover:shadow-[var(--shadow-glow)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                     aria-label={`Open ${clientName} profile`}
                   >
@@ -584,9 +603,16 @@ function ClientsPage() {
                       <span className="mt-1 block truncate text-xs text-muted-foreground">
                         {businessName}
                       </span>
+                      {workStatuses.data?.[w.id] !== undefined && (
+                        <span className="mt-2 block"><ClientWorkStatus active={workStatuses.data[w.id]!} /></span>
+                      )}
                     </span>
                     <ExternalLink className="h-4 w-4 shrink-0 text-muted-foreground transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-primary" />
                   </button>
+                );
+                      })}
+                    </div>
+                  </section>
                 );
               })}
             </div>
@@ -608,20 +634,22 @@ function ClientsPage() {
         <InviteLinkModal {...newInviteLink} onClose={() => setNewInviteLink(null)} />
       )}
 
-      {selectedWs && (
+      {drawerWorkspace && (
         <WorkspaceDrawer
-          workspace={selectedWs}
-          onClose={() => setSelectedWs(null)}
+          key={`${drawerWorkspace.id}:${linkedInvoice ?? "profile"}`}
+          workspace={drawerWorkspace}
+          workActive={workStatuses.data?.[drawerWorkspace.id]}
+          initialInvoiceId={linkedInvoice}
+          onClose={closeWorkspace}
           isOwner={ownerQ.data ?? false}
           onDeleted={() => {
-            setSelectedWs(null);
+            closeWorkspace();
             qc.invalidateQueries({ queryKey: ["clients", "workspaces"] });
             qc.invalidateQueries({ queryKey: ["waveos", "workspaces"] });
           }}
-          onLegacyStatus={(status) => setLegacyStatus.mutate({ id: selectedWs.id, status })}
           onNewInvite={(link) => {
             setNewInviteLink(link);
-            setSelectedWs(null);
+            closeWorkspace();
           }}
           onRefresh={() => qc.invalidateQueries({ queryKey: ["clients", "workspaces"] })}
         />
@@ -645,6 +673,21 @@ export function OsDataPanel({ search }: { search: string }) {
   });
   useEffect(() => setPage(1), [search]);
   const refresh = () => query.refetch();
+  const accountAction = useMutation({
+    mutationFn: ({ run }: {
+      run: () => Promise<unknown>;
+      success: string;
+      failure: string;
+      refreshList?: boolean;
+    }) => run(),
+    onSuccess: async (_, { success, refreshList }) => {
+      if (refreshList) await refresh();
+      toast.success(success);
+    },
+    onError: (error, { failure }) => {
+      toast.error(failure, { description: readableError(error, "") || undefined });
+    },
+  });
 
   async function exportCsv() {
     setExporting(true);
@@ -855,62 +898,80 @@ export function OsDataPanel({ search }: { search: string }) {
               <div className="mt-4 flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={async () => {
-                    await reset({ data: { userId: account.id } });
-                    toast.success("Secure password-reset email sent.");
+                  disabled={accountAction.isPending}
+                  onClick={() => {
+                    accountAction.mutate({
+                      run: () => reset({ data: { userId: account.id } }),
+                      success: "Secure password-reset email sent.",
+                      failure: "Could not send a password reset.",
+                    });
                   }}
-                  className="rounded-lg border border-border px-3 py-2 text-xs font-semibold"
+                  className="rounded-lg border border-border px-3 py-2 text-xs font-semibold disabled:opacity-50"
                 >
                   Send password reset
                 </button>
                 <button
                   type="button"
-                  onClick={async () => {
+                  disabled={accountAction.isPending}
+                  onClick={() => {
                     if (
                       !confirm(
                         `Turn the administrative payment flag ${account.paymentsEnabled ? "off" : "on"} for ${account.email}? This does not change the Stripe subscription.`,
                       )
                     )
                       return;
-                    await setPayments({
-                      data: { userId: account.id, enabled: !account.paymentsEnabled },
+                    accountAction.mutate({
+                      run: () => setPayments({ data: { userId: account.id, enabled: !account.paymentsEnabled } }),
+                      success: "Administrative payment flag updated. Stripe was not changed.",
+                      failure: "Could not update the administrative payment flag.",
+                      refreshList: true,
                     });
-                    await refresh();
-                    toast.success("Administrative payment flag updated. Stripe was not changed.");
                   }}
-                  className="rounded-lg border border-border px-3 py-2 text-xs font-semibold"
+                  className="rounded-lg border border-border px-3 py-2 text-xs font-semibold disabled:opacity-50"
                 >
                   Turn admin payment flag {account.paymentsEnabled ? "off" : "on"}
                 </button>
                 <button
                   type="button"
-                  onClick={async () => {
+                  disabled={accountAction.isPending}
+                  onClick={() => {
                     const firstName = prompt("First name", account.firstName ?? "");
                     if (firstName === null) return;
                     const lastName = prompt("Last name", account.lastName ?? "");
                     if (lastName === null) return;
                     const email = prompt("Email", account.email);
                     if (!email) return;
-                    await update({ data: { userId: account.id, firstName, lastName, email } });
-                    await refresh();
-                    toast.success("OS account updated.");
+                    accountAction.mutate({
+                      run: () => update({ data: { userId: account.id, firstName, lastName, email } }),
+                      success: "OS account updated.",
+                      failure: "Could not update the OS account.",
+                      refreshList: true,
+                    });
                   }}
-                  className="rounded-lg border border-border px-3 py-2 text-xs font-semibold"
+                  className="rounded-lg border border-border px-3 py-2 text-xs font-semibold disabled:opacity-50"
                 >
                   Edit details
                 </button>
                 <button
                   type="button"
-                  onClick={async () => {
+                  disabled={accountAction.isPending}
+                  onClick={() => {
                     const confirmation = prompt(
                       `Type ${account.email} to permanently delete this OS account.`,
                     );
                     if (!confirmation) return;
-                    await remove({ data: { userId: account.id, confirmEmail: confirmation } });
-                    await refresh();
-                    toast.success("OS account deleted.");
+                    if (confirmation.trim().toLowerCase() !== account.email.toLowerCase()) {
+                      toast.error("Enter the account email to confirm deletion.");
+                      return;
+                    }
+                    accountAction.mutate({
+                      run: () => remove({ data: { userId: account.id, confirmEmail: confirmation } }),
+                      success: "OS account deleted.",
+                      failure: "Could not delete the OS account.",
+                      refreshList: true,
+                    });
                   }}
-                  className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs font-semibold text-destructive"
+                  className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs font-semibold text-destructive disabled:opacity-50"
                 >
                   Delete account
                 </button>
@@ -1420,24 +1481,48 @@ type DrawerTab =
 
 function WorkspaceDrawer({
   workspace,
+  workActive,
+  initialInvoiceId,
   onClose,
-  onLegacyStatus,
   onNewInvite,
   onRefresh,
   onDeleted,
   isOwner,
 }: {
   workspace: ClientWorkspace;
+  workActive?: boolean;
+  initialInvoiceId?: string;
   onClose: () => void;
-  onLegacyStatus: (s: WorkspaceStatusLegacy) => void;
   onNewInvite: (p: { link: string; email: string; workspace: string }) => void;
   onRefresh: () => void;
   onDeleted: () => void;
   isOwner: boolean;
 }) {
-  const [tab, setTab] = useState<DrawerTab>("info");
+  const [tab, setTab] = useState<DrawerTab>(initialInvoiceId ? "invoices" : "info");
+  const [attentionInvoice, setAttentionInvoice] = useState(initialInvoiceId);
   const impersonate = useImpersonateClient();
-  const mobileTabs: DrawerTab[] = ["info", "contracts", "invoices", "deliveries", "invites"];
+  const overdueInvoice = useQuery({
+    queryKey: ["client-invoices", workspace.id, "needs-attention"],
+    queryFn: async () => {
+      const today = new Intl.DateTimeFormat("en-CA", {
+        timeZone: workspace.timezone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+      const { data, error } = await supabase
+        .from("client_invoices")
+        .select("id,number")
+        .eq("workspace_id", workspace.id)
+        .in("status", ["sent", "unpaid", "overdue", "deposit"])
+        .lt("due_at", today)
+        .order("due_at", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      if (error) throw error;
+      return data;
+    },
+  });
 
   function exportSummary() {
     const rows = [
@@ -1467,6 +1552,30 @@ function WorkspaceDrawer({
 
   return (
     <ModalShell title={workspace.name} onClose={onClose} wide>
+      <nav aria-label="Client actions" className="mb-3 grid grid-cols-3 gap-2">
+        <button type="button" aria-pressed={tab === "invoices"} onClick={() => { setAttentionInvoice(undefined); setTab("invoices"); }} className="min-h-11 rounded-lg border border-border px-2 text-sm font-medium hover:bg-elevated aria-pressed:border-primary/40 aria-pressed:bg-primary/10 aria-pressed:text-primary">
+          Invoices
+        </button>
+        <button type="button" aria-pressed={tab === "deliveries"} onClick={() => setTab("deliveries")} className="min-h-11 rounded-lg border border-border px-2 text-sm font-medium hover:bg-elevated aria-pressed:border-primary/40 aria-pressed:bg-primary/10 aria-pressed:text-primary">
+          Deliverables
+        </button>
+        <Link to="/projects" search={{ workspace: workspace.id }} onClick={onClose} className="grid min-h-11 place-items-center rounded-lg border border-border px-2 text-sm font-medium hover:bg-elevated">
+          Projects
+        </Link>
+      </nav>
+      {overdueInvoice.data && (
+        <section aria-label="Needs attention" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-1">
+          <h2 className="text-xs font-semibold text-warning">Needs attention</h2>
+          <button type="button" onClick={() => { setAttentionInvoice(overdueInvoice.data?.id); setTab("invoices"); }} className="min-h-11 text-sm text-foreground underline">
+            Overdue invoice {overdueInvoice.data.number}
+          </button>
+        </section>
+      )}
+      {workActive !== undefined && (
+        <div className="mb-3">
+          <ClientWorkStatusControl workspaceId={workspace.id} active={workActive} />
+        </div>
+      )}
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -1520,20 +1629,17 @@ function WorkspaceDrawer({
             "branding",
             "access",
             "media",
-            "deliveries",
             "documents",
             "contracts",
-            "invoices",
             "invites",
           ] as const
         ).map((t) => (
           <button
             key={t}
             type="button"
-            onClick={() => setTab(t)}
+            onClick={() => { setAttentionInvoice(undefined); setTab(t); }}
             className={cn(
               "min-h-11 border-b-2 px-3 py-2 text-xs font-medium capitalize transition-colors",
-              !mobileTabs.includes(t) && "hidden sm:block",
               tab === t
                 ? "border-primary text-foreground"
                 : "border-transparent text-muted-foreground hover:text-foreground",
@@ -1551,7 +1657,6 @@ function WorkspaceDrawer({
       {tab === "access" && (
         <AccessTab
           workspace={workspace}
-          onLegacyStatus={onLegacyStatus}
           onRefresh={onRefresh}
           onDeleted={onDeleted}
           isOwner={isOwner}
@@ -1570,7 +1675,7 @@ function WorkspaceDrawer({
       {tab === "contracts" && (
         <ContractsTab workspaceId={workspace.id} clientLabel={workspace.name} />
       )}
-      {tab === "invoices" && <InvoicesTab workspaceId={workspace.id} clientName={workspace.name} />}
+      {tab === "invoices" && <InvoicesTab workspaceId={workspace.id} clientName={workspace.name} focusInvoiceId={attentionInvoice} />}
       {tab === "invites" && <InvitesTab workspace={workspace} onNewInvite={onNewInvite} />}
     </ModalShell>
   );
@@ -1622,11 +1727,9 @@ function WorkspaceMediaSourcesTab({ workspaceId }: { workspaceId: string }) {
       if (error) throw error;
       await syncFrameioWorkspaceShare(workspaceId);
     },
-    onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ["workspace-frameio-source", workspaceId] });
-      toast.success("Frame.io Share assigned and ready for this client.");
-    },
+    onSuccess: () => toast.success("Frame.io Share assigned and ready for this client."),
     onError: (error) => toast.error(frameioAssignmentMessage(error)),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["workspace-frameio-source", workspaceId] }),
   });
 
   const remove = useMutation({
@@ -1660,6 +1763,7 @@ function WorkspaceMediaSourcesTab({ workspaceId }: { workspaceId: string }) {
         <Field label="Gallery name">
           <input
             value={label}
+            disabled={save.isPending}
             onChange={(event) => setLabel(event.target.value)}
             maxLength={120}
             className={inputCls}
@@ -1669,6 +1773,7 @@ function WorkspaceMediaSourcesTab({ workspaceId }: { workspaceId: string }) {
         <Field label="Frame.io Share link">
           <input
             value={shareUrl}
+            disabled={save.isPending}
             onChange={(event) => setShareUrl(event.target.value)}
             className={inputCls}
             placeholder="https://f.io/..."
@@ -1758,6 +1863,7 @@ function ClientInfoTab({
   onRefresh: () => void;
 }) {
   const qc = useQueryClient();
+  const inputTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const [form, setForm] = useState({
     name: workspace.name,
     industry: workspace.industry ?? "",
@@ -1807,7 +1913,7 @@ function ClientInfoTab({
     const contact =
       account.crm_contacts?.find((item) => item.is_primary) ?? account.crm_contacts?.[0];
     setForm({
-      name: account.business_name,
+      name: workspace.name,
       industry: account.industry ?? workspace.industry ?? "",
       timezone: workspace.timezone,
       email: account.email ?? "",
@@ -1826,7 +1932,7 @@ function ClientInfoTab({
       priority: account.priority,
       estimatedValue:
         account.estimated_value_cents == null ? "" : String(account.estimated_value_cents / 100),
-      nextFollowUp: account.next_follow_up_at?.slice(0, 16) ?? "",
+      nextFollowUp: account.next_follow_up_at ? isoToDateTimeLocal(account.next_follow_up_at, inputTimeZone) : "",
       contactFirst: contact?.first_name ?? "",
       contactLast: contact?.last_name ?? "",
       contactTitle: contact?.job_title ?? "",
@@ -1834,7 +1940,7 @@ function ClientInfoTab({
       contactPhone: contact?.phone ?? "",
       contactPreference: contact?.preferred_contact_method ?? "",
     });
-  }, [crmQ.data, workspace.industry, workspace.name, workspace.timezone]);
+  }, [crmQ.data, inputTimeZone, workspace.industry, workspace.name, workspace.timezone]);
 
   const set = (key: keyof typeof form, value: string) =>
     setForm((current) => ({ ...current, [key]: value }));
@@ -1843,12 +1949,20 @@ function ClientInfoTab({
     mutationFn: async () => {
       const name = form.name.trim();
       if (!name) throw new Error("Client name is required.");
+      const renamed = name !== workspace.name.trim();
+      const account = crmQ.data;
+      const originalFollowUp = account?.next_follow_up_at
+        ? isoToDateTimeLocal(account.next_follow_up_at, inputTimeZone)
+        : "";
+      const nextFollowUp = editedDateTimeToIso(form.nextFollowUp, originalFollowUp, inputTimeZone);
 
-      const { error: nameError } = await db.rpc("admin_update_workspace_name", {
-        _workspace_id: workspace.id,
-        _name: name,
-      });
-      if (nameError) throw nameError;
+      if (renamed) {
+        const { error: nameError } = await db.rpc("admin_update_workspace_name", {
+          _workspace_id: workspace.id,
+          _name: name,
+        });
+        if (nameError) throw nameError;
+      }
 
       const { error: workspaceError } = await supabase
         .from("workspaces")
@@ -1859,13 +1973,12 @@ function ClientInfoTab({
         .eq("id", workspace.id);
       if (workspaceError) throw workspaceError;
 
-      const account = crmQ.data;
       if (!account) return;
       const { data: auth } = await supabase.auth.getUser();
       const { error: crmError } = await db
         .from("crm_accounts")
         .update({
-          business_name: name,
+          ...(renamed ? { business_name: name } : {}),
           industry: form.industry.trim() || null,
           email: form.email.trim() || null,
           phone: form.phone.trim() || null,
@@ -1887,7 +2000,7 @@ function ClientInfoTab({
           estimated_value_cents: form.estimatedValue
             ? Math.round(Number(form.estimatedValue) * 100)
             : null,
-          next_follow_up_at: form.nextFollowUp ? new Date(form.nextFollowUp).toISOString() : null,
+          next_follow_up_at: nextFollowUp,
           updated_by: auth.user?.id ?? null,
         })
         .eq("id", account.id);
@@ -2248,13 +2361,11 @@ function ClientInfoTab({
 
 function AccessTab({
   workspace,
-  onLegacyStatus,
   onRefresh,
   onDeleted,
   isOwner,
 }: {
   workspace: ClientWorkspace;
-  onLegacyStatus: (s: WorkspaceStatusLegacy) => void;
   onRefresh: () => void;
   onDeleted: () => void;
   isOwner: boolean;
@@ -2399,6 +2510,24 @@ function AccessTab({
     },
     onError: (e: unknown) =>
       toast.error(e instanceof Error ? e.message : "Could not update the wedding portal."),
+  });
+
+  const setLegacyStatus = useMutation({
+    mutationFn: async (status: WorkspaceStatusLegacy) => {
+      const { error } = await supabase
+        .from("workspaces")
+        .update({ status, is_archived: status === "archived" })
+        .eq("id", workspace.id);
+      if (error) throw error;
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["clients", "workspaces"] }),
+        qc.invalidateQueries({ queryKey: ["waveos", "workspaces"] }),
+      ]);
+      toast.success("Workspace updated.");
+    },
+    onError: (error: unknown) => toast.error(readableError(error, "Failed to update workspace.")),
   });
 
   const deleteWorkspace = useMutation({
@@ -2686,25 +2815,28 @@ function AccessTab({
           <button
             onClick={() => {
               if (confirm(`Archive ${workspace.name}? Members lose access.`))
-                onLegacyStatus("archived");
+                setLegacyStatus.mutate("archived");
             }}
-            className="inline-flex items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive hover:bg-destructive/20"
+            disabled={setLegacyStatus.isPending}
+            className="inline-flex items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive hover:bg-destructive/20 disabled:opacity-50"
           >
             <Archive className="h-3.5 w-3.5" /> Archive
           </button>
         )}
         {workspace.status === "archived" && (
           <button
-            onClick={() => onLegacyStatus("active")}
-            className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs text-foreground hover:bg-elevated"
+            onClick={() => setLegacyStatus.mutate("active")}
+            disabled={setLegacyStatus.isPending}
+            className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs text-foreground hover:bg-elevated disabled:opacity-50"
           >
             <Play className="h-3.5 w-3.5" /> Restore
           </button>
         )}
         {workspace.status === "active" && (
           <button
-            onClick={() => onLegacyStatus("paused")}
-            className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs text-foreground hover:bg-elevated"
+            onClick={() => setLegacyStatus.mutate("paused")}
+            disabled={setLegacyStatus.isPending}
+            className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs text-foreground hover:bg-elevated disabled:opacity-50"
           >
             <Pause className="h-3.5 w-3.5" /> Pause workspace
           </button>
@@ -2859,6 +2991,7 @@ function DeliveriesTab({ workspaceId }: { workspaceId: string }) {
                 </button>
                 <button
                   onClick={() => confirm("Remove this delivery?") && del.mutate(d.id)}
+                  aria-label={`Remove delivery ${d.title}`}
                   className="rounded-md p-1.5 text-destructive hover:bg-destructive/15"
                 >
                   <Trash2 className="h-4 w-4" />
@@ -2903,7 +3036,7 @@ function DeliveryForm({ workspaceId, onDone }: { workspaceId: string; onDone: ()
         throw error;
       }
       const access = await db.rpc("delivery_access_unlocked", { _delivery_id: data.id });
-      if (access.error) throw access.error;
+      if (access.error) return "unconfirmed" as const;
       if (access.data === true) {
         await tryEmail(() =>
           sendWorkspaceEmail({
@@ -2914,15 +3047,15 @@ function DeliveryForm({ workspaceId, onDone }: { workspaceId: string; onDone: ()
           }),
         );
       }
-      return { ...data, locked: access.data !== true };
+      return access.data === true ? "unlocked" as const : "locked" as const;
     },
-    onSuccess: ({ locked }) => {
+    onSuccess: (access) => {
       qc.invalidateQueries({ queryKey: ["client-deliveries", workspaceId] });
       qc.invalidateQueries({ queryKey: ["your-content", workspaceId] });
       qc.invalidateQueries({ queryKey: ["layer1", "deliveries", workspaceId] });
-      toast.success(
-        locked ? "Delivery added and locked until the invoice is paid." : "Delivery added.",
-      );
+      if (access === "unconfirmed")
+        toast.warning("Delivery added. Access could not be confirmed, so no email was sent.");
+      else toast.success(access === "locked" ? "Delivery added and locked until the invoice is paid." : "Delivery added.");
       onDone();
     },
     onError: (e: unknown) => toast.error(e instanceof Error ? e.message : "Failed."),
@@ -3319,7 +3452,7 @@ function ContractsTab({ workspaceId, clientLabel }: { workspaceId: string; clien
                       : "Edit details"}
                   </button>
                 )}
-                <select
+                <select aria-label={`Status for ${contract.title}`}
                   value={contract.status}
                   disabled={
                     contract.provider === "signwell" ||
@@ -3349,7 +3482,7 @@ function ContractsTab({ workspaceId, clientLabel }: { workspaceId: string; clien
                     </option>
                   ))}
                 </select>
-                <button
+                <button aria-label={`Remove contract ${contract.title}`}
                   type="button"
                   onClick={() =>
                     confirm("Remove this contract link?") && remove.mutate(contract.id)
@@ -3372,9 +3505,11 @@ function ContractsTab({ workspaceId, clientLabel }: { workspaceId: string; clien
 function InvoicesTab({
   workspaceId,
   clientName,
+  focusInvoiceId,
 }: {
   workspaceId: string;
   clientName?: string | null;
+  focusInvoiceId?: string;
 }) {
   const qc = useQueryClient();
   const [showForm, setShowForm] = useState(false);
@@ -3421,6 +3556,15 @@ function InvoicesTab({
       return (data ?? []) as InvoiceListItem[];
     },
   });
+
+  useEffect(() => {
+    if (!focusInvoiceId || !q.data) return;
+    setMobileInvoiceFilter("all");
+    const frame = requestAnimationFrame(() =>
+      document.getElementById(`client-invoice-${focusInvoiceId}`)?.focus(),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [focusInvoiceId, q.data]);
 
   const del = useMutation({
     mutationFn: async (id: string) => {
@@ -3521,6 +3665,8 @@ function InvoicesTab({
           {(q.data ?? []).map((i) => (
             <li
               key={i.id}
+              id={`client-invoice-${i.id}`}
+              tabIndex={-1}
               className={cn("flex flex-col items-stretch justify-between gap-3 rounded-lg border border-border/60 bg-surface/40 p-3 sm:flex-row sm:items-start", mobileInvoiceFilter !== "all" && (mobileInvoiceFilter === "outstanding" ? !["sent","unpaid","overdue","deposit"].includes(i.status) : i.status !== mobileInvoiceFilter) && "hidden sm:flex")}
             >
               <div className="min-w-0">
@@ -3677,6 +3823,7 @@ function InvoiceForm({
   onDone: () => void;
 }) {
   const qc = useQueryClient();
+  const savedInvoice = useRef<{ id: string; number: string; publishedAt: string | null }>(null);
   const recordManualPayment = useServerFn(recordManualInvoicePayment);
   const [mobileStep, setMobileStep] = useState(0);
   const mobileSteps = ["Invoice", "Pricing", "Payment", "Preview", "Save"];
@@ -3809,6 +3956,22 @@ function InvoiceForm({
           "Enter a scheduled payment greater than zero and no more than the invoice total.",
         );
       }
+      const autopayAmountCents = autopayChargeAt
+        ? autopayFrequency === "monthly"
+          ? cents
+          : nextInvoicePaymentCents({
+              amountCents: cents,
+              amountPaidCents: received ?? 0,
+              paymentPlan,
+              checkoutPaymentType,
+              checkoutPaymentCents: scheduledCents,
+            })
+        : null;
+      if (autopayAmountCents !== null && autopayAmountCents <= 0) {
+        throw new Error(
+          "There is nothing left to charge automatically on this invoice. Turn off automatic payments or adjust the amounts.",
+        );
+      }
       const effectiveStatus =
         status !== "void" && status !== "draft" && cents != null && cents > 0 && received === cents
           ? "paid"
@@ -3821,8 +3984,9 @@ function InvoiceForm({
       const manualPaidAt = manualPaid && manualPaidDate
         ? `${manualPaidDate}T12:00:00.000Z`
         : null;
-      let invoiceNumber = number.trim();
-      if (!invoice && !invoiceNumber) {
+      const invoiceId = invoice?.id ?? savedInvoice.current?.id;
+      let invoiceNumber = number.trim() || savedInvoice.current?.number || "";
+      if (!invoiceId && !invoiceNumber) {
         const generated = await supabase.rpc("next_invoice_number", { _workspace_id: workspaceId });
         if (generated.error) throw generated.error;
         if (!generated.data) throw new Error("Could not assign an invoice number.");
@@ -3847,7 +4011,7 @@ function InvoiceForm({
         currency: currency.trim().toUpperCase(),
         status: effectiveStatus,
         published_at:
-          effectiveStatus === "draft" ? null : (invoice?.published_at ?? new Date().toISOString()),
+          effectiveStatus === "draft" ? null : (invoice?.published_at ?? savedInvoice.current?.publishedAt ?? new Date().toISOString()),
         hosted_url: trimmedUrl || null,
         issued_at: dateInputToIso(issuedAt)!,
         due_at: dateInputToIso(dueAt),
@@ -3863,11 +4027,11 @@ function InvoiceForm({
       };
 
       let result: { data: { id: string } | null; error: { message: string; code?: string } | null };
-      if (invoice) {
+      if (invoiceId) {
         result = await supabase
           .from("client_invoices")
           .update(values)
-          .eq("id", invoice.id)
+          .eq("id", invoiceId)
           .eq("workspace_id", workspaceId)
           .select("id")
           .single();
@@ -3901,41 +4065,31 @@ function InvoiceForm({
         throw error;
       }
       if (!data?.id) throw new Error("The invoice changes were not saved. Please try again.");
-      if (manualPaid) {
-        await recordManualPayment({
-          data: {
-            invoiceId: data.id,
-            method: manualPaymentMethod as "cash" | "check" | "zelle" | "ach" | "venmo_cashapp" | "card_other" | "other",
-            reference: manualPaymentReference.trim() || undefined,
-            paidAt: manualPaidAt ?? undefined,
-          },
-        });
+      if (!invoice) {
+        savedInvoice.current = { id: data.id, number: invoiceNumber, publishedAt: values.published_at };
       }
-      if (autopayEnabled) {
-        // Recurring retainers bill the full amount each month; a one-time
-        // automatic charge must only collect what this invoice still owes
-        // (deposit already paid, or the scheduled deposit/installment).
-        const autopayAmountCents =
-          autopayFrequency === "monthly"
-            ? cents
-            : nextInvoicePaymentCents({
-                amountCents: cents,
-                amountPaidCents: received ?? 0,
-                paymentPlan,
-                checkoutPaymentType,
-                checkoutPaymentCents: scheduledCents,
-              });
-        if (autopayAmountCents <= 0) {
-          throw new Error(
-            "There is nothing left to charge automatically on this invoice. Turn off automatic payments or adjust the amounts.",
-          );
+      if (manualPaid) {
+        try {
+          await recordManualPayment({
+            data: {
+              invoiceId: data.id,
+              method: manualPaymentMethod as "cash" | "check" | "zelle" | "ach" | "venmo_cashapp" | "card_other" | "other",
+              reference: manualPaymentReference.trim() || undefined,
+              paidAt: manualPaidAt ?? undefined,
+            },
+          });
+        } catch {
+          void qc.invalidateQueries({ queryKey: ["client-invoices", workspaceId] });
+          throw new Error("Invoice saved. The payment ledger couldn’t be updated. Save again to retry.");
         }
+      }
+      if (autopayChargeAt && autopayAmountCents !== null) {
         const { data: auth } = await supabase.auth.getUser();
         const authorizationMatches =
           autopayQ.data?.amount_cents === autopayAmountCents &&
           autopayQ.data.currency.toUpperCase() === currency.trim().toUpperCase() &&
           autopayQ.data.frequency === autopayFrequency &&
-          new Date(autopayQ.data.charge_at).getTime() === new Date(autopayChargeAt!).getTime();
+          new Date(autopayQ.data.charge_at).getTime() === new Date(autopayChargeAt).getTime();
         const authorizationChanged = Boolean(
           autopayQ.data?.stripe_payment_method_id && !authorizationMatches,
         );
@@ -3945,7 +4099,7 @@ function InvoiceForm({
           workspace_id: workspaceId,
           enabled: true,
           frequency: autopayFrequency,
-          charge_at: autopayChargeAt!,
+          charge_at: autopayChargeAt,
           timezone: "America/New_York",
           amount_cents: autopayAmountCents,
           service_fee_percent:
@@ -3969,7 +4123,10 @@ function InvoiceForm({
         const autoResult = await supabase
           .from("invoice_autopay_schedules")
           .upsert(schedule, { onConflict: "source_invoice_id" });
-        if (autoResult.error) throw autoResult.error;
+        if (autoResult.error) {
+          void qc.invalidateQueries({ queryKey: ["client-invoices", workspaceId] });
+          throw new Error("Invoice saved. The automatic payment schedule could not be confirmed. Save again to retry.");
+        }
       } else if (invoice?.id) {
         const autoResult = await supabase
           .from("invoice_autopay_schedules")
@@ -4309,7 +4466,7 @@ function InvoiceForm({
         {discountType !== "none" && (
           <Field label={discountType === "fixed" ? "Discount amount" : "Discount percent"}>
             <input
-              type="number"
+              type="number" aria-label={discountType === "fixed" ? "Discount amount" : "Discount percent"}
               min="0"
               max={discountType === "percentage" ? "100" : subtotalAmount || undefined}
               step="0.01"
@@ -4404,7 +4561,7 @@ function InvoiceForm({
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Total received so far">
           <input
-            type="number"
+            type="number" aria-label="Total received so far"
             min="0"
             max={effectiveAmount || undefined}
             step="0.01"
@@ -4435,7 +4592,7 @@ function InvoiceForm({
             label={checkoutPaymentType === "deposit" ? "Deposit amount" : "Fixed payment amount"}
           >
             <input
-              type="number"
+              type="number" aria-label={checkoutPaymentType === "deposit" ? "Deposit amount" : "Fixed payment amount"}
               min="0.01"
               max={effectiveAmount || undefined}
               step="0.01"
@@ -4495,6 +4652,7 @@ function InvoiceForm({
           <button
             type="button"
             role="switch"
+            aria-label="Automatic payments"
             aria-checked={autopayEnabled}
             onClick={() => setAutopayEnabled((enabled) => !enabled)}
             className={cn(
@@ -5047,20 +5205,20 @@ function ClientMemberRow({
           className="mt-2 flex flex-wrap items-end gap-2 border-t border-border/50 pt-2"
         >
           <div className="min-w-[130px] flex-1">
-            <label className="mb-1 block text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+            <label htmlFor={`client-first-name-${member.user_id}`} className="mb-1 block text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
               First name
             </label>
-            <input
+            <input id={`client-first-name-${member.user_id}`}
               value={firstName}
               onChange={(e) => setFirstName(e.target.value)}
               className={inputCls}
             />
           </div>
           <div className="min-w-[130px] flex-1">
-            <label className="mb-1 block text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+            <label htmlFor={`client-last-name-${member.user_id}`} className="mb-1 block text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
               Last name
             </label>
-            <input
+            <input id={`client-last-name-${member.user_id}`}
               value={lastName}
               onChange={(e) => setLastName(e.target.value)}
               className={inputCls}
@@ -5291,46 +5449,54 @@ function OnboardingModal({
   const [expiresAt, setExpiresAt] = useState("");
   const [timezone, setTimezone] = useState("America/New_York");
   const [email, setEmail] = useState("");
+  const [contact, setContact] = useState({
+    first: "", last: "", phone: "", services: "", source: "", priority: "normal", value: "", followUp: "",
+  });
+  const [workspaceId] = useState(() => crypto.randomUUID());
+  const [matchId, setMatchId] = useState("");
+  const [candidates, setCandidates] = useState<
+    { id: string; name: string; email: string | null; selectable: boolean }[]
+  >([]);
+  const [statusMessage, setStatusMessage] = useState("");
   const [access, setAccess] = useState<ClientAccountAccess>("client_admin");
   const [weddingDisplayName, setWeddingDisplayName] = useState("");
   const [weddingTheme, setWeddingTheme] = useState("olive");
 
   const create = useMutation({
     mutationFn: async ({ sendInvite }: { sendInvite: boolean }) => {
-      const { data: auth } = await supabase.auth.getUser();
-      const uid = auth.user?.id;
-      if (!uid) throw new Error("Not signed in");
-
+      setStatusMessage("");
       const finalSlug =
         (slug.trim() || name.trim())
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, "-")
-          .replace(/^-|-$/g, "") || `client-${Date.now()}`;
+          .replace(/^-|-$/g, "") || `client-${workspaceId.slice(0, 8)}`;
 
-      const { data: ws, error: wsErr } = await supabase
-        .from("workspaces")
-        .insert({
-          name: name.trim(),
-          slug: finalSlug,
-          industry: industry.trim() || null,
-          timezone,
-          created_by: uid,
-          status: "onboarding",
+      const { data: result, error: wsErr } = await db.rpc("create_client_with_crm", {
+        _workspace_id: workspaceId,
+        _workspace: {
+          name: name.trim(), slug: finalSlug, industry: industry.trim() || null, timezone,
           ...tierStorage(tier),
-          account_status: "pending",
           agreement_term: term || null,
           access_expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
-          invited_at: sendInvite ? new Date().toISOString() : null,
-          wedding_display_name:
-            tier === "wedding_client" ? weddingDisplayName.trim() || name.trim() : null,
+          wedding_display_name: tier === "wedding_client" ? weddingDisplayName.trim() || name.trim() : null,
           wedding_theme: tier === "wedding_client" ? weddingTheme : "olive",
-        })
-        .select()
-        .single();
+        },
+        _contact: {
+          first: contact.first, last: contact.last, email, phone: contact.phone,
+          services: contact.services.split(",").map((value) => value.trim()).filter(Boolean),
+          lead_source: contact.source.trim() || null,
+          priority: contact.priority,
+          value_cents: contact.value ? Math.round(Number(contact.value) * 100) : null,
+          follow_up: contact.followUp ? new Date(contact.followUp).toISOString() : null,
+        },
+        _match_id: matchId || null,
+      });
       if (wsErr) throw wsErr;
+      const ws = result as { id: string; name: string; crm: "linked" | "created" | "already_saved" } | { candidates: typeof candidates };
+      if ("candidates" in ws) return { kind: "match" as const, candidates: ws.candidates };
 
       if (!sendInvite) {
-        return { kind: "workspace_only" as const, workspace: ws.name };
+        return { kind: "workspace_only" as const, crm: ws.crm, inviteFailed: false };
       }
 
       const { data: inviteData, error: invErr } = await supabase.rpc("create_invite", {
@@ -5340,9 +5506,10 @@ function OnboardingModal({
         _app_role: appRoleForClientAccess(access),
         _expires_days: 14,
       });
-      if (invErr) throw invErr;
       const invite = (inviteData as { invite_id: string; raw_token: string }[] | null)?.[0];
-      if (!invite?.raw_token || !invite.invite_id) throw new Error("No token returned");
+      if (invErr || !invite?.raw_token || !invite.invite_id) {
+        return { kind: "workspace_only" as const, crm: ws.crm, inviteFailed: true };
+      }
 
       const link = `${window.location.origin}/accept-invite?token=${encodeURIComponent(invite.raw_token)}`;
       const delivery = await tryEmail(() => sendInviteEmail(invite.invite_id, link));
@@ -5351,33 +5518,62 @@ function OnboardingModal({
         link,
         email: email.trim(),
         workspace: ws.name,
+        crm: ws.crm,
         delivery,
       };
     },
     onSuccess: (data) => {
+      if (data.kind === "match") {
+        setCandidates(data.candidates);
+        setMatchId(data.candidates.length === 1 && data.candidates[0].selectable ? data.candidates[0].id : "");
+        return;
+      }
       qc.invalidateQueries({ queryKey: ["clients", "workspaces"] });
       qc.invalidateQueries({ queryKey: ["waveos", "workspaces"] });
+      qc.invalidateQueries({ queryKey: ["client-work-status"] });
+      qc.invalidateQueries({ queryKey: ["crm", "accounts"] });
+      const crmMessage = data.crm === "linked" ? "Linked to the existing CRM record." : data.crm === "created" ? "Created the CRM record." : "The CRM record is already saved.";
       if (data.kind === "workspace_only") {
-        toast.success(
-          "Workspace created. You can send the client invite later from the Invites tab.",
-        );
+        if (data.inviteFailed) {
+          toast.warning(`${crmMessage} The invite couldn’t be created. Retry from the client’s Invites tab.`);
+        } else {
+          toast.success(`Client saved. ${crmMessage}`);
+        }
         onClose();
         return;
       }
       toast.success(
         data.delivery.sent
-          ? "Workspace created and client invitation emailed."
-          : "Workspace and invite created. Copy the link to send it manually.",
+          ? `Client invitation emailed. ${crmMessage}`
+          : `Copy the invite link to send it manually. ${crmMessage}`,
       );
       onCreated(data);
     },
-    onError: (e: unknown) => {
-      toast.error(e instanceof Error ? e.message : "Failed to create workspace.");
+    onError: (error: unknown) => {
+      const message = readableError(error, "");
+      if (message.includes("client_match_")) {
+        setMatchId("");
+        setCandidates([]);
+        setStatusMessage("The CRM match changed. Review the matching records again.");
+      } else if (message.includes("client_intake_invalid")) {
+        setStatusMessage("Check the business name, contact name, email and phone number.");
+      } else if (message.includes("workspaces_slug") || message.includes("duplicate key")) {
+        setStatusMessage("That workspace slug is already in use. Choose a different slug or open the existing client.");
+      } else {
+        setStatusMessage("The client and CRM record couldn’t be saved. Try again.");
+      }
     },
   });
 
-  const canCreate = name.trim().length > 1;
-  const canInvite = canCreate && /@/.test(email);
+  const emailValid = /^[^\s@]+@[^\s@]+$/.test(email.trim());
+  const phoneLength = contact.phone.replace(/\D/g, "").length;
+  const canCreate = name.trim().length >= 2 && name.trim().length <= 160 &&
+    contact.first.trim().length >= 1 && contact.first.trim().length <= 80 &&
+    (!email.trim() || emailValid) &&
+    (!contact.phone.trim() || (phoneLength >= 7 && phoneLength <= 18)) &&
+    (!contact.value || (Number(contact.value) >= 0 && Number(contact.value) <= 21_474_836.47)) &&
+    (candidates.length === 0 || Boolean(matchId));
+  const canInvite = canCreate && emailValid;
 
   return (
     <ModalShell title="Onboard a new client" onClose={onClose}>
@@ -5397,12 +5593,34 @@ function OnboardingModal({
           <input
             required
             autoFocus
+            minLength={2}
+            maxLength={160}
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setCandidates([]);
+              setMatchId("");
+              setName(e.target.value);
+            }}
             placeholder="Acme Coffee Co."
             className={inputCls}
           />
         </Field>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Contact first name">
+            <input required maxLength={80} autoComplete="given-name" value={contact.first} onChange={(event) => setContact({ ...contact, first: event.target.value })} className={inputCls} />
+          </Field>
+          <Field label="Contact last name">
+            <input autoComplete="family-name" value={contact.last} onChange={(event) => setContact({ ...contact, last: event.target.value })} className={inputCls} />
+          </Field>
+          <Field label="Phone">
+            <input type="tel" autoComplete="tel" maxLength={60} value={contact.phone} onChange={(event) => {
+              setCandidates([]);
+              setMatchId("");
+              setContact({ ...contact, phone: event.target.value });
+            }} className={inputCls} />
+          </Field>
+        </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="URL slug (optional)">
@@ -5515,7 +5733,11 @@ function OnboardingModal({
           <input
             type="email"
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            onChange={(e) => {
+              setCandidates([]);
+              setMatchId("");
+              setEmail(e.target.value);
+            }}
             placeholder="owner@acmecoffee.com"
             className={inputCls}
           />
@@ -5523,6 +5745,36 @@ function OnboardingModal({
             Required only when sending the invitation now.
           </p>
         </Field>
+
+        <details className="space-y-3 rounded-lg border border-border p-3">
+          <summary className="cursor-pointer text-sm font-medium">CRM details</summary>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Interested services"><input value={contact.services} onChange={(event) => setContact({ ...contact, services: event.target.value })} className={inputCls} /></Field>
+            <Field label="Lead source"><input value={contact.source} onChange={(event) => setContact({ ...contact, source: event.target.value })} className={inputCls} /></Field>
+            <Field label="Estimated value ($)"><input type="number" min={0} max={21474836.47} step=".01" value={contact.value} onChange={(event) => setContact({ ...contact, value: event.target.value })} className={inputCls} /></Field>
+            <Field label="Next follow-up"><input type="datetime-local" value={contact.followUp} onChange={(event) => setContact({ ...contact, followUp: event.target.value })} className={inputCls} /></Field>
+            <Field label="Priority"><select value={contact.priority} onChange={(event) => setContact({ ...contact, priority: event.target.value })} className={inputCls}>
+              <option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option>
+            </select></Field>
+          </div>
+        </details>
+
+        {candidates.length > 0 && (
+          <div role="status" className="space-y-2 rounded-lg border border-warning/30 bg-warning/10 p-3">
+            <p className="text-sm">Confirm which existing CRM record to link, then save the client.</p>
+            <Field label="Matching CRM record">
+              <select value={matchId} onChange={(event) => setMatchId(event.target.value)} className={inputCls}>
+                <option value="">Select a matching record</option>
+                {candidates.map((record) => (
+                  <option key={record.id} value={record.id} disabled={!record.selectable}>
+                    {record.name}{record.email ? ` · ${record.email}` : ""}{record.selectable ? "" : " · Already linked or archived"}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+        )}
+        {statusMessage && <p role="alert" className="text-sm text-warning">{statusMessage}</p>}
 
         <Field label="Access in this workspace">
           <label className="flex items-center gap-3 rounded-xl border border-border bg-surface/60 p-3 text-sm text-foreground">
@@ -5661,7 +5913,7 @@ function PaymentOptionSwitch({
       </div>
       <button
         type="button"
-        role="switch"
+        role="switch" aria-label={label}
         aria-checked={enabled}
         onClick={onToggle}
         className={cn(
@@ -5678,9 +5930,21 @@ function PaymentOptionSwitch({
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
+  const generatedId = useId();
+  const labelClass = "mb-1.5 block text-xs font-medium text-muted-foreground";
+  if (isValidElement<{ id?: string }>(children) &&
+      (children.type === "input" || children.type === "select" || children.type === "textarea")) {
+    const id = children.props.id ?? generatedId;
+    return (
+      <div>
+        <label htmlFor={id} className={labelClass}>{label}</label>
+        {cloneElement(children, { id })}
+      </div>
+    );
+  }
   return (
-    <div>
-      <label className="mb-1.5 block text-xs font-medium text-muted-foreground">{label}</label>
+    <div role="group" aria-labelledby={generatedId}>
+      <p id={generatedId} className={labelClass}>{label}</p>
       {children}
     </div>
   );
@@ -5701,6 +5965,7 @@ function ModalShell({
     <div
       className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:px-4 sm:py-8"
       role="dialog"
+      aria-label={title}
     >
       <div className="absolute inset-0 bg-background/70 backdrop-blur" onClick={onClose} />
       <div
@@ -5709,7 +5974,7 @@ function ModalShell({
           wide ? "max-w-2xl" : "max-w-lg",
         )}
       >
-        <div className="sticky top-0 z-20 flex items-center justify-between border-b border-border/70 bg-background/95 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur sm:px-6 sm:pt-4">
+        <div className="sticky top-0 z-20 flex items-center justify-between border-b border-border/70 bg-background/95 px-3 pb-2 pt-[max(0.375rem,env(safe-area-inset-top))] backdrop-blur sm:px-6 sm:pb-3 sm:pt-4">
           <h2 className="min-w-0 truncate pr-3 text-base font-semibold text-foreground">{title}</h2>
           <button
             onClick={onClose}
@@ -5719,7 +5984,7 @@ function ModalShell({
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="p-4 sm:p-6">{children}</div>
+        <div className="p-3 sm:p-6">{children}</div>
       </div>
     </div>
   );

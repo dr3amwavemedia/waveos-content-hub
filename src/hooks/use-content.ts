@@ -77,6 +77,7 @@ export function useCreateContentItem(workspaceId: string | null) {
       title?: string;
       primary_caption?: string;
       media_asset_ids?: string[];
+      metadata?: ContentItem["metadata"];
       platforms: SocialPlatform[];
       platform_options?: Partial<Record<SocialPlatform, PostVariant["platform_options"]>>;
       scheduled_at?: string | null;
@@ -90,6 +91,7 @@ export function useCreateContentItem(workspaceId: string | null) {
           title: input.title ?? null,
           primary_caption: input.primary_caption ?? null,
           media_asset_ids: input.media_asset_ids ?? [],
+          ...(input.metadata ? { metadata: input.metadata } : {}),
           scheduled_at: input.scheduled_at ?? null,
           status: "draft",
           created_by: user.user?.id,
@@ -153,11 +155,13 @@ export function useSyncPostVariants() {
       workspaceId,
       platforms,
       primaryCaption,
+      platformOptions,
     }: {
       contentId: string;
       workspaceId: string;
       platforms: SocialPlatform[];
       primaryCaption: string;
+      platformOptions?: Partial<Record<SocialPlatform, PostVariant["platform_options"]>>;
     }) => {
       const { data: existing, error: readError } = await supabase
         .from("post_variants")
@@ -175,6 +179,7 @@ export function useSyncPostVariants() {
             workspace_id: workspaceId,
             platform,
             caption: primaryCaption,
+            platform_options: platformOptions?.[platform] ?? {},
             enabled: true,
           })),
         );

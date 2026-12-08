@@ -6,6 +6,7 @@ const agent = fs.readFileSync("src/routes/_authenticated/my-agent.tsx", "utf8");
 const actions = fs.readFileSync("src/lib/my-agent-actions.functions.ts", "utf8");
 const assist = fs.readFileSync("src/lib/wave-assist.functions.ts", "utf8");
 const authenticatedRoute = fs.readFileSync("src/routes/_authenticated/route.tsx", "utf8");
+const staffRouteAccess = fs.readFileSync("src/lib/staff-route-access.ts", "utf8");
 const shell = fs.readFileSync("src/components/app/app-shell.tsx", "utf8");
 const socialAccess = fs.readFileSync("src/lib/zernio.server.ts", "utf8");
 const analyticsSelection = fs.readFileSync("src/lib/my-agent-analytics.ts", "utf8");
@@ -67,8 +68,9 @@ test("My Agent composer reserves space above mobile navigation", () => {
 });
 
 test("every staff role can open My Agent within its existing workspace limits", () => {
-  assert.match(authenticatedRoute, /TEAM_ALLOWED_ROUTES = \[[\s\S]*"\/my-agent"/);
-  assert.match(authenticatedRoute, /CREW_ALLOWED_ROUTES = \[[\s\S]*"\/my-agent"/);
+  assert.match(authenticatedRoute, /isStaffRouteAllowed\(location\.pathname, teamRole\?\.staff_type\)/);
+  assert.match(staffRouteAccess, /TEAM_ALLOWED_ROUTES = \[[\s\S]*"\/my-agent"/);
+  assert.match(staffRouteAccess, /CREW_ALLOWED_ROUTES = \[[\s\S]*"\/my-agent"/);
   assert.match(shell, /TEAM_NAV: NavItem\[\] = \[[\s\S]*"\/my-agent"/);
   assert.match(actions, /staffIdentity && workspaceId === STAFF_WORKSPACE_ID/);
   assert.match(assist, /staffIdentity && data\.workspaceId === STAFF_WORKSPACE_ID/);
@@ -129,7 +131,7 @@ test("Campaign Builder keeps typed corrections inside the active tool", () => {
   assert.match(agent, /\(\\d\{1,2\}\)\\s\*\(\?:post\|posts\)/);
   assert.match(agent, /durationMatch/);
   assert.match(agent, /mentionedPlatforms/);
-  assert.match(agent, /activeTool === "campaign" && applyCampaignConversationInput\(input\)/);
+  assert.match(agent, /activeTool === "campaign" && applyCampaignConversationInput\(input, inputMode\)/);
 });
 
 test("My Agent media flow exposes all connected and device media sources", () => {
@@ -220,7 +222,10 @@ test("Campaign Manager continues after save with a working command center", () =
   assert.match(campaigns, /Scheduled/);
   assert.match(campaigns, /Published/);
   assert.match(campaigns, /Continue below in the campaign workspace/);
-  assert.doesNotMatch(campaigns, /contentFormats: input\.contentFormats/);
+  const planInsert = campaigns.match(/\.from\("campaign_plans"\)\s*\.insert\(\{([^}]+)\}\)/);
+  assert.ok(planInsert, "The campaign plan uses a separate database payload");
+  assert.doesNotMatch(planInsert[1], /\bcontentFormats\b/);
+  assert.match(campaigns, /campaignDirectionFn\(\{\s*data:\s*\{[^}]+contentFormats: input\.contentFormats/);
 });
 
 test("Video Maker has an automatic local playback fallback", () => {

@@ -465,7 +465,15 @@ function CompetitiveIntelligencePage() {
         confidence,
         methodology: METHOD,
       });
-      if (reportError) throw reportError;
+      if (reportError) {
+        if (!draft.selectedCompetitorId && competitorId && currentWorkspaceRef.current === workspaceId) {
+          const savedCompetitorId = competitorId;
+          setDraft((current) => ({ ...current, selectedCompetitorId: savedCompetitorId }));
+          void queryClient.invalidateQueries({ queryKey: ["competitors", workspaceId] });
+          throw new Error("Competitor saved. The report couldn’t be saved. Try again to finish.");
+        }
+        throw reportError;
+      }
       if (!competitorId) throw new Error("Competitor could not be saved.");
       return competitorId;
     },
@@ -498,6 +506,7 @@ function CompetitiveIntelligencePage() {
   }
 
   function selectCompetitor(id: string) {
+    if (saveReport.isPending) return;
     const competitor = competitors.data?.find((item) => item.id === id);
     if (!competitor) return;
     setDraft({
@@ -1256,7 +1265,7 @@ function CompetitiveIntelligencePage() {
             <Button
               size="icon"
               variant="ghost"
-              aria-label="Add competitor"
+              aria-label="Add competitor" disabled={saveReport.isPending}
               onClick={() => {
                 setDraft({
                   ...DEFAULT_DRAFT,

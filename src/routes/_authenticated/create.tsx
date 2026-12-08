@@ -1,4 +1,5 @@
 import { RequireFeature } from "@/components/app/require-feature";
+import { scheduledMediaFailureMessage } from "@/lib/publish-failure-guidance";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -53,6 +54,9 @@ import { publishContentItem } from "@/lib/publish.functions";
 import { waveAssist } from "@/lib/wave-assist.functions";
 import { SOCIAL_PLATFORM_GUIDANCE } from "@/lib/social-platform-guidance";
 import { preflightMediaAsset } from "@/lib/media-preflight";
+import { VideoCoverChooser } from "@/components/social/video-cover-chooser";
+import { readVideoCover, type VideoCover } from "@/lib/post-video-cover";
+import { alsoPublishStory, STORY_PLATFORMS } from "@/lib/post-story-destination";
 
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/app/empty-state";
@@ -196,6 +200,10 @@ function CreatePost() {
   const [savedId, setSavedId] = useState<string | null>(search.id ?? null);
   const editingId = search.id ?? savedId ?? null;
   const existing = useContentItem(editingId);
+  const existingMetadata = existing.data?.item?.metadata;
+  const restoringAgentPlatforms =
+    existingMetadata && typeof existingMetadata === "object" && !Array.isArray(existingMetadata) &&
+    existingMetadata.source === "my_agent" && existing.data?.variants.length === 0;
   const socialConnections = useSocialConnections(workspaceId);
   const composerAssets = useMediaAssets(workspaceId, {});
   const create = useCreateContentItem(workspaceId);
@@ -212,6 +220,8 @@ function CreatePost() {
   const [campaignBrief, setCampaignBrief] = useState("");
   const [platforms, setPlatforms] = useState<SocialPlatform[]>([]);
   const [pickedMedia, setPickedMedia] = useState<string[]>([]);
+  const [videoCover, setVideoCover] = useState<VideoCover | null>(null);
+  const [alsoStory, setAlsoStory] = useState(false);
   const [scheduledAt, setScheduledAt] = useState<string>("");
   const [activePlatform, setActivePlatform] = useState<SocialPlatform>("instagram");
   const [draftPlatformOptions, setDraftPlatformOptions] = useState<
@@ -252,7 +262,10 @@ function CreatePost() {
     search.media,
   ]);
 
-  const draftStorageKey = workspaceId ? `waveos-create-draft-${workspaceId}` : null;
+  const mediaHandoff = !search.studio && !search.id && search.media && search.destination;
+  const draftStorageKey = workspaceId
+    ? `waveos-create-draft-${workspaceId}${mediaHandoff ? `-${search.destination}-${search.media}` : ""}`
+    : null;
 
   useEffect(() => {
     if (
@@ -302,16 +315,17 @@ function CreatePost() {
       }
 
       if (Array.isArray(parsed.pickedMedia)) {
-        setPickedMedia(
-          parsed.pickedMedia.filter(
-            (mediaId: unknown): mediaId is string => typeof mediaId === "string",
-          ),
+        const restoredMedia = parsed.pickedMedia.filter(
+          (mediaId: unknown): mediaId is string => typeof mediaId === "string",
         );
+        setPickedMedia(restoredMedia);
+        setVideoCover(readVideoCover(parsed, restoredMedia));
       }
 
       if (typeof parsed.scheduledAt === "string") {
         setScheduledAt(parsed.scheduledAt);
       }
+      setAlsoStory(alsoPublishStory(parsed));
 
       if (parsed.platformOptions && typeof parsed.platformOptions === "object") {
         const restored = Object.fromEntries(
@@ -352,6 +366,8 @@ function CreatePost() {
           platforms,
           pickedMedia,
           scheduledAt,
+          videoCover,
+          alsoPublishToStory: alsoStory,
           platformOptions: draftPlatformOptions,
         }),
       );
@@ -367,6 +383,8 @@ function CreatePost() {
     pickedMedia,
     scheduledAt,
     draftPlatformOptions,
+    videoCover,
+    alsoStory,
   ]);
   useEffect(() => {
     if (search.studio) return;
@@ -397,12 +415,24 @@ function CreatePost() {
     );
     setCaption(needsCampaignCaption ? "" : (it.primary_caption ?? ""));
     setPickedMedia(it.media_asset_ids ?? []);
+    setVideoCover(readVideoCover(it.metadata, it.media_asset_ids ?? []));
+    setAlsoStory(alsoPublishStory(it.metadata));
     setScheduledAt(it.scheduled_at ? isoToDateTimeLocal(it.scheduled_at, workspaceTimeZone) : "");
 
     const vp = existing.data.variants.filter((v) => v.enabled).map((v) => v.platform);
     if (vp.length) {
       setPlatforms(vp);
       setActivePlatform(vp[0]);
+    } else if (restoringAgentPlatforms && Array.isArray(metadata.platforms)) {
+      const plannedPlatforms = Array.from(new Set(metadata.platforms.filter(
+        (platform): platform is SocialPlatform => ALL_PLATFORMS.includes(platform as SocialPlatform),
+      )));
+      setPlatforms(plannedPlatforms);
+      if (plannedPlatforms[0]) setActivePlatform(plannedPlatforms[0]);
+      const contentType = metadata.placement === "story" || metadata.placement === "reel" ? metadata.placement : null;
+      if (contentType) {
+        setDraftPlatformOptions(Object.fromEntries(plannedPlatforms.map((platform) => [platform, { contentType }])));
+      }
     } else if (
       isCampaignDraft &&
       typeof metadata.platform === "string" &&
@@ -436,6 +466,8 @@ function CreatePost() {
       setPickedMedia(snapshot.pickedMedia);
       setScheduledAt(snapshot.scheduledAt);
       setDraftPlatformOptions(snapshot.platformOptions);
+      setVideoCover(readVideoCover(snapshot, snapshot.pickedMedia));
+      setAlsoStory(alsoPublishStory(snapshot));
       restoredDrive.current = key;
       sessionStorage.removeItem(key);
       setDriveReturnNotice(
@@ -492,6 +524,8 @@ function CreatePost() {
       setPickedMedia(studioReturnedMedia(snapshot, search.media));
       setScheduledAt(snapshot.scheduledAt);
       setDraftPlatformOptions(snapshot.platformOptions);
+      setVideoCover(readVideoCover(snapshot, snapshot.pickedMedia));
+      setAlsoStory(alsoPublishStory(snapshot));
       setSavedId(snapshot.id ?? null);
       restoredStudio.current = search.studio;
     } catch {
@@ -507,6 +541,7 @@ function CreatePost() {
     contentId: string;
     matches: DuplicateGuardMatch[];
     expectedPlatforms: SocialPlatform[];
+    expectedAlsoStory: boolean;
   } | null>(null);
   const [assisting, setAssisting] = useState(false);
 
@@ -516,7 +551,7 @@ function CreatePost() {
     if (saveStatus === "saved") {
       setSaveStatus("idle");
     }
-  }, [title, caption, platforms, pickedMedia, scheduledAt]);
+  }, [title, caption, platforms, pickedMedia, scheduledAt, videoCover, alsoStory]);
   const accountSelections = Object.fromEntries(
     (existing.data?.variants ?? []).map((variant) => [
       variant.platform,
@@ -525,7 +560,18 @@ function CreatePost() {
   );
   const destinations = destinationLines(platforms, socialConnections.data ?? [], accountSelections);
   const destinationTitle = destinationHeadline(destinations);
+  const storyDestinations = platforms.filter((platform) => {
+    if (!STORY_PLATFORMS.includes(platform)) return false;
+    const variant = existing.data?.variants.find((row) => row.platform === platform);
+    const options = (variant?.platform_options ?? draftPlatformOptions[platform]) as { contentType?: string } | undefined;
+    return options?.contentType !== "story" && (socialConnections.data ?? []).some(
+      (connection) => connection.platform === platform && connection.provider === "zernio" &&
+        connection.connected && connection.connection_state === "connected",
+    );
+  });
+  const storyReady = storyDestinations.length > 0 && pickedMedia.length === 1;
   const status = existing.data?.item?.status ?? "draft";
+  const mediaFailure = scheduledMediaFailureMessage(status, existing.data?.item?.metadata);
   const isReview = status === "in_review";
   const canManageReview =
     reviewAccess.data?.canManage === true &&
@@ -555,6 +601,7 @@ function CreatePost() {
     mediaIds = pickedMedia,
   ): Promise<string | null> {
     if (!workspaceId) return null;
+    const cover = readVideoCover({ videoCover }, mediaIds);
     if (isReview) {
       const item = existing.data?.item;
       if (!item || !canManageReview || !reviewEditing)
@@ -581,6 +628,11 @@ function CreatePost() {
       return item.id;
     }
     if (savedId) {
+      const existingMetadata = existing.data?.item?.metadata;
+      const metadata = existingMetadata && typeof existingMetadata === "object" && !Array.isArray(existingMetadata)
+        ? { ...existingMetadata } : {};
+      const hadVideoCover = "videoCover" in metadata;
+      const hadStory = "alsoPublishToStory" in metadata;
       await update.mutateAsync({
         id: savedId,
         patch: {
@@ -588,6 +640,9 @@ function CreatePost() {
           primary_caption: primaryCaption || null,
           media_asset_ids: mediaIds,
           scheduled_at: scheduledAt ? zonedDateTimeToIso(scheduledAt, workspaceTimeZone) : null,
+          ...(cover || hadVideoCover || alsoStory || hadStory ? {
+            metadata: { ...metadata, videoCover: cover, alsoPublishToStory: alsoStory },
+          } : {}),
         },
       });
       await syncVariants.mutateAsync({
@@ -595,6 +650,7 @@ function CreatePost() {
         workspaceId,
         platforms,
         primaryCaption,
+        platformOptions: draftPlatformOptions,
       });
       return savedId;
     }
@@ -603,6 +659,7 @@ function CreatePost() {
       primary_caption: primaryCaption,
       media_asset_ids: mediaIds,
       platforms,
+      ...(cover || alsoStory ? { metadata: { videoCover: cover, alsoPublishToStory: alsoStory } } : {}),
       platform_options: draftPlatformOptions,
       scheduled_at: scheduledAt ? zonedDateTimeToIso(scheduledAt, workspaceTimeZone) : null,
     });
@@ -680,7 +737,7 @@ function CreatePost() {
           note: reviewNote || undefined,
         },
       });
-      if (action === "publish_now") await runPublish(item.id, false, platforms);
+      if (action === "publish_now") await runPublish(item.id, false, platforms, alsoPublishStory(item.metadata));
       else
         toast.success(
           action === "changes_requested"
@@ -752,6 +809,7 @@ function CreatePost() {
       );
     if (!caption.trim()) return toast.error("Add a caption before scheduling");
     if (!platforms.length) return toast.error("Pick at least one platform");
+    if (alsoStory && !storyReady) return toast.error("For a Story, choose one photo or video and a connected Instagram or Facebook profile.");
     const missingDestination = platforms.find((selectedPlatform) => {
       const connected = (socialConnections.data ?? []).filter(
         (connection) =>
@@ -802,6 +860,7 @@ function CreatePost() {
     if (!workspaceId) return;
     if (!caption.trim()) return toast.error("Add a caption before publishing");
     if (!platforms.length) return toast.error("Pick at least one platform");
+    if (alsoStory && !storyReady) return toast.error("For a Story, choose one photo or video and a connected Instagram or Facebook profile.");
     const missingDestination = platforms.find((selectedPlatform) => {
       const connected = (socialConnections.data ?? []).filter(
         (connection) =>
@@ -849,7 +908,7 @@ function CreatePost() {
       );
       if (
         !confirm(
-          `${destinationHeadline(lines)}\n\n${lines.map((line) => `• ${line.text}`).join("\n")}\n\nPublish right now?`,
+          `${destinationHeadline(lines)}\n\n${lines.map((line) => `• ${line.text}`).join("\n")}${alsoStory ? `\n• ${storyDestinations.map((platform) => `${PLATFORM_LABEL[platform]} Story`).join("\n• ")}` : ""}\n\nPublish right now?`,
         )
       )
         return;
@@ -863,7 +922,7 @@ function CreatePost() {
         navigate({ to: "/approvals" });
         return;
       }
-      await runPublish(id, false, shownPlatforms);
+      await runPublish(id, false, shownPlatforms, alsoStory);
     } catch (e) {
       showPublishError(e);
     } finally {
@@ -875,17 +934,18 @@ function CreatePost() {
     id: string,
     allowDuplicate: boolean,
     expectedPlatforms: SocialPlatform[],
+    expectedAlsoStory: boolean,
   ) {
-    const res = await publishFn({ data: { contentId: id, allowDuplicate, expectedPlatforms } });
+    const res = await publishFn({ data: { contentId: id, allowDuplicate, expectedPlatforms, expectedAlsoStory } });
     qc.invalidateQueries({ queryKey: ["content-items"] });
     qc.invalidateQueries({ queryKey: ["content-item", id] });
     if (res.duplicateGuard?.length) {
       // Nothing was sent. The user must explicitly confirm a second copy.
-      setDuplicateGuard({ contentId: id, matches: res.duplicateGuard, expectedPlatforms });
+      setDuplicateGuard({ contentId: id, matches: res.duplicateGuard, expectedPlatforms, expectedAlsoStory });
       return;
     }
     if (res.failed === 0 && res.pending === 0)
-      toast.success(`Published to ${res.success} channel${res.success === 1 ? "" : "s"}`);
+      toast.success(`Published to ${res.success} destination${res.success === 1 ? "" : "s"}`);
     else if (res.failed === 0)
       toast.success(
         `Published to ${res.success}; ${res.pending} channel${res.pending === 1 ? " is" : "s are"} still processing`,
@@ -899,11 +959,11 @@ function CreatePost() {
 
   async function handlePublishAnotherCopy() {
     if (!duplicateGuard || publishing !== null) return;
-    const { contentId, expectedPlatforms } = duplicateGuard;
+    const { contentId, expectedPlatforms, expectedAlsoStory } = duplicateGuard;
     setDuplicateGuard(null);
     setPublishing("now");
     try {
-      await runPublish(contentId, true, expectedPlatforms);
+      await runPublish(contentId, true, expectedPlatforms, expectedAlsoStory);
     } catch (e) {
       showPublishError(e);
     } finally {
@@ -998,6 +1058,8 @@ function CreatePost() {
         pickedMedia,
         scheduledAt,
         platformOptions: draftPlatformOptions,
+        videoCover,
+        alsoPublishToStory: alsoStory,
       }),
     );
     void navigate({
@@ -1011,7 +1073,7 @@ function CreatePost() {
       className={cn(
         "space-y-4 lg:space-y-6 lg:pb-0",
         // Room for the phone action bar, which also shows the destinations.
-        "pb-24",
+        "pb-36 lg:pb-24",
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1052,6 +1114,10 @@ function CreatePost() {
               {activeWorkspace.name} ·{" "}
               <span className="capitalize">{status.replaceAll("_", " ")}</span>
             </p>
+            {mediaFailure && <p role="status" className="mt-2 text-sm text-rose-300">{mediaFailure}</p>}
+            {restoringAgentPlatforms && platforms.length > 0 && (
+              <p role="status" className="mt-2 text-sm text-amber-200">Review the recovered platforms and save this draft to restore their details.</p>
+            )}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1251,11 +1317,28 @@ function CreatePost() {
                 <ImagePlus className="h-4 w-4" /> Add media
               </Button>
             </div>
+            {driveReturnNotice && (
+              <div role="status" className="border border-border bg-elevated p-3 text-sm text-foreground">
+                {driveReturnNotice}{" "}
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setDriveReturnNotice(null);
+                    setShowLibrary(true);
+                  }}
+                >
+                  Choose media again
+                </Button>
+              </div>
+            )}
             <MediaPreviewRow
               workspaceId={workspaceId}
               picked={pickedMedia}
               locked={locked}
+              videoCover={videoCover}
+              onVideoCoverChange={isReview ? undefined : setVideoCover}
               onRemove={(id) => {
+                if (videoCover?.videoId === id) setVideoCover(null);
                 if (!locked) setPickedMedia((cur) => cur.filter((x) => x !== id));
               }}
               onReorder={(from, to) =>
@@ -1276,6 +1359,20 @@ function CreatePost() {
                 })
               }
             />
+            <label className="mt-4 flex min-h-14 items-center justify-between gap-3 rounded-lg border border-border bg-surface/60 p-3">
+              <span className="min-w-0">
+                <span className="block text-sm font-medium">Also publish to Story</span>
+                <span className="block text-xs text-muted-foreground">
+                  {storyReady
+                    ? `Post the same media to ${storyDestinations.map((platform) => PLATFORM_LABEL[platform]).join(" and ")} Story at the same time.`
+                    : "Available with one photo or video and a connected Instagram or Facebook profile."}
+                </span>
+              </span>
+              <input type="checkbox" className="size-5 shrink-0 accent-primary" checked={alsoStory}
+                disabled={locked || isReview || (!alsoStory && !storyReady)}
+                onChange={(event) => setAlsoStory(event.target.checked)}
+              />
+            </label>
             {pickedMedia.length > 0 && (
               <div className="mt-3 flex flex-wrap gap-2">
                 <Button
@@ -1348,7 +1445,7 @@ function CreatePost() {
             {platforms.length > 0 ? (
               <div className="mt-4">
                 <VariantEditor
-                  contentId={savedId}
+                  contentId={restoringAgentPlatforms ? null : savedId}
                   variants={displayVariants}
                   platform={activePlatform}
                   connections={(socialConnections.data ?? []).filter(
@@ -1573,6 +1670,8 @@ function CreatePost() {
                   pickedMedia,
                   scheduledAt,
                   platformOptions: draftPlatformOptions,
+                  videoCover,
+                  alsoPublishToStory: alsoStory,
                 }),
               );
             },
@@ -1597,20 +1696,6 @@ function CreatePost() {
             setShowLibrary(false);
           }}
         />
-      )}
-      {driveReturnNotice && (
-        <div role="status" className="border border-border bg-elevated p-3 text-sm text-foreground">
-          {driveReturnNotice}{" "}
-          <Button
-            variant="outline"
-            onClick={() => {
-              setDriveReturnNotice(null);
-              setShowLibrary(true);
-            }}
-          >
-            Choose media again
-          </Button>
-        </div>
       )}
     </div>
   );
@@ -1687,7 +1772,7 @@ function DuplicatePublishDialog({
         </p>
         <ul className="mt-3 space-y-2">
           {matches.map((match) => {
-            const label = PLATFORM_LABEL[match.platform as SocialPlatform] ?? match.platform;
+            const label = `${PLATFORM_LABEL[match.platform as SocialPlatform] ?? match.platform}${match.requestKey?.endsWith(":story") ? " Story" : ""}`;
             return (
               <li
                 key={match.existingAttemptId}
@@ -1889,7 +1974,10 @@ function VariantEditor({
   onUpdate: (id: string, patch: Partial<PostVariant>) => Promise<void>;
 }) {
   const variant = variants.find((v) => v.platform === platform);
-  const [text, setText] = useState(variant?.caption ?? "");
+  const variantId = variant?.id;
+  const savedCaption = variant?.caption ?? "";
+  const previousCaption = useRef({ variantId, text: savedCaption });
+  const [text, setText] = useState(savedCaption);
   const options = (variant?.platform_options ?? {}) as {
     contentType?: string;
     accountIds?: string[];
@@ -1900,8 +1988,13 @@ function VariantEditor({
   );
 
   useEffect(() => {
-    setText(variant?.caption ?? "");
-  }, [variant?.id]);
+    const previous = previousCaption.current;
+    previousCaption.current = { variantId, text: savedCaption };
+    // Follow saved changes on the same platform without replacing a local edit.
+    setText((current) =>
+      previous.variantId !== variantId || current === previous.text ? savedCaption : current,
+    );
+  }, [variantId, savedCaption]);
 
   if (!contentId) {
     return (
@@ -1994,6 +2087,7 @@ function VariantEditor({
         />
       )}
       <textarea
+        aria-label={`${PLATFORM_LABEL[platform]} caption`}
         value={text}
         onChange={(e) => setText(e.target.value)}
         autoCapitalize="sentences"
@@ -2078,12 +2172,16 @@ function MediaPreviewRow({
   workspaceId,
   picked,
   locked,
+  videoCover,
+  onVideoCoverChange,
   onRemove,
   onReorder,
 }: {
   workspaceId: string | null;
   picked: string[];
   locked: boolean;
+  videoCover: VideoCover | null;
+  onVideoCoverChange?: (cover: VideoCover | null) => void;
   onRemove: (id: string) => void;
   onReorder: (from: number, to: number) => void;
 }) {
@@ -2094,6 +2192,7 @@ function MediaPreviewRow({
     (assets.data ?? []).forEach((a) => m.set(a.id, a));
     return m;
   }, [assets.data]);
+  const video = picked.length === 1 ? map.get(picked[0]) : undefined;
 
   if (!picked.length) {
     return (
@@ -2182,6 +2281,15 @@ function MediaPreviewRow({
           );
         })}
       </div>
+      {video?.mime_type.startsWith("video/") && onVideoCoverChange && (
+        <VideoCoverChooser
+          key={video.id}
+          asset={video}
+          locked={locked}
+          cover={videoCover?.videoId === video.id ? videoCover : null}
+          onChange={onVideoCoverChange}
+        />
+      )}
     </div>
   );
 }

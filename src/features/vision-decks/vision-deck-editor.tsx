@@ -536,7 +536,7 @@ export function VisionDeckEditor({
                     <div key={item.id} className="rounded-2xl border border-border bg-elevated/35 p-4">
                       <div className="grid gap-3 sm:grid-cols-[5rem_1fr_1fr_auto]">
                         <input
-                          type="number"
+                          type="number" aria-label={`Deliverable ${itemIndex + 1} quantity`}
                           min={1}
                           value={item.quantity}
                           onChange={(event) => {
@@ -937,7 +937,7 @@ export function VisionDeckEditor({
                   <div key={step.id} className="rounded-2xl border border-border bg-elevated/35 p-4">
                     <div className="grid gap-3 sm:grid-cols-[1fr_8rem_auto]">
                       <input
-                        value={step.phase}
+                        value={step.phase} aria-label={`Phase ${stepIndex + 1} name`}
                         onChange={(event) => {
                           const timeline = [...draft.content.timeline];
                           timeline[stepIndex] = { ...step, phase: event.target.value };
@@ -946,7 +946,7 @@ export function VisionDeckEditor({
                         className={inputClass}
                       />
                       <input
-                        value={step.timing}
+                        value={step.timing} aria-label={`Phase ${stepIndex + 1} timing`}
                         onChange={(event) => {
                           const timeline = [...draft.content.timeline];
                           timeline[stepIndex] = { ...step, timing: event.target.value };
@@ -986,7 +986,7 @@ export function VisionDeckEditor({
                       </div>
                     </div>
                     <textarea
-                      value={step.detail}
+                      value={step.detail} aria-label={`Phase ${stepIndex + 1} details`}
                       onChange={(event) => {
                         const timeline = [...draft.content.timeline];
                         timeline[stepIndex] = { ...step, detail: event.target.value };

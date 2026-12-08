@@ -30,6 +30,12 @@ import { cn } from "@/lib/utils";
 import { downloadCsv, safeCsvFilename, type CrmCsvRow } from "@/lib/crm-csv";
 import { parseBloomLeadsCsv } from "@/lib/bloom-csv";
 import { errorMessage } from "@/lib/error-message";
+import { editedDateTimeToIso, isoToDateTimeLocal } from "@/lib/date-time";
+import {
+  ClientWorkStatus,
+  ClientWorkStatusControl,
+  useClientWorkStatuses,
+} from "@/components/app/client-work-status";
 
 export const Route = createFileRoute("/_authenticated/crm")({
   beforeLoad: async () => {
@@ -143,13 +149,14 @@ const db = supabase as unknown as {
 };
 
 function CrmPage() {
+  const workStatuses = useClientWorkStatuses();
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [stage, setStage] = useState<Stage | "all">("all");
   const [priority, setPriority] = useState<Priority | "all">("all");
   const [assignee, setAssignee] = useState<"all" | "mine" | "unassigned" | string>("all");
   const [addOpen, setAddOpen] = useState(false);
-  const [selected, setSelected] = useState<Account | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const bloomInputRef = useRef<HTMLInputElement>(null);
 
@@ -259,6 +266,7 @@ function CrmPage() {
   });
 
   const accounts = useMemo(() => accountsQ.data ?? [], [accountsQ.data]);
+  const selected = accounts.find((account) => account.id === selectedId);
   const filtered = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return accounts.filter((account) => {
@@ -594,16 +602,18 @@ function CrmPage() {
           <>
             <div className="divide-y divide-border md:hidden">
               {filtered.map((account) => {
+                const active = workStatuses.data?.[account.linked_workspace_id ?? ""];
                 const contact =
                   account.crm_contacts?.find((c) => c.is_primary) ?? account.crm_contacts?.[0];
                 return (
                   <article key={account.id} className="space-y-3 p-4">
-                    <button onClick={() => setSelected(account)} className="block w-full text-left">
+                    <button onClick={() => setSelectedId(account.id)} className="block w-full text-left">
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <h3 className="truncate font-semibold text-foreground">
                             {account.business_name}
                           </h3>
+                          {active !== undefined && <ClientWorkStatus active={active} />}
                           <p className="truncate text-xs text-muted-foreground">
                             {contact?.email ??
                               account.email ??
@@ -679,17 +689,19 @@ function CrmPage() {
                 </thead>
                 <tbody className="divide-y divide-border">
                   {filtered.map((account) => {
+                    const active = workStatuses.data?.[account.linked_workspace_id ?? ""];
                     const contact =
                       account.crm_contacts?.find((c) => c.is_primary) ?? account.crm_contacts?.[0];
                     return (
                       <tr key={account.id} className="hover:bg-elevated/30">
                         <td className="px-4 py-3">
                           <button
-                            onClick={() => setSelected(account)}
+                            onClick={() => setSelectedId(account.id)}
                             className="font-medium hover:text-primary"
                           >
                             {account.business_name}
                           </button>
+                          {active !== undefined && <div className="mt-1"><ClientWorkStatus active={active} /></div>}
                           <div className="text-xs text-muted-foreground">
                             {account.industry || "Industry not set"}
                           </div>
@@ -778,7 +790,7 @@ function CrmPage() {
                         </td>
                         <td className="px-4 py-3 text-right">
                           <button
-                            onClick={() => setSelected(account)}
+                            onClick={() => setSelectedId(account.id)}
                             className="rounded-md p-2 hover:bg-elevated"
                             aria-label={`Open ${account.business_name}`}
                           >
@@ -807,9 +819,9 @@ function CrmPage() {
       {selected && (
         <AccountDrawer
           account={selected}
-          onClose={() => setSelected(null)}
+          onClose={() => setSelectedId(null)}
           onDeleted={() => {
-            setSelected(null);
+            setSelectedId(null);
             qc.invalidateQueries({ queryKey: ["crm"] });
           }}
           onRefresh={() => qc.invalidateQueries({ queryKey: ["crm"] })}
@@ -903,64 +915,60 @@ function AddLeadModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
     followUp: "",
   });
   const [busy, setBusy] = useState(false);
+  const saveAttempt = useRef<{ accountId: string; submittedFields: string } | null>(null);
   const set = (key: keyof typeof form, value: string) => setForm((f) => ({ ...f, [key]: value }));
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!form.business.trim() || !form.first.trim()) return;
+    if (busy || !form.business.trim() || !form.first.trim()) return;
     setBusy(true);
     try {
-      // The RPC is added by this branch's migration and will enter generated
-      // Supabase types after the migration is deployed.
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const { data: duplicates, error: dupError } = await (supabase as any).rpc(
-        "crm_find_duplicates",
-        {
-          _email: form.email.trim() || null,
-          _phone: form.phone.trim() || null,
-          _business_name: form.business.trim(),
-        },
-      );
-      if (dupError) throw dupError;
-      if (
-        duplicates?.length &&
-        !window.confirm(`Possible duplicate: ${duplicates[0].business_name}. Add this lead anyway?`)
-      )
-        return;
-      const { data: auth } = await supabase.auth.getUser();
-      const { data: account, error } = await db
-        .from("crm_accounts")
-        .insert({
-          business_name: form.business.trim(),
-          email: form.email.trim() || null,
-          phone: form.phone.trim() || null,
-          industry: form.industry.trim() || null,
-          interested_services: form.services
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean),
-          lead_source: form.source.trim() || null,
-          priority: form.priority,
-          estimated_value_cents: form.value ? Math.round(Number(form.value) * 100) : null,
-          next_follow_up_at: form.followUp ? new Date(form.followUp).toISOString() : null,
-          created_by: auth.user?.id,
-        })
-        .select("id")
-        .single();
-      if (error) throw error;
-      const { error: contactError } = await db.from("crm_contacts").insert({
-        account_id: account.id,
-        first_name: form.first.trim(),
-        last_name: form.last.trim() || null,
-        email: form.email.trim() || null,
-        phone: form.phone.trim() || null,
-        is_primary: true,
-        created_by: auth.user?.id,
+      const fields = {
+        _business_name: form.business.trim(),
+        _first_name: form.first.trim(),
+        _last_name: form.last.trim() || null,
+        _email: form.email.trim() || null,
+        _phone: form.phone.trim() || null,
+        _industry: form.industry.trim() || null,
+        _interested_services: form.services
+          .split(",")
+          .map((entry) => entry.trim())
+          .filter(Boolean),
+        _lead_source: form.source.trim() || null,
+        _priority: form.priority,
+        _estimated_value_cents: form.value ? Math.round(Number(form.value) * 100) : null,
+        _next_follow_up_at: form.followUp ? new Date(form.followUp).toISOString() : null,
+      };
+      const submittedFields = JSON.stringify(fields);
+      const sameAttempt =
+        saveAttempt.current?.submittedFields === submittedFields ? saveAttempt.current : null;
+      const { data, error: dupError } = await db.rpc("crm_find_duplicates", {
+        _email: fields._email,
+        _phone: fields._phone,
+        _business_name: fields._business_name,
       });
-      if (contactError) throw contactError;
+      if (dupError) throw dupError;
+      const matches = (data ?? []) as { account_id: string; business_name: string }[];
+      const alreadySaved =
+        sameAttempt && matches.some((match) => match.account_id === sameAttempt.accountId);
+      if (
+        matches.length > 0 &&
+        !alreadySaved &&
+        !window.confirm(`Possible duplicate: ${matches[0].business_name}. Add this lead anyway?`)
+      ) {
+        return;
+      }
+
+      const accountId = sameAttempt?.accountId ?? crypto.randomUUID();
+      saveAttempt.current = { accountId, submittedFields };
+      const { error } = await db.rpc("create_crm_lead_with_contact", {
+        _account_id: accountId,
+        ...fields,
+      });
+      if (error) throw error;
       toast.success("Lead added to WaveCRM.");
       onCreated();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not add lead.");
+    } catch (error) {
+      toast.error(errorMessage(error, "Could not add lead."));
     } finally {
       setBusy(false);
     }
@@ -1107,7 +1115,7 @@ function AccountDrawer({
   account: Account;
   onClose: () => void;
   onExport: () => void;
-  onRefresh: () => void;
+  onRefresh: () => Promise<void>;
   onDeleted: () => void;
   staff: StaffMember[];
   isOwner: boolean;
@@ -1115,6 +1123,8 @@ function AccountDrawer({
   const [tab, setTab] = useState<
     "overview" | "contacts" | "notes" | "tasks" | "communication" | "activity"
   >("overview");
+  const workStatuses = useClientWorkStatuses();
+  const active = workStatuses.data?.[account.linked_workspace_id ?? ""];
   const contact = account.crm_contacts?.find((c) => c.is_primary) ?? account.crm_contacts?.[0];
   const tabs = [
     ["overview", "Overview", BriefcaseBusiness],
@@ -1127,7 +1137,7 @@ function AccountDrawer({
   return (
     <div className="fixed inset-0 z-50">
       <button
-        className="absolute inset-0 bg-background/70 backdrop-blur-sm"
+        className="absolute inset-0 hidden bg-background/70 backdrop-blur-sm sm:block"
         onClick={onClose}
         aria-label="Close"
       />
@@ -1140,11 +1150,11 @@ function AccountDrawer({
               {account.industry || "Industry not set"}
             </p>
           </div>
-          <button onClick={onClose}>
+          <button type="button" aria-label="Close CRM record" onClick={onClose}>
             <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="mt-6 flex gap-2">
+        <div className="mt-6 flex flex-wrap gap-2">
           <button
             onClick={onExport}
             className="inline-flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm"
@@ -1157,6 +1167,11 @@ function AccountDrawer({
             </span>
           )}
         </div>
+        {account.linked_workspace_id && active !== undefined && (
+          <div className="mt-3">
+            <ClientWorkStatusControl workspaceId={account.linked_workspace_id} active={active} />
+          </div>
+        )}
         <div className="mt-6 flex gap-1 overflow-x-auto border-b border-border">
           {tabs.map(([value, label, Icon]) => (
             <button
@@ -1205,7 +1220,7 @@ function OverviewTab({
 }: {
   account: Account;
   contact: Contact | undefined;
-  onRefresh: () => void;
+  onRefresh: () => Promise<void>;
   onDeleted: () => void;
   isOwner: boolean;
 }) {
@@ -1214,14 +1229,16 @@ function OverviewTab({
   const [conversionTier, setConversionTier] = useState("retainer_full");
   const [conversionTerm, setConversionTerm] = useState("");
   const [editing, setEditing] = useState(false);
-  const [edit, setEdit] = useState({
+  const inputTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const currentFields = () => ({
     business: account.business_name,
     email: account.email ?? "",
     phone: account.phone ?? "",
     industry: account.industry ?? "",
     value: account.estimated_value_cents == null ? "" : String(account.estimated_value_cents / 100),
-    followUp: account.next_follow_up_at ? account.next_follow_up_at.slice(0, 16) : "",
+    followUp: account.next_follow_up_at ? isoToDateTimeLocal(account.next_follow_up_at, inputTimeZone) : "",
   });
+  const [edit, setEdit] = useState(currentFields);
   const workspacesQ = useQuery({
     queryKey: ["crm", "workspaces"],
     queryFn: async () => {
@@ -1297,7 +1314,7 @@ function OverviewTab({
           phone: edit.phone.trim() || null,
           industry: edit.industry.trim() || null,
           estimated_value_cents: edit.value ? Math.round(Number(edit.value) * 100) : null,
-          next_follow_up_at: edit.followUp ? new Date(edit.followUp).toISOString() : null,
+          next_follow_up_at: editedDateTimeToIso(edit.followUp, currentFields().followUp, inputTimeZone),
         })
         .eq("id", account.id);
       if (error) throw error;
@@ -1307,6 +1324,7 @@ function OverviewTab({
       onRefresh();
       toast.success("Account updated.");
     },
+    onError: (error: unknown) => toast.error(errorMessage(error, "Could not update the CRM account.")),
   });
   const archiveMutation = useMutation({
     mutationFn: async () => {
@@ -1319,11 +1337,13 @@ function OverviewTab({
         })
         .eq("id", account.id);
       if (error) throw error;
+      return archived;
     },
-    onSuccess: () => {
-      onRefresh();
-      toast.success(account.stage === "archived" ? "Lead restored." : "Lead archived.");
+    onSuccess: async (wasArchived) => {
+      await onRefresh();
+      toast.success(wasArchived ? "Lead restored." : "Lead archived.");
     },
+    onError: (error: unknown) => toast.error(errorMessage(error, "Could not change the lead’s archive status.")),
   });
   const deleteMutation = useMutation({
     mutationFn: async () => {
@@ -1349,7 +1369,7 @@ function OverviewTab({
     <div className="space-y-5">
       <div className="flex justify-end gap-2">
         <button
-          onClick={() => setEditing((value) => !value)}
+          onClick={() => { if (!editing) setEdit(currentFields()); setEditing(!editing); }}
           className="rounded-lg border border-border px-3 py-2 text-xs"
         >
           {editing ? "Cancel editing" : "Edit account"}
@@ -1584,19 +1604,17 @@ function ContactsTab({ accountId, onRefresh }: { accountId: string; onRefresh: (
   });
   const primaryMutation = useMutation({
     mutationFn: async (id: string) => {
-      const { error: clearError } = await db
-        .from("crm_contacts")
-        .update({ is_primary: false })
-        .eq("account_id", accountId)
-        .eq("is_primary", true);
-      if (clearError) throw clearError;
-      const { error } = await db.from("crm_contacts").update({ is_primary: true }).eq("id", id);
+      const { error } = await db.rpc("set_crm_primary_contact", {
+        _account_id: accountId,
+        _contact_id: id,
+      });
       if (error) throw error;
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["crm", "contacts", accountId] });
+    onSuccess: () => toast.success("Primary contact updated."),
+    onError: () => toast.error("Couldn't confirm the primary contact change. Try again."),
+    onSettled: () => {
       onRefresh();
-      toast.success("Primary contact updated.");
+      return qc.invalidateQueries({ queryKey: ["crm", "contacts", accountId] });
     },
   });
 
@@ -1691,7 +1709,8 @@ function ContactsTab({ accountId, onRefresh }: { accountId: string; onRefresh: (
                 ) : (
                   <button
                     onClick={() => primaryMutation.mutate(item.id)}
-                    className="text-xs text-primary hover:underline"
+                    disabled={primaryMutation.isPending}
+                    className="text-xs text-primary hover:underline disabled:opacity-50"
                   >
                     Make primary
                   </button>

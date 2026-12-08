@@ -35,5 +35,11 @@ export default defineConfig({
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
     },
+    ...(process.env.WAVEOS_CONTROL_CHROME === "1"
+      ? [{ name: "chrome-audit", use: { ...devices["Desktop Chrome"], channel: "chrome" } }]
+      : []),
+    ...(process.env.WAVEOS_FIXTURE === "1"
+      ? [{ name: "webkit", use: { ...devices["Desktop Safari"] } }]
+      : []),
   ],
 });

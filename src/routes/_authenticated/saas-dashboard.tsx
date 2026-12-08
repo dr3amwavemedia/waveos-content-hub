@@ -1,5 +1,5 @@
 import { createFileRoute, redirect, Link } from '@tanstack/react-router';
-import { queryOptions, useSuspenseQuery } from '@tanstack/react-query';
+import { queryOptions, useQuery } from '@tanstack/react-query';
 import { Activity, ArrowUpRight, BarChart3, RefreshCw, ShieldCheck } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { getSaaSDashboard } from '@/lib/saas-dashboard.functions';
@@ -16,7 +16,6 @@ export const Route = createFileRoute("/_authenticated/saas-dashboard")({
     const roles = await supabase.from('user_roles').select('role').eq('user_id',data.user.id);
     if (roles.error || !saasOwnerAllowed((roles.data ?? []).map(r=>r.role))) throw redirect({to:'/home'});
   },
-  loader: ({context})=>context.queryClient.ensureQueryData(dashboardQuery),
   head:()=>({meta:[{title:'SaaS Dashboard — WaveOS'},{name:'description',content:'Owner-only WaveOS subscription revenue, accounts and operational reporting.'},{property:'og:title',content:'SaaS Dashboard — WaveOS'},{property:'og:description',content:'WaveOS SaaS subscription and account reporting.'},{property:'og:type',content:'website'},{name:'twitter:card',content:'summary'},{name:'robots',content:'noindex'}]}),
   component:SaaSDashboard,
 });
@@ -26,7 +25,18 @@ function KPI({label,value,detail}:{label:string;value:string|number;detail:strin
   return <div className="min-w-0 rounded-lg border border-border bg-card p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-2 text-2xl font-semibold text-foreground">{value}</p><p className="mt-2 text-xs text-muted-foreground">{detail}</p></div>;
 }
 function SaaSDashboard() {
-  const query = useSuspenseQuery(dashboardQuery);
+  const query = useQuery(dashboardQuery);
+  if (!query.data) {
+    return (
+      <div className="space-y-3">
+        <h1 className="text-2xl font-semibold">SaaS Dashboard</h1>
+        <p role="status" className="text-sm text-muted-foreground">
+          {query.isError ? "Subscription reporting couldn’t load." : "Loading subscription reporting…"}
+        </p>
+        {query.isError && <Button variant="outline" onClick={() => void query.refetch()}>Try again</Button>}
+      </div>
+    );
+  }
   const {metrics:m,workspaces,lifecycle,invoiceAvailable,lifecycleAvailable,measuredAt} = query.data;
   const revenue = Object.entries(m.revenue);
   return <div className="space-y-5">

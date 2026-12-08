@@ -1,4 +1,5 @@
 import { CampaignPerformancePanel } from "@/components/performance/campaign-performance-panel";
+import { CampaignDraftSetup } from "@/components/campaign/campaign-draft-setup";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import {
@@ -183,7 +184,7 @@ export function DesktopCampaignManager({ controller }: { controller: CampaignMan
             </Button>
             <Button
               onClick={() => void generateDirection()}
-              disabled={!input.platforms.length || directionBusy || selectedMediaIds.length === 0}
+              disabled={!input.platforms.length || !input.contentFormats.length || directionBusy || selectedMediaIds.length === 0}
             >
               {directionBusy ? <SurferWaveSpinner className="size-5" /> : <Sparkles />} Analyze &
               Build Campaign
@@ -964,6 +965,7 @@ export function DesktopCampaignManager({ controller }: { controller: CampaignMan
           className="scroll-mt-24 space-y-5 sm:surface-card sm:p-6"
         >
           <MobileWorkflowSteps steps={mobileSteps} step={mobileStep} onChange={setMobileStep} />
+          <CampaignDraftSetup controller={controller} />
           <div className="grid gap-4 sm:grid-cols-2">
             <MobileWorkflowSection active={mobileStep === 0}>
               <Field label="Campaign name">
@@ -1317,6 +1319,7 @@ function ChoiceGroup({
               variant="outline"
               key={value}
               type="button"
+              aria-pressed={active}
               onClick={() => onToggle(value)}
               className={cn(
                 "min-h-10 rounded-full border px-3 text-xs font-semibold capitalize",
@@ -1364,7 +1367,7 @@ function CampaignMediaTile({
   const isVideo = asset.mime_type.startsWith("video/");
   return (
     <button
-      type="button"
+      type="button" aria-pressed={selected}
       onClick={onToggle}
       className={cn(
         "relative aspect-square overflow-hidden rounded-xl border bg-elevated",

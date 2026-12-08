@@ -53,6 +53,12 @@ import { analyzeSeoGrowth } from "@/lib/seo-growth.functions";
 import { useMediaAssets, useMediaFolders, useUploadAsset } from "@/hooks/use-media";
 import { cn } from "@/lib/utils";
 import { usePermissions } from "@/hooks/use-permissions";
+import { useActualCurrentUser, useCurrentUser } from "@/hooks/use-waveos";
+import { isWorkspaceNavigationAllowed } from "@/lib/staff-route-access";
+import { useImpersonateClient } from "@/hooks/use-impersonation";
+import { useWorkflowDraft } from "@/hooks/use-workflow-draft";
+import { AGENT_PROFILE_WORKFLOW, agentConversationKey, agentProfileMemory, type AgentProfileMemory } from "@/lib/my-agent-profile";
+import { agentCampaignHandoffPayload } from "@/components/campaign/use-campaign-manager";
 import { zonedDateTimeToIso } from "@/lib/date-time";
 
 type AgentMessage = {
@@ -230,7 +236,7 @@ export const Route = createFileRoute("/_authenticated/my-agent")({
       title="My Agent is not included in this plan"
       description="Upgrade your WaveOS plan to use workspace-aware text and voice guidance."
     >
-      <MyAgentPage />
+      <ActiveAgentProfile />
     </RequireFeature>
   ),
   head: () => ({ meta: [{ title: "My Agent — WaveOS" }] }),
@@ -288,9 +294,75 @@ function AgentMessageContent({ content }: { content: string }) {
   );
 }
 
-function MyAgentPage() {
+function ActiveAgentProfile() {
+  const { activeWorkspace } = useWorkspace();
+  const { data: user } = useActualCurrentUser();
+  const preview = useImpersonateClient();
+  if (preview.on || user?.actingAsStaff) {
+    return <p className="surface-card p-4">My Agent history is private to the signed-in profile. Exit profile preview to continue.</p>;
+  }
+  if (!activeWorkspace || !user) return <p role="status">Loading your agent profile…</p>;
+  return (
+    <MyAgentPage
+      key={agentConversationKey(user.actualUserId, activeWorkspace.id)}
+      userId={user.actualUserId}
+      profileName={[user.firstName, user.lastName].filter(Boolean).join(" ") || "Your profile"}
+    />
+  );
+}
+
+function AgentProfileSettings({ userId, workspaceId }: { userId: string; workspaceId: string }) {
+  const memory = useWorkflowDraft<AgentProfileMemory>({
+    workspaceId,
+    workflowKey: AGENT_PROFILE_WORKFLOW,
+    userId,
+  });
+  const [edited, setEdited] = useState<AgentProfileMemory>();
+  const [saved, setSaved] = useState(false);
+  const persisted = agentProfileMemory.safeParse(memory.data?.payload);
+  const values = edited ?? (persisted.success ? persisted.data : { goals: "", preferences: "" });
+  return (
+    <details className="border-b border-cyan-200/10 px-4 py-2">
+      <summary className="flex min-h-11 items-center text-sm font-medium text-cyan-100">
+        Agent profile
+      </summary>
+      {memory.isError ? (
+        <p role="alert" className="text-sm text-amber-200">Your profile preferences could not be loaded.</p>
+      ) : (
+        <form className="grid gap-2 pb-2 sm:grid-cols-2" onSubmit={(event) => {
+          event.preventDefault();
+          setSaved(false);
+          const input = agentProfileMemory.safeParse(values);
+          if (input.success) memory.save.mutate(input.data, { onSuccess: () => setSaved(true) });
+        }}>
+          <label className="grid gap-1 text-sm">Goals
+            <textarea aria-label="Goals" className="rounded-lg border border-cyan-200/20 bg-slate-950/30 p-2" maxLength={600} disabled={memory.isPending} value={values.goals} onChange={(event) => { setSaved(false); setEdited({ ...values, goals: event.target.value }); }} />
+          </label>
+          <label className="grid gap-1 text-sm">Working preferences
+            <textarea aria-label="Working preferences" className="rounded-lg border border-cyan-200/20 bg-slate-950/30 p-2" maxLength={600} disabled={memory.isPending} value={values.preferences} onChange={(event) => { setSaved(false); setEdited({ ...values, preferences: event.target.value }); }} />
+          </label>
+          <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
+            <Button type="submit" disabled={!edited || memory.isPending || memory.save.isPending}>Save agent profile</Button>
+            {saved && <span role="status">Agent profile saved.</span>}
+            {memory.save.isError && <span role="alert">Could not save your agent profile. Try again.</span>}
+          </div>
+        </form>
+      )}
+    </details>
+  );
+}
+
+function MyAgentPage({ userId, profileName }: { userId: string; profileName: string }) {
   const { activeWorkspace } = useWorkspace();
   const permissions = usePermissions();
+  const { data: currentUser } = useCurrentUser();
+  const allowsRoute = (path: string) => isWorkspaceNavigationAllowed(currentUser, path);
+  const canOpenPostEditor = permissions.can("can_connect_socials") && allowsRoute("/create");
+  const canOpenCampaigns = permissions.can("can_use_campaign_manager") && allowsRoute("/campaigns");
+  const canOpenStudio = permissions.can("can_use_creative_studio") && allowsRoute("/creative-studio");
+  const canOpenVideo = permissions.can("can_use_creative_studio") && allowsRoute("/video-maker");
+  const canOpenAnalytics = permissions.can("can_view_analytics_checkup") && allowsRoute("/analytics");
+  const canOpenLibrary = permissions.can("can_view_media_library") && allowsRoute("/content");
   const navigate = useNavigate();
   const assist = useServerFn(waveAssist);
   const loadConversation = useServerFn(getAgentConversation);
@@ -311,7 +383,7 @@ function MyAgentPage() {
     workspaceId,
     campaignMediaFolderId ? { folderId: campaignMediaFolderId } : {},
   );
-  const storageKey = workspaceId ? `waveos.assist.${workspaceId}` : null;
+  const storageKey = workspaceId ? agentConversationKey(userId, workspaceId) : null;
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [historyState, setHistoryState] = useState<"loading" | "synced" | "local">("loading");
@@ -356,6 +428,13 @@ function MyAgentPage() {
     maxPosts: 8,
     platforms: ["instagram"],
   });
+  const [campaignHandoffId, setCampaignHandoffId] = useState<string>();
+  const campaignHandoff = useWorkflowDraft<ReturnType<typeof agentCampaignHandoffPayload>>({
+    workspaceId: campaignHandoffId ? workspaceId : null,
+    workflowKey: "campaign-manager",
+    entityId: campaignHandoffId,
+    userId,
+  });
   const [postStep, setPostStep] = useState(0);
   const [postDraft, setPostDraft] = useState<AgentPostDraft>({
     idea: "",
@@ -367,7 +446,7 @@ function MyAgentPage() {
     timing: "later",
     scheduledAt: "",
   });
-  const [postSaved, setPostSaved] = useState<null | { id: string; title: string }>(null);
+  const [postSaved, setPostSaved] = useState<null | { id: string; title: string; variantsSaved: boolean }>(null);
   const [trendQuery, setTrendQuery] = useState("");
   const [trendType, setTrendType] = useState<"topic" | "hook" | "format" | "audio">("topic");
   const [trendResults, setTrendResults] = useState<AgentTrend[]>([]);
@@ -380,6 +459,7 @@ function MyAgentPage() {
   const uploadAgentMedia = useUploadAsset(workspaceId);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const lastSavedHistory = useRef("");
   const [loadedStorageKey, setLoadedStorageKey] = useState<string | null>(null);
 
   useEffect(() => {
@@ -392,7 +472,7 @@ function MyAgentPage() {
     }
     let cancelled = false;
     setHistoryState("loading");
-    void loadConversation({ data: { workspaceId: workspaceId! } })
+    void loadConversation({ data: { workspaceId: workspaceId!, profileId: userId } })
       .then((result) => {
         if (cancelled) return;
         const cloudMessages = restoreAgentMessages(result.messages);
@@ -403,7 +483,9 @@ function MyAgentPage() {
         } catch {
           localMessages = [];
         }
-        setMessages(cloudMessages.length ? cloudMessages : localMessages);
+        const restored = cloudMessages.length ? cloudMessages : localMessages;
+        lastSavedHistory.current = JSON.stringify(restored);
+        setMessages(restored);
         setThreadId(result.threadId ?? crypto.randomUUID());
         setHistoryState(result.cloudAvailable ? "synced" : "local");
         setLoadedStorageKey(storageKey);
@@ -423,17 +505,23 @@ function MyAgentPage() {
     return () => {
       cancelled = true;
     };
-  }, [loadConversation, storageKey, workspaceId]);
+  }, [loadConversation, storageKey, userId, workspaceId]);
 
   useEffect(() => {
+    const serialized = JSON.stringify(messages.slice(-MAX_VISIBLE_MESSAGES));
     if (storageKey && loadedStorageKey === storageKey) {
-      sessionStorage.setItem(storageKey, JSON.stringify(messages.slice(-MAX_VISIBLE_MESSAGES)));
+      try {
+        sessionStorage.setItem(storageKey, serialized);
+      } catch {
+        // Storage can be blocked in private browsers. Cloud sync is independent.
+      }
     }
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
     if (
       !workspaceId ||
       !threadId ||
       !messages.length ||
+      serialized === lastSavedHistory.current ||
       loadedStorageKey !== storageKey ||
       historyState !== "synced"
     )
@@ -443,6 +531,7 @@ function MyAgentPage() {
       void saveConversation({
         data: {
           workspaceId,
+          profileId: userId,
           threadId,
           title: (firstUserMessage || "New conversation").slice(0, 120),
           messages: messages.slice(-MAX_VISIBLE_MESSAGES),
@@ -450,6 +539,7 @@ function MyAgentPage() {
       })
         .then((result) => {
           if (!result.cloudAvailable) setHistoryState("local");
+          else lastSavedHistory.current = serialized;
         })
         .catch(() => setHistoryState("local"));
     }, 450);
@@ -461,12 +551,19 @@ function MyAgentPage() {
     saveConversation,
     storageKey,
     threadId,
+    userId,
     workspaceId,
   ]);
 
   useEffect(
     () => () => {
-      recognitionRef.current?.stop();
+      const recognition = recognitionRef.current;
+      if (recognition) {
+        recognition.onresult = null;
+        recognition.onerror = null;
+        recognition.onend = null;
+        recognition.stop();
+      }
       window.speechSynthesis?.cancel();
     },
     [],
@@ -478,11 +575,12 @@ function MyAgentPage() {
     return message;
   }
 
-  function startCampaignBuilder(prompt?: string) {
-    if (prompt) addUserMessage(prompt);
+  function startCampaignBuilder(prompt?: string, inputMode: AgentMessage["inputMode"] = "text") {
+    if (prompt) addUserMessage(prompt, inputMode);
     setDraft("");
     setToolError(null);
     setCampaignSaved(null);
+    setCampaignHandoffId(crypto.randomUUID());
     setCampaignStep(0);
     setCampaignDraft({
       name: "",
@@ -496,8 +594,19 @@ function MyAgentPage() {
     setActiveTool("campaign");
   }
 
-  function startPostBuilder(prompt?: string, mediaAssetIds = agentPickedMedia, idea = "") {
-    if (prompt) addUserMessage(prompt);
+  async function continueCampaignManually() {
+    if (!campaignHandoffId || !campaignHandoff.isSuccess || campaignHandoff.save.isPending) return;
+    setToolError(null);
+    try {
+      await campaignHandoff.save.mutateAsync(agentCampaignHandoffPayload(campaignDraft, campaignMediaIds));
+      await navigate({ to: "/campaigns", search: { draft: campaignHandoffId } });
+    } catch {
+      setToolError("Your campaign draft could not be saved. Try again to continue in Campaign Manager.");
+    }
+  }
+
+  function startPostBuilder(prompt?: string, mediaAssetIds = agentPickedMedia, idea = "", inputMode: AgentMessage["inputMode"] = "text") {
+    if (prompt) addUserMessage(prompt, inputMode);
     setDraft("");
     setToolError(null);
     setPostSaved(null);
@@ -515,8 +624,8 @@ function MyAgentPage() {
     setActiveTool("post");
   }
 
-  function openStudioLauncher(prompt?: string) {
-    if (prompt) addUserMessage(prompt);
+  function openStudioLauncher(prompt?: string, inputMode: AgentMessage["inputMode"] = "text") {
+    if (prompt) addUserMessage(prompt, inputMode);
     setDraft("");
     setToolError(null);
     setActiveTool("studio");
@@ -584,7 +693,7 @@ function MyAgentPage() {
           variants: postDraft.variants,
         },
       });
-      setPostSaved({ id: result.id, title: result.title });
+      setPostSaved({ id: result.id, title: result.title, variantsSaved: result.variantsSaved });
       setPostStep(5);
     } catch (caught) {
       setToolError(caught instanceof Error ? caught.message : "Post draft could not be saved.");
@@ -627,8 +736,9 @@ function MyAgentPage() {
   function openAgentTool(
     tool: "trends" | "competitive" | "seo" | "media" | "publish" | "operations",
     prompt?: string,
+    inputMode: AgentMessage["inputMode"] = "text",
   ) {
-    if (prompt) addUserMessage(prompt);
+    if (prompt) addUserMessage(prompt, inputMode);
     setDraft("");
     setToolError(null);
     setActiveTool(tool);
@@ -842,7 +952,7 @@ function MyAgentPage() {
     }
   }
 
-  function applyCampaignConversationInput(input: string) {
+  function applyCampaignConversationInput(input: string, inputMode: AgentMessage["inputMode"]) {
     const normalized = input.toLowerCase();
     let handled = false;
     let nextStep = campaignStep;
@@ -947,12 +1057,13 @@ function MyAgentPage() {
     setMessages((current) =>
       [
         ...current,
-        newAgentMessage("user", input),
+        newAgentMessage("user", input, inputMode),
         newAgentMessage(
           "assistant",
           updates.length
             ? `Updated your campaign: ${updates.join(" · ")}. Your existing media selections are unchanged. Review the plan before saving.`
             : "Got it. I've kept the current campaign settings. You can adjust the details before saving.",
+          inputMode,
         ),
       ].slice(-MAX_VISIBLE_MESSAGES),
     );
@@ -965,9 +1076,10 @@ function MyAgentPage() {
 
   async function sendMessage(raw: string, speakReply = false) {
     const input = raw.trim();
-    if (!input || !workspaceId || busy || toolBusy) return;
+    if (!input || !workspaceId || loadedStorageKey !== storageKey || busy || toolBusy) return;
+    const inputMode = speakReply ? "voice" : "text";
 
-    if (activeTool === "campaign" && applyCampaignConversationInput(input)) {
+    if (activeTool === "campaign" && applyCampaignConversationInput(input, inputMode)) {
       return;
     }
     if (activeTool === "post" && postStep === 0 && !postDraft.idea.trim()) {
@@ -1028,7 +1140,7 @@ function MyAgentPage() {
       return;
     }
     if (requestedCampaignIntent === "create_new") {
-      startCampaignBuilder(input);
+      startCampaignBuilder(input, inputMode);
       return;
     }
     if (
@@ -1052,7 +1164,7 @@ function MyAgentPage() {
         normalized,
       ) || /\b(?:let'?s|we should|can you)\s+(?:make|keep|have)\b/.test(normalized);
     if (explicitNewPostRequest && !isRevision) {
-      startPostBuilder(input, agentPickedMedia, input.slice(0, 500));
+      startPostBuilder(input, agentPickedMedia, input.slice(0, 500), inputMode);
       return;
     }
     if (
@@ -1060,37 +1172,37 @@ function MyAgentPage() {
         normalized,
       )
     ) {
-      openStudioLauncher(input);
+      openStudioLauncher(input, inputMode);
       return;
     }
     if (/(trend|trending|viral|what.*hot|hot right now)/.test(normalized)) {
-      openAgentTool("trends", input);
+      openAgentTool("trends", input, inputMode);
       return;
     }
     if (/(competitor|competitive|compare.*business|research.*business)/.test(normalized)) {
-      openAgentTool("competitive", input);
+      openAgentTool("competitive", input, inputMode);
       return;
     }
     if (/(seo|google growth|search growth|website audit)/.test(normalized)) {
-      openAgentTool("seo", input);
+      openAgentTool("seo", input, inputMode);
       return;
     }
     if (
       /(media|library|files|footage|photos|videos)/.test(normalized) &&
       /(find|pick|choose|open|select|browse)/.test(normalized)
     ) {
-      openAgentTool("media", input);
+      openAgentTool("media", input, inputMode);
       return;
     }
     if (/(schedule|publish|posting calendar|review.*post|scheduled posts)/.test(normalized)) {
-      openAgentTool("publish", input);
+      openAgentTool("publish", input, inputMode);
       return;
     }
     if (
       /(client|invoice|contract|delivery|signwell|project)/.test(normalized) &&
       /(create|make|add|manage|open|send|review|new)/.test(normalized)
     ) {
-      openAgentTool("operations", input);
+      openAgentTool("operations", input, inputMode);
       return;
     }
 
@@ -1111,6 +1223,7 @@ function MyAgentPage() {
           mode: "advisor",
           input,
           workspaceId,
+          profileId: userId,
           conversation: prior,
           context: JSON.stringify({
             workspace: activeWorkspace?.name ?? "WaveOS",
@@ -1258,9 +1371,11 @@ function MyAgentPage() {
                 ))}
             </div>
             <div className="mt-3 grid grid-cols-2 gap-2">
-              <Button variant="outline" onClick={() => void navigate({ to: "/analytics" })}>
-                Open Analytics
-              </Button>
+              {canOpenAnalytics && (
+                <Button variant="outline" onClick={() => void navigate({ to: "/analytics" })}>
+                  Open Analytics
+                </Button>
+              )}
               <Button onClick={() => startCampaignBuilder()}>Build a campaign</Button>
             </div>
           </>
@@ -1292,7 +1407,7 @@ function MyAgentPage() {
               </span>
             </div>
             <p className="truncate text-xs text-slate-400">
-              One conversation for text and voice · {activeWorkspace?.name ?? "WaveOS"}
+              {profileName} · {activeWorkspace?.name ?? "WaveOS"} · Text and voice
             </p>
             <p
               className={cn(
@@ -1320,7 +1435,10 @@ function MyAgentPage() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => setVoiceReplies((current) => !current)}
+            onClick={() => {
+              if (voiceReplies) window.speechSynthesis?.cancel();
+              setVoiceReplies(!voiceReplies);
+            }}
             aria-pressed={voiceReplies}
             title="Speak answers after voice questions"
           >
@@ -1331,6 +1449,7 @@ function MyAgentPage() {
             type="button"
             variant="ghost"
             size="sm"
+            disabled={busy || listening || historyState === "loading"}
             onClick={() => {
               setMessages([]);
               setThreadId(crypto.randomUUID());
@@ -1359,6 +1478,7 @@ function MyAgentPage() {
         </div>
       </header>
 
+      {workspaceId && <AgentProfileSettings userId={userId} workspaceId={workspaceId} />}
       <main className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6" aria-live="polite">
         {messages.length === 0 ? (
           <div className="mx-auto flex min-h-[22rem] max-w-2xl flex-col items-center justify-center text-center">
@@ -1498,6 +1618,7 @@ function MyAgentPage() {
                 </ul>
                 <Button
                   className="mt-4 w-full"
+                  disabled={!canOpenCampaigns}
                   onClick={() => {
                     sessionStorage.setItem(
                       `waveos.campaign.open.${workspaceId}`,
@@ -1704,7 +1825,7 @@ function MyAgentPage() {
                     </div>
                     <Button
                       className="w-full"
-                      disabled={!campaignMediaIds.length || toolBusy}
+                      disabled={!canOpenCampaigns || !campaignMediaIds.length || toolBusy}
                       onClick={() => void finishCampaign()}
                     >
                       {toolBusy ? <Loader2 className="animate-spin" /> : <CheckCircle2 />} Create
@@ -1734,6 +1855,23 @@ function MyAgentPage() {
                       </Button>
                     </div>
                   </div>
+                )}
+                {campaignStep < 6 && campaignDraft.name.trim() && canOpenCampaigns && (
+                  <Button
+                    variant="outline"
+                    className="mt-4 min-h-11"
+                    disabled={campaignHandoff.isPending || campaignHandoff.save.isPending || toolBusy}
+                    onClick={() => {
+                      if (campaignHandoff.isError) {
+                        setToolError("Draft storage could not be reached. Retry once it is available.");
+                        void campaignHandoff.refetch();
+                        return;
+                      }
+                      void continueCampaignManually();
+                    }}
+                  >
+                    {campaignHandoff.save.isPending ? "Saving campaign draft…" : "Continue in Campaign Manager"}
+                  </Button>
                 )}
                 {toolError && <p className="mt-3 text-xs text-amber-200">{toolError}</p>}
               </section>
@@ -1863,7 +2001,7 @@ function MyAgentPage() {
                       <p className="text-[10px] uppercase tracking-wide text-slate-400">
                         Caption preview
                       </p>
-                      <textarea
+                      <textarea aria-label="Caption preview"
                         value={postDraft.caption}
                         onChange={(event) => {
                           const caption = event.currentTarget.value;
@@ -1926,7 +2064,7 @@ function MyAgentPage() {
                         <Button
                           key={timing}
                           size="sm"
-                          variant={postDraft.timing === timing ? "secondary" : "outline"}
+                          variant={postDraft.timing === timing ? "secondary" : "outline"} aria-pressed={postDraft.timing === timing}
                           onClick={() => setPostDraft((current) => ({ ...current, timing }))}
                         >
                           {label}
@@ -1956,7 +2094,7 @@ function MyAgentPage() {
                     <Button
                       className="w-full"
                       disabled={
-                        toolBusy || (postDraft.timing === "schedule" && !postDraft.scheduledAt)
+                        !canOpenPostEditor || toolBusy || (postDraft.timing === "schedule" && !postDraft.scheduledAt)
                       }
                       onClick={() => void finishPostDraft()}
                     >
@@ -1972,10 +2110,12 @@ function MyAgentPage() {
                         <CheckCircle2 className="h-4 w-4" /> Post draft created
                       </div>
                       <p className="mt-1 text-xs text-slate-300">{postSaved.title}</p>
+                      {!postSaved.variantsSaved && <p role="status" className="mt-2 text-xs text-amber-200">Platform details couldn’t be saved. Open the draft to review and save them.</p>}
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <Button
                         variant="outline"
+                        disabled={!canOpenPostEditor}
                         onClick={() =>
                           void navigate({ to: "/create", search: { id: postSaved.id } })
                         }
@@ -1998,6 +2138,7 @@ function MyAgentPage() {
                 <div className="mt-3 grid grid-cols-3 gap-2">
                   <button
                     type="button"
+                    disabled={!canOpenStudio}
                     onClick={() =>
                       void navigate({
                         to: "/creative-studio",
@@ -2015,6 +2156,7 @@ function MyAgentPage() {
                   </button>
                   <button
                     type="button"
+                    disabled={!canOpenStudio}
                     onClick={() =>
                       void navigate({
                         to: "/creative-studio",
@@ -2032,6 +2174,7 @@ function MyAgentPage() {
                   </button>
                   <button
                     type="button"
+                    disabled={!canOpenVideo}
                     onClick={() => void navigate({ to: "/video-maker" })}
                     className="flex min-h-24 flex-col items-center justify-center gap-2 rounded-xl border border-cyan-200/15 bg-black/10 px-2 text-xs font-semibold hover:bg-cyan-200/10"
                   >
@@ -2110,6 +2253,7 @@ function MyAgentPage() {
                 <Button
                   className="mt-3 w-full"
                   variant="outline"
+                  disabled={!allowsRoute("/trending-now") || !permissions.can("can_use_competitive_intelligence")}
                   onClick={() => void navigate({ to: "/trending-now" })}
                 >
                   Open full Trending Now
@@ -2173,6 +2317,7 @@ function MyAgentPage() {
                 <Button
                   className="mt-3 w-full"
                   variant="outline"
+                  disabled={!allowsRoute("/competitive-intelligence") || !permissions.can("can_use_competitive_intelligence")}
                   onClick={() => void navigate({ to: "/competitive-intelligence" })}
                 >
                   Open full report tool
@@ -2224,6 +2369,7 @@ function MyAgentPage() {
                 <Button
                   className="mt-3 w-full"
                   variant="outline"
+                  disabled={!canOpenAnalytics}
                   onClick={() => void navigate({ to: "/analytics" })}
                 >
                   Open SEO Growth
@@ -2242,11 +2388,11 @@ function MyAgentPage() {
                   <Button className="col-span-2" onClick={() => setShowAgentMediaPicker(true)}>
                     <FolderOpen /> Pick media
                   </Button>
-                  <Button variant="outline" onClick={() => void navigate({ to: "/content" })}>
+                  <Button variant="outline" disabled={!canOpenLibrary} onClick={() => void navigate({ to: "/content" })}>
                     <FolderOpen /> Browse library
                   </Button>
                   <Button
-                    disabled={!agentPickedMedia.length}
+                    disabled={!canOpenPostEditor || !agentPickedMedia.length}
                     onClick={() =>
                       void navigate({
                         to: "/create",
@@ -2265,6 +2411,7 @@ function MyAgentPage() {
                   </Button>
                   <Button
                     variant="outline"
+                    disabled={!canOpenStudio}
                     onClick={() =>
                       void navigate({
                         to: "/creative-studio",
@@ -2279,7 +2426,7 @@ function MyAgentPage() {
                   >
                     <ImageIcon /> Graphic
                   </Button>
-                  <Button variant="outline" onClick={() => void navigate({ to: "/video-maker" })}>
+                  <Button variant="outline" disabled={!canOpenVideo} onClick={() => void navigate({ to: "/video-maker" })}>
                     <Video /> Video
                   </Button>
                 </div>
@@ -2301,13 +2448,13 @@ function MyAgentPage() {
                   goes live accidentally.
                 </p>
                 <div className="mt-3 grid grid-cols-2 gap-2">
-                  <Button variant="outline" onClick={() => void navigate({ to: "/content" })}>
+                  <Button variant="outline" disabled={!canOpenLibrary} onClick={() => void navigate({ to: "/content" })}>
                     Review drafts
                   </Button>
-                  <Button variant="outline" onClick={() => void navigate({ to: "/calendar" })}>
+                  <Button variant="outline" disabled={!allowsRoute("/calendar") || !permissions.can("can_view_calendar_preview")} onClick={() => void navigate({ to: "/calendar" })}>
                     Open calendar
                   </Button>
-                  <Button variant="outline" onClick={() => void navigate({ to: "/approvals" })}>
+                  <Button variant="outline" disabled={!allowsRoute("/approvals")} onClick={() => void navigate({ to: "/approvals" })}>
                     Approvals
                   </Button>
                   <Button onClick={() => startPostBuilder()}>Create next post</Button>
@@ -2324,7 +2471,7 @@ function MyAgentPage() {
                   Every screen still enforces your staff or client permissions.
                 </p>
                 <div className="mt-3 grid grid-cols-2 gap-2">
-                  {permissions.isStaff && (
+                  {permissions.isStaff && allowsRoute("/clients") && (
                     <Button onClick={() => void navigate({ to: "/clients" })}>
                       Clients, invoices & contracts
                     </Button>
@@ -2332,9 +2479,11 @@ function MyAgentPage() {
                   <Button variant="outline" onClick={() => void navigate({ to: "/deliveries" })}>
                     Deliveries & Frame.io
                   </Button>
-                  <Button variant="outline" onClick={() => void navigate({ to: "/approvals" })}>
-                    Approvals
-                  </Button>
+                  {allowsRoute("/approvals") && (
+                    <Button variant="outline" onClick={() => void navigate({ to: "/approvals" })}>
+                      Approvals
+                    </Button>
+                  )}
                   <Button
                     variant="outline"
                     onClick={() =>
@@ -2343,9 +2492,11 @@ function MyAgentPage() {
                   >
                     Projects
                   </Button>
-                  <Button variant="outline" onClick={() => void navigate({ to: "/content" })}>
-                    Content library
-                  </Button>
+                  {canOpenLibrary && (
+                    <Button variant="outline" onClick={() => void navigate({ to: "/content" })}>
+                      Content library
+                    </Button>
+                  )}
                 </div>
                 <p className="mt-3 text-[11px] leading-5 text-slate-400">
                   {permissions.isStaff
@@ -2393,7 +2544,7 @@ function MyAgentPage() {
             <button
               type="button"
               onClick={startVoice}
-              disabled={busy}
+              disabled={busy || historyState === "loading"}
               className={cn(
                 "flex h-11 w-11 shrink-0 items-center justify-center rounded-xl transition-colors",
                 listening ? "bg-rose-400/20 text-rose-200" : "text-cyan-200 hover:bg-cyan-300/10",
@@ -2417,7 +2568,7 @@ function MyAgentPage() {
             />
             <button
               type="submit"
-              disabled={!draft.trim() || busy}
+              disabled={!draft.trim() || busy || historyState === "loading"}
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-cyan-300 text-[#031326] hover:brightness-110 disabled:opacity-35"
               aria-label="Send message"
             >
@@ -2426,7 +2577,7 @@ function MyAgentPage() {
           </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-slate-500">
             <span>Text and voice share this thread · suggestions only</span>
-            {latestAnswer && (
+            {latestAnswer && canOpenPostEditor && (
               <button
                 type="button"
                 className="font-semibold text-cyan-300 hover:text-cyan-200"

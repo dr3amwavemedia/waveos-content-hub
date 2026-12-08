@@ -33,6 +33,7 @@ import { AiProcessingIndicator, SurferWaveSpinner } from "@/components/app/ai-pr
 import { CampaignReadinessPanel } from "@/components/campaign/campaign-readiness-panel";
 import { CAMPAIGN_GOALS } from "@/lib/phase-one-planning";
 import { CAMPAIGN_BUILDER_STEPS, campaignGoalReady } from "@/lib/campaign-builder-steps";
+import { CampaignDraftSetup } from "@/components/campaign/campaign-draft-setup";
 import { cn } from "@/lib/utils";
 import { getMediaPreviewUrl, type MediaAsset } from "@/hooks/use-media";
 import { TranscriptPanel, transcriptStatusLabel } from "@/components/media/transcript-panel";
@@ -346,6 +347,7 @@ export function MobileCampaignManager({ controller }: { controller: CampaignMana
                 Use both to balance lasting feed content with timely, conversational Stories.
               </p>
             </div>
+            <div className="mt-4"><CampaignDraftSetup controller={controller} /></div>
           </StepCard>
         </MobileWorkflowSection>
 
@@ -648,11 +650,14 @@ export function MobileCampaignManager({ controller }: { controller: CampaignMana
             <Button
               className="mt-4 min-h-12 w-full sm:w-auto"
               onClick={() => void generateDirection()}
-              disabled={!input.platforms.length || directionBusy || selectedMediaIds.length === 0}
+              disabled={!input.platforms.length || !input.contentFormats.length || directionBusy || selectedMediaIds.length === 0}
             >
               {directionBusy ? <SurferWaveSpinner className="size-5" /> : <Sparkles />}
-              {campaignDirection ? "Analyze again" : "Analyze & Build Campaign"}
+              {campaignDirection ? "Analyze again" : "Ask my agent to analyze"}
             </Button>
+            {controller.setup.mode === "manual" && !campaignDirection && (
+              <Button variant="ghost" className="mt-2 min-h-11" onClick={() => goToStep(3)}>Continue without analysis</Button>
+            )}
             {selectedMediaIds.length === 0 && (
               <p className="mt-2 text-xs text-muted-foreground">
                 Choose media in the Media step first.
@@ -1769,6 +1774,7 @@ function ChoiceGroup({
               variant="outline"
               key={value}
               type="button"
+              aria-pressed={active}
               onClick={() => onToggle(value)}
               className={cn(
                 "min-h-10 rounded-full border px-3 text-xs font-semibold capitalize",

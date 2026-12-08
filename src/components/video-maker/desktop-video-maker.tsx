@@ -11,7 +11,7 @@ import {
 } from "@/hooks/use-media";
 import { supabase } from "@/integrations/supabase/client";
 import { cn } from "@/lib/utils";
-import { DEFAULT_VIDEO_RECIPE, VIDEO_LOOKS, VIDEO_SPEEDS, videoRecipeFilter, activeCaptionCue, type VideoEditRecipe } from "@/lib/video-edit-recipe";
+import { DEFAULT_VIDEO_RECIPE, VIDEO_LOOKS, VIDEO_SPEEDS, videoRecipeFilter, videoRecipeHasEdits, activeCaptionCue, type VideoEditRecipe } from "@/lib/video-edit-recipe";
 import { TranscriptPanel } from "@/components/media/transcript-panel";
 import { useMediaTranscripts, useTranscriptRunner, useSaveTranscriptEdits } from "@/hooks/use-media-transcripts";
 import { effectiveTranscript, captionCuesFromSegments } from "@/lib/transcript-audio";
@@ -99,21 +99,7 @@ export function DesktopVideoMaker({ controller }: { controller: VideoMakerContro
         ? "items-center"
         : "items-end pb-5";
 
-  const editorChanged =
-    recipe.trimStart > 0 ||
-    (selected?.duration_seconds != null &&
-      recipe.trimEnd != null &&
-      recipe.trimEnd < selected.duration_seconds - 0.05) ||
-    recipe.speed !== 1 ||
-    recipe.volume !== 1 ||
-    recipe.muted ||
-    recipe.aspect !== "original" ||
-    recipe.fit !== "contain" ||
-    recipe.rotation !== 0 ||
-    recipe.brightness !== 100 ||
-    recipe.contrast !== 100 ||
-    recipe.saturation !== 100 ||
-    Boolean(recipe.text.trim());
+  const editorChanged = videoRecipeHasEdits(recipe, selected?.duration_seconds ?? null);
 
   return (
     <div className="ocean-page flex flex-col gap-5">
@@ -375,7 +361,7 @@ export function DesktopVideoMaker({ controller }: { controller: VideoMakerContro
             )}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
               <p className="text-xs text-muted-foreground">
-                {editorChanged ? "Edit setup changed." : "No edits applied yet."}
+                {recipeDirty ? "Unsaved edit setup." : editorChanged ? "Edit setup saved with this clip." : "No edits applied yet."}
               </p>
               <Button onClick={() => void saveRecipe()} disabled={!recipeDirty || savingRecipe}>
                 {savingRecipe ? <Loader2 className="animate-spin" /> : <Save />} Save changes

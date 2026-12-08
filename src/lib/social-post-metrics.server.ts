@@ -19,6 +19,7 @@ export async function storeAccountPostMetrics(input: {
   account: LivePostAccount;
   payload: unknown;
   hasMore: boolean;
+  window?: { start: string; end: string };
 }) {
   const now = new Date();
   const nowIso = now.toISOString();
@@ -51,18 +52,18 @@ export async function storeAccountPostMetrics(input: {
       stored: observations.length,
       oldestDay,
       hasMore: input.hasMore,
-    });
-    return { stored: observations.length, skippedWithoutId: normalized.skippedWithoutId };
+    }, input.window);
+    return { stored: observations.length, skippedWithoutId: normalized.skippedWithoutId, storageFailed: false };
   } catch (error) {
     console.warn("[post metrics] storage skipped", (error as Error)?.message ?? error);
-    return { stored: 0, skippedWithoutId: 0 };
+    return { stored: 0, skippedWithoutId: 0, storageFailed: true };
   }
 }
 
-export async function recordAccountMetricsFailure(workspaceId: string, account: LivePostAccount, reason: unknown) {
+export async function recordAccountMetricsFailure(workspaceId: string, account: LivePostAccount, reason: unknown, window?: { start: string; end: string }) {
   try {
     const failure = classifyAnalyticsError(reason);
-    await writeBackfillRun(workspaceId, account, new Date(), { kind: "failed", ...failure });
+    await writeBackfillRun(workspaceId, account, new Date(), { kind: "failed", ...failure }, window);
   } catch (error) {
     console.warn("[post metrics] backfill status skipped", (error as Error)?.message ?? error);
   }
@@ -73,6 +74,7 @@ async function writeBackfillRun(
   account: LivePostAccount,
   now: Date,
   outcome: Parameters<typeof nextBackfillRun>[0]["outcome"],
+  window?: { start: string; end: string },
 ) {
   const identity = { workspace_id: workspaceId, provider: "zernio", platform: account.platform, provider_account_id: account.accountId };
   const { data: previous } = await supabaseAdmin
@@ -80,7 +82,7 @@ async function writeBackfillRun(
     .select("attempts,records_stored,covered_range_start,last_success_at")
     .match(identity)
     .maybeSingle();
-  const next = nextBackfillRun({ previous: previous as never, today: now.toISOString().slice(0, 10), nowIso: now.toISOString(), outcome });
+  const next = nextBackfillRun({ previous: previous as never, today: window?.end ?? now.toISOString().slice(0, 10), nowIso: now.toISOString(), outcome });
   const { error } = await supabaseAdmin
     .from("social_metric_backfill_runs" as never)
     .upsert({ ...identity, ...next } as never, { onConflict: "workspace_id,provider,platform,provider_account_id" });

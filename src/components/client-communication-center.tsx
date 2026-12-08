@@ -14,6 +14,7 @@ import { useWorkspace } from "@/components/app/workspace-context";
 import { useCurrentUser } from "@/hooks/use-waveos";
 import { supabase } from "@/integrations/supabase/client";
 import { cn } from "@/lib/utils";
+import { errorMessage } from "@/lib/error-message";
 import { sendWorkspaceEmail, tryEmail } from "@/lib/transactional-email";
 
 type Decision = "pending" | "approved" | "changes_requested" | "rejected";
@@ -92,7 +93,13 @@ export function ClientCommunicationCenter() {
         <Checklist workspaceId={activeWorkspace.id} isStaff={Boolean(user?.isStaff)} />
       )}{" "}
       {section === "timeline" && <Timeline workspaceId={activeWorkspace.id} />}{" "}
-      {section === "preferences" && <Preferences workspaceId={activeWorkspace.id} />}
+      {section === "preferences" && user?.userId && (
+        <Preferences
+          key={`${activeWorkspace.id}:${user.userId}`}
+          workspaceId={activeWorkspace.id}
+          userId={user.userId}
+        />
+      )}
     </div>
   );
 }
@@ -185,6 +192,7 @@ function Requests({ workspaceId, isStaff }: { workspaceId: string; isStaff: bool
       void qc.invalidateQueries({ queryKey: ["client-service-requests"] });
       toast.success("Request status updated.");
     },
+    onError: (error) => toast.error(errorMessage(error, "Request status could not be updated.")),
   });
   const addNote = useMutation({
     mutationFn: async (id: string) => {
@@ -433,6 +441,7 @@ function Checklist({ workspaceId, isStaff }: { workspaceId: string; isStaff: boo
       refresh();
       toast.success("Standard onboarding added.");
     },
+    onError: (error) => toast.error(errorMessage(error, "Standard onboarding could not be added.")),
   });
   const add = useMutation({
     mutationFn: async () => {
@@ -447,6 +456,7 @@ function Checklist({ workspaceId, isStaff }: { workspaceId: string; isStaff: boo
       setTitle("");
       refresh();
     },
+    onError: (error) => toast.error(errorMessage(error, "Checklist item could not be added.")),
   });
   const change = useMutation({
     mutationFn: async ({ id, status }: { id: string; status: string }) => {
@@ -457,6 +467,7 @@ function Checklist({ workspaceId, isStaff }: { workspaceId: string; isStaff: boo
       if (error) throw error;
     },
     onSuccess: refresh,
+    onError: (error) => toast.error(errorMessage(error, "Checklist status could not be updated.")),
   });
   return (
     <div className="space-y-4">
@@ -464,12 +475,15 @@ function Checklist({ workspaceId, isStaff }: { workspaceId: string; isStaff: boo
         <div className="surface-card space-y-3 p-4">
           <div className="flex flex-wrap gap-2">
             <button
+              type="button"
+              disabled={standard.isPending}
               onClick={() => standard.mutate()}
               className="rounded-lg border border-border px-3 py-2 text-xs"
             >
               Add standard onboarding
             </button>
             <select
+              aria-label="Checklist type"
               value={type}
               onChange={(e) => setType(e.target.value)}
               className={cn(field, "w-auto")}
@@ -486,8 +500,9 @@ function Checklist({ workspaceId, isStaff }: { workspaceId: string; isStaff: boo
               className={field}
             />
             <button
+              type="button"
               onClick={() => add.mutate()}
-              disabled={title.trim().length < 2}
+              disabled={add.isPending || title.trim().length < 2}
               className="rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-50"
             >
               Add
@@ -501,11 +516,15 @@ function Checklist({ workspaceId, isStaff }: { workspaceId: string; isStaff: boo
         (q.data ?? []).map((i) => (
           <div key={i.id} className="surface-card flex items-center gap-3 p-4">
             <button
+              type="button"
+              aria-label={i.title}
+              aria-pressed={i.status === "completed"}
+              disabled={change.isPending}
               onClick={() =>
                 change.mutate({ id: i.id, status: i.status === "completed" ? "open" : "completed" })
               }
               className={cn(
-                "flex h-7 w-7 items-center justify-center rounded-full border",
+                "flex h-11 w-11 shrink-0 items-center justify-center rounded-full border disabled:opacity-60",
                 i.status === "completed" && "border-success bg-success text-white",
               )}
             >
@@ -570,64 +589,120 @@ function Timeline({ workspaceId }: { workspaceId: string }) {
     </div>
   );
 }
-function Preferences({ workspaceId }: { workspaceId: string }) {
-  const [form, setForm] = useState({ method: "email", best: "", email: "", phone: "" });
+type ContactPreferences = { method: string; best: string; email: string; phone: string };
+
+function Preferences({ workspaceId, userId }: { workspaceId: string; userId: string }) {
+  const qc = useQueryClient();
+  const key = ["client-contact-preferences", workspaceId, userId];
+  const [edits, setEdits] = useState<ContactPreferences | null>(null);
+  const preferences = useQuery({
+    queryKey: key,
+    retry: false,
+    queryFn: async (): Promise<ContactPreferences> => {
+      const { data, error } = await supabase
+        .from("client_contact_preferences")
+        .select("preferred_method,best_time,contact_email,contact_phone")
+        .eq("workspace_id", workspaceId)
+        .eq("user_id", userId)
+        .maybeSingle();
+      if (error) throw error;
+      return {
+        method: data?.preferred_method ?? "email",
+        best: data?.best_time ?? "",
+        email: data?.contact_email ?? "",
+        phone: data?.contact_phone ?? "",
+      };
+    },
+  });
   const save = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (form: ContactPreferences) => {
+      const saved = {
+        method: form.method,
+        best: form.best.trim(),
+        email: form.email.trim().toLowerCase(),
+        phone: form.phone.trim(),
+      };
       const { error } = await db.rpc("phase4_save_contact_preferences", {
         _workspace_id: workspaceId,
-        _preferred_method: form.method,
-        _best_time: form.best || null,
-        _contact_email: form.email || null,
-        _contact_phone: form.phone || null,
+        _preferred_method: saved.method,
+        _best_time: saved.best || null,
+        _contact_email: saved.email || null,
+        _contact_phone: saved.phone || null,
       });
       if (error) throw error;
+      return saved;
     },
-    onSuccess: () => toast.success("Contact preferences saved."),
+    onSuccess: (saved) => {
+      qc.setQueryData(key, saved);
+      setEdits(null);
+      toast.success("Contact preferences saved.");
+    },
+    onError: (error) => toast.error(errorMessage(error, "Contact preferences could not be saved.")),
   });
+  if (preferences.isError && !preferences.data) {
+    return (
+      <div role="alert" className="surface-card p-4 text-sm">
+        Contact preferences could not be loaded.{" "}
+        <button type="button" className="min-h-11 font-medium text-primary" onClick={() => void preferences.refetch()}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+  const form = edits ?? preferences.data;
+  if (!form) return <p role="status" className="text-sm text-muted-foreground">Loading contact preferences…</p>;
+
   return (
     <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        save.mutate();
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!save.isPending) save.mutate(form);
       }}
-      className="surface-card grid gap-4 p-5 sm:grid-cols-2"
+      className="surface-card p-5"
     >
-      <select
-        value={form.method}
-        onChange={(e) => setForm({ ...form, method: e.target.value })}
-        className={field}
-      >
-        <option value="email">Email</option>
-        <option value="phone">Phone call</option>
-        <option value="text">Text message</option>
-        <option value="waveos">WaveOS</option>
-      </select>
-      <input
-        value={form.best}
-        onChange={(e) => setForm({ ...form, best: e.target.value })}
-        placeholder="Best time to reach you"
-        className={field}
-      />
-      <input
-        type="email"
-        value={form.email}
-        onChange={(e) => setForm({ ...form, email: e.target.value })}
-        placeholder="Contact email"
-        className={field}
-      />
-      <input
-        value={form.phone}
-        onChange={(e) => setForm({ ...form, phone: e.target.value })}
-        placeholder="Contact phone"
-        className={field}
-      />
-      <button className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground">
-        Save preferences
-      </button>
+      <fieldset disabled={save.isPending} className="grid gap-4 sm:grid-cols-2">
+        <select
+          aria-label="Preferred contact method"
+          value={form.method}
+          onChange={(e) => setEdits({ ...form, method: e.target.value })}
+          className={field}
+        >
+          <option value="email">Email</option>
+          <option value="phone">Phone call</option>
+          <option value="text">Text message</option>
+          <option value="waveos">WaveOS</option>
+        </select>
+        <input
+          aria-label="Best time to reach you"
+          value={form.best}
+          onChange={(e) => setEdits({ ...form, best: e.target.value })}
+          placeholder="Best time to reach you"
+          className={field}
+        />
+        <input
+          aria-label="Contact email"
+          type="email"
+          value={form.email}
+          onChange={(e) => setEdits({ ...form, email: e.target.value })}
+          placeholder="Contact email"
+          className={field}
+        />
+        <input
+          aria-label="Contact phone"
+          type="tel"
+          value={form.phone}
+          onChange={(e) => setEdits({ ...form, phone: e.target.value })}
+          placeholder="Contact phone"
+          className={field}
+        />
+        <button type="submit" className="min-h-11 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-60">
+          {save.isPending ? "Saving preferences…" : "Save preferences"}
+        </button>
+      </fieldset>
     </form>
   );
 }
+
 function Badge({ decision }: { decision: Decision }) {
   return (
     <span

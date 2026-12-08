@@ -491,11 +491,11 @@ function AuthPage() {
               </div>
             )}
             <div>
-              <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
+              <label htmlFor="waveos-auth-email" className="mb-1.5 block text-xs font-medium text-muted-foreground">
                 Email
               </label>
               <input
-                type="email"
+                id="waveos-auth-email" type="email"
                 autoComplete="email"
                 required
                 value={email}
@@ -522,7 +522,7 @@ function AuthPage() {
             {(mode === "signin" || mode === "signup") && (
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
-                  <label className="text-xs font-medium text-muted-foreground">Password</label>
+                  <label htmlFor="waveos-auth-password" className="text-xs font-medium text-muted-foreground">Password</label>
                   <button
                     hidden={mode !== "signin"}
                     type="button"
@@ -533,7 +533,7 @@ function AuthPage() {
                   </button>
                 </div>
                 <input
-                  type="password"
+                  id="waveos-auth-password" type="password"
                   autoComplete={mode === "signup" ? "new-password" : "current-password"}
                   required
                   value={password}
