@@ -9682,3 +9682,158 @@ for (const device of ["desktop", "phone"] as const) {
     }, schedules);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " verifies an isolated QR promo, clipboard recovery and the optional review flow", async ({ page, baseURL }, info) => {
+    test.setTimeout(80_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const title = "Fictional workshop gallery";
+    const id = "00000000-0000-4000-8000-000000000210";
+    const token = "fictional-promotional-qr";
+    const link = new URL("/promo/" + token, baseURL).href;
+    const review = "https://review-fixture.example.invalid/";
+    const gallery = "https://gallery-fixture.example.invalid/";
+    const hook = "/rest/v1/promo_campaigns";
+    const changes: { method: string; body: unknown }[] = [];
+    const events: string[] = [];
+    let campaign: Record<string, unknown> | null = null;
+    await page.route(origin + hook + "**", async (route) => {
+      const request = route.request();
+      if (request.method() === "GET") return route.fulfill({ json: campaign ? [campaign] : [] });
+      const body = request.postData() ? request.postDataJSON() : null;
+      changes.push({ method: request.method(), body });
+      if (request.method() === "POST") {
+        campaign = { ...body, id, public_token: token, is_active: true, scan_count: 0, review_click_count: 0,
+          destination_click_count: 0, created_at: "2026-12-08T16:00:00Z" };
+        return route.fulfill({ status: 201 });
+      }
+      expect(new URL(request.url()).searchParams.get("id")).toBe("eq." + id);
+      if (request.method() === "PATCH") campaign = { ...campaign, ...body };
+      else if (request.method() === "DELETE") campaign = null;
+      else throw new Error("Unexpected fixture write");
+      return route.fulfill({ status: 204 });
+    });
+    const publicRpc = "/rest/v1/rpc/get_public_promo_campaign";
+    const eventRpc = "/rest/v1/rpc/record_promo_event";
+    const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "POST, OPTIONS" };
+    await page.context().route(origin + publicRpc, async (route) => {
+      if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+      const data = route.request().postDataJSON();
+      expect(data).toEqual({ _token: token });
+      return route.fulfill({ headers: cors, json: campaign?.is_active ? [{ name: title, google_review_url: review,
+        destination_url: gallery, destination_label: "View the fictional gallery" }] : [] });
+    });
+    await page.context().route(origin + eventRpc, async (route) => {
+      if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+      const body = route.request().postDataJSON();
+      expect(body._token).toBe(token);
+      events.push(body._event);
+      return route.fulfill({ headers: cors, json: null });
+    });
+    await page.context().route(review, (route) => route.fulfill({ contentType: "text/html", body: "<h1>Isolated review destination</h1>" }));
+    await page.context().route(gallery, (route) => route.fulfill({ contentType: "text/html", body: "<h1>Isolated gallery destination</h1>" }));
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (value: string) => {
+        const root = document.documentElement;
+        if (root.dataset.auditClipboardMode !== "allowed") throw new DOMException("Fixture clipboard denied", "NotAllowedError");
+        root.dataset.auditPromoClipboard = value;
+      } } });
+      const click = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        if (!this.download || !this.href.startsWith("data:image/png;base64,")) return click.call(this);
+        document.documentElement.dataset.auditPromoQr = this.href;
+        document.documentElement.dataset.auditPromoQrFile = this.download;
+      };
+    });
+    const path = "/tools";
+    const action = recordWorkflow("overnight-qr-promo-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const tab = page.getByRole("button", { name: "QR Promo Links", exact: true });
+    await page.getByRole("button", { name: "Test emails", exact: true }).click();
+    await action(tab, "Switch from the owner’s email tools to the QR workflow without sending anything", () => tab.click(), () =>
+      expect(page.getByRole("heading", { name: "New promo campaign", exact: true })).toBeVisible());
+    const field = (name: string) => page.getByRole("textbox", { name, exact: true });
+    await field("Campaign name").fill(title);
+    await field("Destination button label").fill("View the fictional gallery");
+    await field("Google review URL").fill("http://review-fixture.example.invalid/");
+    await field("Gallery / content destination URL").fill(gallery);
+    const create = page.getByRole("button", { name: "Create campaign", exact: true });
+    await action(create, "Reject an insecure Google review URL and leave the form editable", () => create.click(), async () => {
+      await expect(page.getByText(/Google review link:/)).toBeVisible();
+      expect(changes).toHaveLength(0);
+    });
+    await field("Google review URL").fill(review);
+    const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+    await action(create, "Create a single synthetic QR destination with exact review and gallery URLs", () => create.click(), async () => {
+      await expect(card.getByText("Active", { exact: true })).toBeVisible();
+      expect(changes).toEqual([{ method: "POST", body: { name: title, google_review_url: review, destination_url: gallery,
+        destination_label: "View the fictional gallery", created_by: userId } }]);
+    }, hook);
+    const clipboard = card.getByRole("button", { name: "Copy link", exact: true });
+    const preview = card.getByRole("link", { name: "Preview", exact: true });
+    await action(clipboard, "Recover when clipboard access is denied and keep the exact fallback link available", () => clipboard.click(), async () => {
+      await expect(page.getByText("Copying is unavailable. Open Preview to copy the link.", { exact: true })).toBeVisible();
+      await expect(preview).toHaveAttribute("href", link);
+    });
+    const root = page.locator("html");
+    await root.evaluate((node: HTMLElement) => { node.dataset.auditClipboardMode = "allowed"; });
+    await action(clipboard, "Copy only the fictional campaign URL on retry", () => clipboard.click(), () =>
+      expect(root).toHaveAttribute("data-audit-promo-clipboard", link));
+    const download = card.getByRole("button", { name: "Download QR", exact: true });
+    await action(download, "Generate a 1024-pixel PNG through the actual QR tool", () => download.click(), async () => {
+      await expect(root).toHaveAttribute("data-audit-promo-qr-file", "fictional-workshop-gallery-qr.png");
+      const png = Buffer.from((await root.getAttribute("data-audit-promo-qr"))!.split(",")[1], "base64");
+      expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1024, 1024]);
+    });
+    const launch = async () => {
+      const [tab] = await Promise.all([page.waitForEvent("popup"), preview.click()]);
+      await expect(tab).toHaveURL(link);
+      return tab;
+    };
+    let guest: Page;
+    await action(preview, "Reach the same public link with an optional review and immediate content access", async () => { guest = await launch(); }, async () => {
+      await expect(guest.getByRole("heading", { name: "Thanks for working with us", exact: true })).toBeVisible();
+      await expect.poll(() => events).toEqual(["scan"]);
+    }, publicRpc);
+    const publicAction = recordWorkflow("overnight-qr-public-" + device + "-" + info.project.name, "promo-preview", device, "/promo/" + token);
+    const visit = async (control: Locator, heading: string, url: string) => {
+      const [next] = await Promise.all([guest.waitForEvent("popup"), control.click()]);
+      await expect(next).toHaveURL(url);
+      await expect(next.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+      await next.close();
+    };
+    const destination = guest!.getByRole("link", { name: "View the fictional gallery", exact: true });
+    await publicAction(destination, "Follow the content destination with zero preceding review clicks", () => visit(destination, "Isolated gallery destination", gallery), () =>
+      expect.poll(() => events).toEqual(["scan", "destination_click"]), eventRpc);
+    const reviewButton = guest!.getByRole("link", { name: "Leave an honest Google review", exact: true });
+    await publicAction(reviewButton, "Follow the optional review link to its isolated destination", () => visit(reviewButton, "Isolated review destination", review), () =>
+      expect.poll(() => events).toEqual(["scan", "destination_click", "review_click"]), eventRpc);
+    await guest!.close();
+    const pause = card.getByRole("button", { name: "Pause", exact: true });
+    const activate = card.getByRole("button", { name: "Activate", exact: true });
+    await action(pause, "Pause only the synthetic QR campaign and block access through its token", () => pause.click(), async () => {
+      await expect(activate).toBeEnabled();
+      const disabledLink = await launch();
+      await expect(disabledLink.getByRole("heading", { name: "This link isn’t available", exact: true })).toBeVisible();
+      await disabledLink.close();
+      expect(events).toHaveLength(3);
+    }, hook);
+    await action(activate, "Reactivate the same QR campaign", () => activate.click(), async () => {
+      await expect(pause).toBeVisible();
+      expect(changes.slice(1)).toEqual([{ method: "PATCH", body: { is_active: false } }, { method: "PATCH", body: { is_active: true } }]);
+    }, hook);
+    const remove = card.getByRole("button", { name: "Delete", exact: true });
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await action(remove, "Dismiss deletion without changing the active synthetic record", () => remove.click(), () => {
+      expect(changes).toHaveLength(3);
+    });
+    page.once("dialog", (dialog) => dialog.accept());
+    await action(remove, "Remove just the confirmed synthetic QR record", () => remove.click(), async () => {
+      await expect(card).toHaveCount(0);
+      expect(changes.at(-1)).toEqual({ method: "DELETE", body: null });
+    }, hook);
+  });
+}

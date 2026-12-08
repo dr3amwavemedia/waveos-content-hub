@@ -432,8 +432,12 @@ function CampaignCard({
   const url = promoUrl(campaign.public_token);
 
   async function copyLink() {
-    await navigator.clipboard.writeText(url);
-    toast.success("Promo link copied");
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success("Promo link copied");
+    } catch {
+      toast.error("Copying is unavailable. Open Preview to copy the link.");
+    }
   }
 
   async function downloadQr() {

@@ -36,9 +36,17 @@ interface PublicPromo {
   destination_label: string;
 }
 
+async function recordPromoEvent(token: string, event: "scan" | "review_click" | "destination_click") {
+  try {
+    await supabase.rpc("record_promo_event", { _token: token, _event: event });
+  } catch {
+    // Keep the review and content destinations available if tracking fails.
+  }
+}
+
 function PublicPromoPage() {
   const { token } = Route.useParams();
-  const scanRecorded = useRef(false);
+  const recordedToken = useRef<string | null>(null);
 
   const promoQuery = useQuery({
     queryKey: ["public-promo", token],
@@ -51,14 +59,10 @@ function PublicPromoPage() {
   });
 
   useEffect(() => {
-    if (!promoQuery.data || scanRecorded.current) return;
-    scanRecorded.current = true;
-    void supabase.rpc("record_promo_event", { _token: token, _event: "scan" });
+    if (!promoQuery.data || recordedToken.current === token) return;
+    recordedToken.current = token;
+    void recordPromoEvent(token, "scan");
   }, [promoQuery.data, token]);
-
-  function record(event: "review_click" | "destination_click") {
-    void supabase.rpc("record_promo_event", { _token: token, _event: event });
-  }
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-background px-4 py-10 text-foreground">
@@ -97,7 +101,7 @@ function PublicPromoPage() {
                 href={promoQuery.data.google_review_url}
                 target="_blank"
                 rel="noreferrer"
-                onClick={() => record("review_click")}
+                onClick={() => void recordPromoEvent(token, "review_click")}
                 className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-semibold text-primary-foreground"
               >
                 <Star className="h-4 w-4" /> Leave an honest Google review
@@ -106,7 +110,7 @@ function PublicPromoPage() {
                 href={promoQuery.data.destination_url}
                 target="_blank"
                 rel="noreferrer"
-                onClick={() => record("destination_click")}
+                onClick={() => void recordPromoEvent(token, "destination_click")}
                 className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-border px-4 py-3 text-sm font-semibold text-foreground hover:bg-elevated"
               >
                 {promoQuery.data.destination_label} <ArrowRight className="h-4 w-4" />
