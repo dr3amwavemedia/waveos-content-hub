@@ -914,64 +914,60 @@ function AddLeadModal({ onClose, onCreated }: { onClose: () => void; onCreated: 
     followUp: "",
   });
   const [busy, setBusy] = useState(false);
+  const saveAttempt = useRef<{ accountId: string; submittedFields: string } | null>(null);
   const set = (key: keyof typeof form, value: string) => setForm((f) => ({ ...f, [key]: value }));
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!form.business.trim() || !form.first.trim()) return;
+    if (busy || !form.business.trim() || !form.first.trim()) return;
     setBusy(true);
     try {
-      // The RPC is added by this branch's migration and will enter generated
-      // Supabase types after the migration is deployed.
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const { data: duplicates, error: dupError } = await (supabase as any).rpc(
-        "crm_find_duplicates",
-        {
-          _email: form.email.trim() || null,
-          _phone: form.phone.trim() || null,
-          _business_name: form.business.trim(),
-        },
-      );
-      if (dupError) throw dupError;
-      if (
-        duplicates?.length &&
-        !window.confirm(`Possible duplicate: ${duplicates[0].business_name}. Add this lead anyway?`)
-      )
-        return;
-      const { data: auth } = await supabase.auth.getUser();
-      const { data: account, error } = await db
-        .from("crm_accounts")
-        .insert({
-          business_name: form.business.trim(),
-          email: form.email.trim() || null,
-          phone: form.phone.trim() || null,
-          industry: form.industry.trim() || null,
-          interested_services: form.services
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean),
-          lead_source: form.source.trim() || null,
-          priority: form.priority,
-          estimated_value_cents: form.value ? Math.round(Number(form.value) * 100) : null,
-          next_follow_up_at: form.followUp ? new Date(form.followUp).toISOString() : null,
-          created_by: auth.user?.id,
-        })
-        .select("id")
-        .single();
-      if (error) throw error;
-      const { error: contactError } = await db.from("crm_contacts").insert({
-        account_id: account.id,
-        first_name: form.first.trim(),
-        last_name: form.last.trim() || null,
-        email: form.email.trim() || null,
-        phone: form.phone.trim() || null,
-        is_primary: true,
-        created_by: auth.user?.id,
+      const fields = {
+        _business_name: form.business.trim(),
+        _first_name: form.first.trim(),
+        _last_name: form.last.trim() || null,
+        _email: form.email.trim() || null,
+        _phone: form.phone.trim() || null,
+        _industry: form.industry.trim() || null,
+        _interested_services: form.services
+          .split(",")
+          .map((entry) => entry.trim())
+          .filter(Boolean),
+        _lead_source: form.source.trim() || null,
+        _priority: form.priority,
+        _estimated_value_cents: form.value ? Math.round(Number(form.value) * 100) : null,
+        _next_follow_up_at: form.followUp ? new Date(form.followUp).toISOString() : null,
+      };
+      const submittedFields = JSON.stringify(fields);
+      const sameAttempt =
+        saveAttempt.current?.submittedFields === submittedFields ? saveAttempt.current : null;
+      const { data, error: dupError } = await db.rpc("crm_find_duplicates", {
+        _email: fields._email,
+        _phone: fields._phone,
+        _business_name: fields._business_name,
       });
-      if (contactError) throw contactError;
+      if (dupError) throw dupError;
+      const matches = (data ?? []) as { account_id: string; business_name: string }[];
+      const alreadySaved =
+        sameAttempt && matches.some((match) => match.account_id === sameAttempt.accountId);
+      if (
+        matches.length > 0 &&
+        !alreadySaved &&
+        !window.confirm(`Possible duplicate: ${matches[0].business_name}. Add this lead anyway?`)
+      ) {
+        return;
+      }
+
+      const accountId = sameAttempt?.accountId ?? crypto.randomUUID();
+      saveAttempt.current = { accountId, submittedFields };
+      const { error } = await db.rpc("create_crm_lead_with_contact", {
+        _account_id: accountId,
+        ...fields,
+      });
+      if (error) throw error;
       toast.success("Lead added to WaveCRM.");
       onCreated();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Could not add lead.");
+    } catch (error) {
+      toast.error(errorMessage(error, "Could not add lead."));
     } finally {
       setBusy(false);
     }

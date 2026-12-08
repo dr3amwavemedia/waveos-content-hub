@@ -100,6 +100,23 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
       for (const row of accountContacts) row.is_primary = row === target;
       return null;
     }
+    if (table === "rpc/create_crm_lead_with_contact" && request.method() === "POST") {
+      const { _account_id, _business_name, _first_name, _last_name, _email, _phone, _industry,
+        _interested_services, _lead_source, _priority, _estimated_value_cents, _next_follow_up_at } = request.postDataJSON();
+      if (!tables.crm_accounts.some((row) => row.id === _account_id)) {
+        tables.crm_accounts.push({
+          id: _account_id, business_name: _business_name, email: _email, phone: _phone, industry: _industry,
+          interested_services: _interested_services, lead_source: _lead_source, priority: _priority,
+          estimated_value_cents: _estimated_value_cents, next_follow_up_at: _next_follow_up_at,
+          stage: "new_lead", assigned_to: null, country: "US", created_by: userId, created_at: created, updated_at: created,
+        });
+        tables.crm_contacts.push({
+          id: "audit-example-" + ++sequence, account_id: _account_id, first_name: _first_name, last_name: _last_name,
+          email: _email, phone: _phone, is_primary: true, created_by: userId, created_at: created, updated_at: created,
+        });
+      }
+      return _account_id as string;
+    }
     if (!Object.hasOwn(tables, table)) return undefined;
     const predicate = (row: Record<string, unknown>) => [...url.searchParams].every(([key, value]) => {
       if (value.startsWith("eq.")) return String(row[key]) === value.slice(3);

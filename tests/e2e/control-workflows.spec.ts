@@ -1608,25 +1608,22 @@ for (const device of ["desktop", "phone"] as const) {
     await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
     await isolate(page, baseURL!);
     await useFixture(page, "staff-sales", { controlAuditRecords: true });
-    const accountEndpoint = origin + "/rest/v1/crm_accounts";
-    const contactEndpoint = origin + "/rest/v1/crm_contacts";
     const duplicate = "/rest/v1/rpc/crm_find_duplicates";
+    const createLead = "/rest/v1/rpc/create_crm_lead_with_contact";
     const newName = "Fixture independent storefront";
     const contactEmail = "lead-intake@example.invalid";
-    const accounts: Array<Record<string, unknown>> = [];
-    const contacts: Array<Record<string, unknown>> = [];
-    const searches: Array<Record<string, unknown>> = [];
+    const creates: Record<string, unknown>[] = [];
+    const searches: Record<string, unknown>[] = [];
     await page.route(origin + duplicate, async (route) => {
       const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };
       if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
       searches.push(route.request().postDataJSON());
-      await route.fulfill({ headers, json: [{ business_name: "Fixture design agency" }] });
+      await route.fulfill({ headers, json: [{ account_id: "fixture-existing-lead", business_name: "Fixture design agency" }] });
     });
     page.on("request", (request) => {
-      if (request.method() !== "POST") return;
-      const url = request.url().split("?")[0];
-      if (url === accountEndpoint) accounts.push(request.postDataJSON());
-      if (url === contactEndpoint) contacts.push(request.postDataJSON());
+      if (request.method() === "POST" && request.url().split("?")[0] === origin + createLead) {
+        creates.push(request.postDataJSON());
+      }
     });
     const action = recordWorkflow("sales-lead-intake-" + device + "-" + info.project.name, "staff-sales", device, "/crm");
     await page.goto("/crm");
@@ -1637,7 +1634,7 @@ for (const device of ["desktop", "phone"] as const) {
     await action(add, "Open the CRM lead intake", () => add.click(), () => expect(submit).toBeDisabled());
     await action(cancel, "Close an empty lead without writing", () => cancel.click(), async () => {
       await expect(form).toBeHidden();
-      expect(accounts).toEqual([]);
+      expect(creates).toEqual([]);
     });
     await add.click();
     const fields = {
@@ -1663,8 +1660,7 @@ for (const device of ["desktop", "phone"] as const) {
     }, async () => {
       await expect(submit).toBeEnabled();
       await expect(form.getByLabel("Email", { exact: true })).toHaveValue(contactEmail);
-      expect(accounts).toEqual([]);
-      expect(contacts).toEqual([]);
+      expect(creates).toEqual([]);
       expect(searches).toEqual([{ _email: contactEmail, _phone: "+12025550132", _business_name: newName }]);
     }, duplicate);
     const accepted = page.waitForEvent("dialog").then((dialog) => dialog.accept());
@@ -1675,14 +1671,11 @@ for (const device of ["desktop", "phone"] as const) {
     }, async () => {
       await expect(form).toBeHidden();
       await expect(business()).toBeVisible();
-      expect(accounts).toHaveLength(1);
-      expect(accounts[0]).toMatchObject({
-        business_name: newName, email: contactEmail, estimated_value_cents: 72500,
-        interested_services: ["Photography", "Web"], priority: "high",
-      });
-      expect(contacts).toHaveLength(1);
-      expect(contacts[0]).toMatchObject({ account_id: expect.any(String), first_name: "Audit", last_name: "Sample", email: contactEmail, is_primary: true });
-    }, "/rest/v1/crm_accounts");
+      expect(creates).toEqual([expect.objectContaining({
+        _account_id: expect.any(String), _business_name: newName, _email: contactEmail, _estimated_value_cents: 72500,
+        _interested_services: ["Photography", "Web"], _priority: "high", _first_name: "Audit", _last_name: "Sample",
+      })]);
+    }, createLead);
     await page.reload();
     await expect(business()).toBeVisible();
     const search = page.getByPlaceholder("Search business, contact, email or phone");
@@ -7046,5 +7039,87 @@ for (const device of ["desktop", "phone"] as const) {
       await expect(mailCapture).toHaveAttribute("data-audit-mail-link", href + "?subject=Creative%20Strategy%20Meeting");
       await expect(page).toHaveURL(/\/home$/);
     });
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Sales " + device + " CRM lead creation keeps the synthetic business and contact atomic across retries", async ({ page, baseURL }, info) => {
+    test.setTimeout(55_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-sales", { controlAuditRecords: true });
+    const name = "Fictional Atomic CRM Lead";
+    const email = "atomic-lead@example.invalid";
+    const resource = "/rest/v1/rpc/create_crm_lead_with_contact";
+    const creates: Record<string, unknown>[] = [];
+    const directWrites: string[] = [];
+    let saved: Record<string, unknown> | null = null;
+    let confirmCount = 0;
+    page.on("dialog", async (dialog) => {
+      confirmCount += 1;
+      await dialog.dismiss();
+    });
+    await page.route(origin + "/rest/v1/rpc/crm_find_duplicates", async (route) => route.fulfill({ json: saved ? [
+      { account_id: saved.id, business_name: name }, { account_id: "fixture-other", business_name: "Other possible match" },
+    ] : [] }));
+    await page.route(origin + "/rest/v1/crm_accounts**", async (route) => {
+      if (route.request().method() === "POST") {
+        directWrites.push("account");
+        return route.abort("blockedbyclient");
+      }
+      return route.fulfill({ json: saved ? [saved] : [] });
+    });
+    await page.route(origin + "/rest/v1/crm_contacts**", async (route) => {
+      if (route.request().method() === "POST") {
+        directWrites.push("contact");
+        return route.abort("blockedbyclient");
+      }
+      return route.fallback();
+    });
+    await page.route(origin + resource, async (route) => {
+      const data = route.request().postDataJSON();
+      creates.push(data);
+      if (creates.length === 1) return route.fulfill({ status: 503, json: { message: "Synthetic primary contact unavailable" } });
+      if (creates.length === 2) {
+        saved = { id: data._account_id, business_name: name, email, stage: "new_lead", priority: "normal",
+          updated_at: "2026-12-08T10:00:00Z", created_at: "2026-12-08T10:00:00Z",
+          crm_contacts: [{ id: "fictional-primary", first_name: data._first_name, is_primary: true, email }] };
+        return route.fulfill({ status: 503, json: { message: "Synthetic reply lost after commit" } });
+      }
+      expect(data._account_id).toBe(saved?.id);
+      return route.fulfill({ json: saved?.id });
+    });
+    await page.goto("/crm");
+    await page.getByRole("button", { name: "Add lead", exact: true }).first().click();
+    const form = page.locator("form").filter({ has: page.getByRole("heading", { name: "Add CRM lead" }) });
+    await form.getByRole("textbox", { name: /^Business name/ }).fill(name);
+    await form.getByRole("textbox", { name: /^Contact first name/ }).fill("Fictional");
+    const emailField = form.getByLabel("Email", { exact: true });
+    await emailField.fill(email);
+    const submit = form.getByRole("button", { name: "Add lead", exact: true });
+    const row = page.getByText(name, { exact: true }).filter({ visible: true });
+    const action = recordWorkflow("overnight-crm-atomic-lead-" + device + "-" + info.project.name, "staff-sales", device, "/crm");
+    await action(submit, "Keep the fields and leave no orphan business after the contact transaction fails", () => submit.click(), async () => {
+      await expect(page.getByText("Synthetic primary contact unavailable", { exact: true })).toBeVisible();
+      await expect(submit).toBeEnabled();
+      await expect(emailField).toHaveValue(email);
+      await expect(row).toHaveCount(0);
+      expect(saved).toBeNull();
+    }, resource);
+    await action(submit, "Keep the same form when the synthetic successful reply is lost", () => submit.click(), async () => {
+      await expect(page.getByText("Synthetic reply lost after commit", { exact: true })).toBeVisible();
+      await expect(submit).toBeEnabled();
+      expect(creates[1]).toEqual(creates[0]);
+    }, resource);
+    await action(submit, "Recover the same saved lead without writing another business or contact", () => submit.click(), async () => {
+      await expect(form).toHaveCount(0);
+      await expect(row).toHaveCount(1);
+      expect(creates).toEqual(Array(3).fill(creates[0]));
+      expect(directWrites).toHaveLength(0);
+      expect(confirmCount).toBe(0);
+      expect(saved).toMatchObject({ crm_contacts: [{ email, first_name: "Fictional", is_primary: true }] });
+    }, resource);
+    await page.reload();
+    await expect(row).toHaveCount(1);
   });
 }
