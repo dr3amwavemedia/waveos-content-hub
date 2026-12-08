@@ -8066,3 +8066,77 @@ for (const device of ["desktop", "phone"] as const) {
     expect(requests.some((handler) => /getOsOperationsStatus|setGlobalPublishingPause/.test(handler))).toBe(false);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("DWM client " + device + " opens the distinct Overview delivery, contract and contact destinations", async ({ page, baseURL }, info) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "client", { controlAuditRecords: true });
+    const deliveryUrl = "https://example.invalid/fixture-review-destination";
+    const agreementUrl = "https://example.invalid/fixture-agreement-destination";
+    const deliveryTitle = "Fictional latest cut";
+    const contractTitle = "Fictional review agreement";
+    await page.context().route(deliveryUrl, (route) => route.fulfill({ contentType: "text/html", body: "<h1>Synthetic delivery destination</h1>" }));
+    await page.context().route(agreementUrl, (route) => route.fulfill({ contentType: "text/html", body: "<h1>Synthetic agreement destination</h1>" }));
+    await page.addInitScript(() => document.addEventListener("click", (event) => {
+      const link = (event.target as Element | null)?.closest("a");
+      if (link?.protocol === "tel:") {
+        document.documentElement.dataset.auditPhoneLink = link.getAttribute("href") ?? "";
+        event.preventDefault();
+      }
+    }, true));
+    await page.route(origin + "/rest/v1/client_deliveries**", async (route) => {
+      expect(route.request().method()).toBe("GET");
+      await route.fulfill({ json: [{ id: "fixture-overview-delivery", title: deliveryTitle, kind: "videos", url: deliveryUrl,
+        workspace_id: workspaceId, delivered_at: "2026-12-08T09:00:00Z", is_pinned: false }] });
+    });
+    await page.route(origin + "/rest/v1/client_contracts**", async (route) => {
+      expect(route.request().method()).toBe("GET");
+      await route.fulfill({ json: [{ id: "fixture-overview-agreement", title: contractTitle, description: "Fictional agreement body",
+        status: "sent", provider: "other", hosted_url: agreementUrl, sent_at: "2026-12-08T14:00:00Z" }] });
+    });
+    await page.route(origin + "/rest/v1/client_invoices**", async (route) => {
+      expect(route.request().method()).toBe("GET");
+      await route.fulfill({ json: [] });
+    });
+    const path = "/home";
+    const action = recordWorkflow("overnight-client-home-destinations-" + device + "-" + info.project.name, "client", device, path);
+    await page.goto(path);
+    const review = page.getByRole("link", { name: "Review Your Content", exact: true }).filter({ visible: true });
+    await expect(review).toHaveCount(2);
+    const openFixture = async (link: Locator, url: string, heading: string) => {
+      const [popup] = await Promise.all([page.waitForEvent("popup"), link.click()]);
+      await expect(popup).toHaveURL(url);
+      await expect(popup.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+      await popup.close();
+    };
+    for (const [index, location] of [[0, "priority banner"], [1, "latest delivery card"]] as const) {
+      const link = review.nth(index);
+      await action(link, "Open the scoped synthetic review link from the " + location, () =>
+        openFixture(link, deliveryUrl, "Synthetic delivery destination"), () => expect(page).toHaveURL(/\/home$/));
+    }
+    const contractQuickAccess = page.getByRole("navigation", { name: "Your workspace tools" }).getByRole("link", { name: /^Contracts/ });
+    const agreement = page.getByRole("link", { name: "Review & sign contract", exact: true });
+    await action(contractQuickAccess, "Expand the active client agreements and move to the matching section", () => contractQuickAccess.click(), async () => {
+      await expect(page).toHaveURL(/#contracts$/);
+      await expect(agreement).toBeVisible();
+    });
+    await action(agreement, "Open the isolated agreement destination without signing", () =>
+      openFixture(agreement, agreementUrl, "Synthetic agreement destination"), () => expect(page).toHaveURL(/#contracts$/));
+    const phone = page.locator('a[href^="tel:"]').filter({ visible: true });
+    const phoneDestination = await phone.getAttribute("href");
+    expect(phoneDestination).toMatch(/^tel:/);
+    await action(phone, "Resolve the contact phone link without activating a dialer", () => phone.click(), () =>
+      expect(page.locator("html")).toHaveAttribute("data-audit-phone-link", phoneDestination!));
+    const attention = page.getByRole("region", { name: "Needs your attention", exact: true });
+    const delivery = attention.getByRole("link", { name: /^Latest delivery is available/ });
+    await action(delivery, "Follow the Overview delivery shortcut to the actual content library", () => delivery.click(), async () => {
+      await expect(page).toHaveURL(/\/deliveries$/);
+      await expect(page.getByRole("region", { name: "Delivery gallery", exact: true })).toBeVisible();
+      const deliveryLinks = page.locator("#delivery-links");
+      await expect(deliveryLinks.getByText(deliveryTitle, { exact: true })).toBeVisible();
+      await expect(deliveryLinks.locator(`a[href="${deliveryUrl}"]`)).toBeVisible();
+    });
+  });
+}
