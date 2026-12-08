@@ -9200,3 +9200,213 @@ for (const device of ["desktop", "phone"] as const) {
     }, "deleteOsAccount");
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " retries exact published-copy analytics and opens its simulated source", async ({ page, baseURL }, info) => {
+    test.setTimeout(80_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const path = "/social?view=live";
+    const networkUrl = new URL("/waveos-test-network-post", baseURL).href;
+    const payload = liveLibraryFixture();
+    const original = { ...payload.posts[0], url: networkUrl };
+    const unmatchable = { ...original, key: "synthetic-post-without-id", caption: "Synthetic published copy without an ID",
+      platformPostId: null, latePostId: "synthetic-other-post", url: null, publishedAt: "2026-12-02T12:00:00Z" };
+    const response = { ...payload, posts: [original, unmatchable] };
+    const metric: SocialMetricObservation = { workspaceId, provider: "zernio", platform: "facebook", providerAccountId: original.accountId,
+      providerPostId: original.platformPostId, contentType: "post", metricKey: "reach", value: 385, availability: "available",
+      granularity: "lifetime", windowStart: "2026-12-01", windowEnd: "2026-12-08",
+      capturedAt: "2026-12-08T12:00:00Z", sourceReference: "Fictional published-copy analytics fixture", calculationVersion: "fixture" };
+    let available = false;
+    let storageReady = true;
+    let hasObservations = true;
+    const reads: Record<string, unknown>[] = [];
+    await isolate(page, baseURL!, async (route) => {
+      const handler = Buffer.from(new URL(route.request().url()).pathname.slice("/_serverFn/".length), "base64url").toString("utf8");
+      if (handler.includes("listLivePosts_createServerFn_handler")) {
+        await route.fulfill({ json: { result: response } });
+        return true;
+      }
+      if (!handler.includes("getSocialPerformance_createServerFn_handler")) return false;
+      const { data } = fromJSON(route.request().postDataJSON());
+      reads.push(data);
+      if (!available) {
+        await route.fulfill({ status: 503, body: "Fictional history unavailable" });
+        return true;
+      }
+      const current = buildSocialPerformance({ observations: hasObservations ? [
+        metric, { ...metric, metricKey: "likes", value: 0 },
+        { ...metric, providerPostId: "fictional-unrelated-copy", value: 997 },
+      ] : [], days: data.days, endDate: "2026-12-08", filters: data, backfillRuns: [], leads: [] });
+      await route.fulfill({ json: { result: { current, storageReady } } });
+      return true;
+    });
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    await page.context().route(networkUrl, (route) => route.fulfill({
+      contentType: "text/html; charset=utf-8", body: "<h1>Isolated original provider post</h1>",
+    }));
+    const action = recordWorkflow("overnight-published-copy-analytics-" + device + "-" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    const cards = page.getByRole("button", { name: /Open Facebook post/ });
+    const cardFor = (caption: string) => cards.filter({ hasText: caption });
+    await cardFor(original.caption).filter({ hasNotText: "without an ID" }).click();
+    const dialog = page.getByRole("dialog", { name: "Facebook · " + auditLiveAccount });
+    const summary = dialog.locator("summary").filter({ hasText: "Performance details" });
+    const retry = dialog.getByRole("button", { name: "Retry performance", exact: true });
+    await action(summary, "Expand the specific published post’s history and report a failed read", () => summary.click(), async () => {
+      await expect(retry).toBeVisible({ timeout: 15_000 });
+      await expect(summary.locator("..")).toHaveAttribute("open", "");
+      expect(reads.length).toBeGreaterThan(0);
+    });
+    const value = (label: string) => dialog.locator("dt").filter({ hasText: new RegExp("^" + label + "$") }).locator("xpath=following-sibling::dd");
+    await action(retry, "Retry and display the correct provider copy, including its reported zero", async () => {
+      available = true;
+      await retry.click();
+    }, async () => {
+      await expect(value("Reach")).toHaveText("385");
+      await expect(value("Likes")).toHaveText("0");
+      await expect(value("Link clicks")).toHaveText("not reported");
+      await expect(dialog.getByText("997", { exact: true })).toHaveCount(0);
+      expect(reads.every((query) => query.workspaceId === workspaceId && query.accountId === original.accountId &&
+        query.platform === "facebook" && query.days === 365)).toBe(true);
+    }, "getSocialPerformance");
+    const open = async (link: Locator) => {
+      const [tab] = await Promise.all([page.waitForEvent("popup"), link.click()]);
+      await expect(tab.getByRole("heading", { name: "Isolated original provider post", exact: true })).toBeVisible();
+      await expect(tab).toHaveURL(networkUrl);
+      await tab.close();
+    };
+    for (const name of ["View on network", "Open on Facebook"]) {
+      const link = dialog.getByRole("link", { name, exact: true });
+      await action(link, "Follow the exact isolated source from " + name, () => open(link), () =>
+        expect(dialog).toBeVisible(), "synthetic network page");
+    }
+    await dialog.getByRole("button", { name: "Close post", exact: true }).click();
+    const previousReads = reads.length;
+    await cardFor(unmatchable.caption).click();
+    await summary.click();
+    await expect(dialog.getByText(/The network didn't report a post ID/)).toBeVisible();
+    await expect(dialog.getByRole("link", { name: "View on network", exact: true })).toHaveCount(0);
+    expect(reads).toHaveLength(previousReads);
+
+    hasObservations = false;
+    for (const ready of [false, true]) {
+      storageReady = ready;
+      await page.reload();
+      await cardFor(original.caption).filter({ hasNotText: "without an ID" }).click();
+      await summary.click();
+      const state = ready ? "No provider numbers have been stored for this copy yet." : "Stored post analytics are not available in this workspace yet.";
+      await expect(dialog.getByText(state, { exact: !ready })).toBeVisible();
+      await expect(value("Reach")).toHaveCount(0);
+    }
+  });
+}
+
+for (const role of ["owner", "staff-sales"] as const) {
+  for (const device of ["desktop", "phone"] as const) {
+    test(role + " " + device + " filters the synthetic price list with role-scoped editing", async ({ page, baseURL }, info) => {
+      test.setTimeout(69_000);
+      await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+      await isolate(page, baseURL!);
+      await useFixture(page, role, { controlAuditRecords: true });
+      const id = "00000000-0000-4000-8000-000000000206";
+      const hourlyTitle = "Fictional aerial filming";
+      const packageTitle = "Fictional subscription bundle";
+      const retiredTitle = "Fictional retired event service";
+      const hourly = { id, name: hourlyTitle, category: "Production", description: "Synthetic aerial workshop",
+        item_type: "service", pricing_type: "hourly", price_cents: 12000, price_display: "$120.00/hour",
+        monthly_price_cents: null, annual_price_cents: null, minimum_price_cents: null, maximum_price_cents: null,
+        quantity_default: 1, active: true, unit: "hour", document_templates: null };
+      const bundle = { ...hourly, id: "fictional-bundle-catalog-id", name: packageTitle, category: "Marketing", description: "Fictional bundle",
+        item_type: "package", pricing_type: "monthly_or_annual", price_cents: null, price_display: null,
+        monthly_price_cents: 49000, annual_price_cents: 499000, unit: null, document_templates: { id: "fixture-agreement", name: "Fictional plan agreement", version: 2 } };
+      const retired = { ...hourly, id: "fictional-retired-catalog-id", name: retiredTitle, active: false };
+      const resource = "/rest/v1/catalog_items";
+      const writes: Record<string, unknown>[] = [];
+      await page.route(origin + resource + "**", async (route) => {
+        const request = route.request();
+        const params = new URL(request.url()).searchParams;
+        if (request.method() === "GET") {
+          const items = [hourly, bundle, retired];
+          return route.fulfill({ json: params.get("active") === "eq.true" ? items.filter((item) => item.active) : items });
+        }
+        expect(role).toBe("owner");
+        expect(request.method()).toBe("PATCH");
+        expect(params.get("id")).toBe("eq." + id);
+        const patch = request.postDataJSON();
+        writes.push(patch);
+        if (writes.length === 1) return route.fulfill({ status: 503, json: { message: "Synthetic price edit unavailable" } });
+        Object.assign(hourly, patch);
+        return route.fulfill({ status: 204 });
+      });
+      const path = "/catalog";
+      const action = recordWorkflow("overnight-price-catalog-" + role + "-" + device + "-" + info.project.name, role, device, path);
+      await page.goto(path);
+      if (role === "staff-sales") {
+        await expect(page).toHaveURL(/\/home$/);
+        await expect(page.getByRole("heading", { name: "Services & Pricing", exact: true })).toHaveCount(0);
+        expect(writes).toHaveLength(0);
+        return;
+      }
+      await expect(page.getByRole("heading", { name: "Services & Pricing", exact: true })).toBeVisible();
+      const item = (title: string) => page.getByRole("listitem").filter({ has: page.getByText(title, { exact: true }) });
+      const priceItem = item(hourlyTitle);
+      const bundleItem = item(packageTitle);
+      const category = page.getByRole("combobox", { name: "Filter by category", exact: true });
+      const kind = page.getByRole("combobox", { name: "Filter by type", exact: true });
+      const pricing = page.getByRole("combobox", { name: "Filter by pricing", exact: true });
+      const search = page.getByRole("searchbox", { name: "Search the price list", exact: true });
+      const showRetired = page.getByRole("checkbox", { name: "Show retired items", exact: true });
+      await expect(bundleItem.getByText("$490.00/month or $4,990.00/year", { exact: true })).toBeVisible();
+      await expect(bundleItem.getByText(/Agreement: Fictional plan agreement/)).toBeVisible();
+      await action(category, "Filter down to the exact fictional production category", () => category.selectOption("Production"), async () => {
+        await expect(priceItem).toBeVisible();
+        await expect(bundleItem).toHaveCount(0);
+      });
+      await action(kind, "Combine the current category and package type to show an actual empty result", () => kind.selectOption("package"), () =>
+        expect(page.getByText("No items match these filters.", { exact: true })).toBeVisible());
+      await category.selectOption("all");
+      await kind.selectOption("all");
+      await action(pricing, "Keep only hourly items", () => pricing.selectOption("hourly"), async () => {
+        await expect(priceItem).toBeVisible();
+        await expect(bundleItem).toHaveCount(0);
+      });
+      await action(search, "Search an exact term through the price list descriptions", () => search.fill("aerial workshop"), () =>
+        expect(priceItem).toBeVisible());
+      await search.clear();
+      await action(showRetired, "Include a retired synthetic item in the current price filter", () => showRetired.check(), () =>
+        expect(item(retiredTitle).getByText("retired", { exact: true })).toBeVisible(), resource);
+      await showRetired.uncheck();
+      await expect(item(retiredTitle)).toHaveCount(0);
+      const edit = priceItem.getByRole("button", { name: "Edit", exact: true });
+      const editor = page.locator("form").filter({ hasText: "Editing " + hourlyTitle });
+      const price = editor.getByRole("textbox", { name: "Price", exact: true });
+      const save = editor.getByRole("button", { name: "Save changes", exact: true });
+      const description = editor.getByPlaceholder("What is included");
+      const cancel = editor.getByRole("button", { name: "Cancel", exact: true });
+      await action(edit, "Open the exact price entry as an Owner", () => edit.click(), () =>
+        expect(price).toHaveValue("120.00"));
+      await action(description, "Edit a private description in the unsaved form", () => description.fill("Uncommitted synthetic notes"), () =>
+        expect(description).toHaveValue("Uncommitted synthetic notes"));
+      await action(cancel, "Cancel without modifying price or description", () => cancel.click(), async () => {
+        await expect(editor).toHaveCount(0);
+        await expect(priceItem.getByText("Synthetic aerial workshop", { exact: true })).toBeVisible();
+        expect(writes).toHaveLength(0);
+      });
+      await edit.click();
+      await action(price, "Populate a different whole-cent price", () => price.fill("187.25"), () => expect(price).toHaveValue("187.25"));
+      await action(save, "Keep the amount entered after a rejected synthetic write", () => save.click(), async () => {
+        await expect(page.getByText("Synthetic price edit unavailable", { exact: true })).toBeVisible();
+        await expect(price).toHaveValue("187.25");
+        expect(hourly.price_cents).toBe(12000);
+      }, resource);
+      await action(save, "Save and display the new cents even when the row had an imported price label", () => save.click(), async () => {
+        await expect(editor).toHaveCount(0);
+        await expect(priceItem.getByText("$187.25/hour", { exact: true })).toBeVisible();
+        expect(writes).toHaveLength(2);
+        expect(writes[1]).toMatchObject({ price_cents: 18725, price_display: null });
+      }, resource);
+      await page.reload();
+      await expect(priceItem.getByText("$187.25/hour", { exact: true })).toBeVisible();
+    });
+  }
+}

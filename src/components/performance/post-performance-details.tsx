@@ -15,9 +15,27 @@ export function PostPerformanceDetails({ post, workspaceId }: { post: LivePost; 
       <summary className="flex min-h-11 cursor-pointer items-center px-4 text-sm font-semibold text-foreground">Performance details</summary>
       <div className="border-t border-border p-4 text-sm">
         {!post.platformPostId && <p className="text-muted-foreground">The network didn't report a post ID for this copy, so its numbers can't be matched.</p>}
-        {post.platformPostId && perf.isPending && <p className="text-muted-foreground">Loading…</p>}
+        {post.platformPostId && !perf.data && perf.isFetching && (
+          <p role="status" className="text-muted-foreground">Loading…</p>
+        )}
+        {post.platformPostId && !perf.data && perf.isError && !perf.isFetching && (
+          <div className="space-y-2">
+            <p role="alert" className="text-muted-foreground">Performance details couldn’t load.</p>
+            <button
+              type="button"
+              onClick={() => void perf.refetch()}
+              className="min-h-11 rounded-lg border border-border px-3 font-medium text-primary"
+            >
+              Retry performance
+            </button>
+          </div>
+        )}
         {post.platformPostId && perf.data && !copy && (
-          <p className="text-muted-foreground">No provider numbers have been stored for this copy yet. They're saved when this library syncs.</p>
+          <p className="text-muted-foreground">
+            {perf.data.storageReady
+              ? "No provider numbers have been stored for this copy yet. They're saved when this library syncs."
+              : "Stored post analytics are not available in this workspace yet."}
+          </p>
         )}
         {copy && (
           <>
