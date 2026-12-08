@@ -3652,3 +3652,146 @@ for (const device of ["desktop", "phone"] as const) {
     await expect(bell).toHaveText("");
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " retries Trend discovery and carries a source into a private draft", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const title = "Fixture autumn production clip";
+    const url = "https://www.instagram.com/reel/WaveOSFixtureOnly/";
+    const excerpt = "A fictional production example with sourced framing.";
+    const recorded: unknown[] = [];
+    let providerAvailable = false;
+    await isolate(page, baseURL!, async (route) => {
+      const encoded = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+      if (!Buffer.from(encoded, "base64url").toString("utf8").includes("discoverTrends_createServerFn_handler")) return false;
+      recorded.push(fromJSON(route.request().postDataJSON()));
+      if (!providerAvailable) {
+        await route.fulfill({ status: 503, body: "Fixture source unavailable" });
+        return true;
+      }
+      await route.fulfill({ json: { result: { trends: [
+        { id: "fixture-trend", title, url, source: "Fixture public catalog", excerpt, publishedAt: "2026-12-06",
+          observedAt: "2026-12-08T10:30:00Z", type: "topic", status: "unknown", licensing: "unknown" },
+        { id: "unsupported-source", title: "Unrecognized fixture video URL", url: "https://source.fixture.invalid/video", source: "Fixture", excerpt },
+      ], supporting: [], status: "available", message: "Fixture provider returned one supported source." } } });
+      return true;
+    });
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const path = "/trending-now";
+    const action = recordWorkflow("overnight-trends-recovery-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const retry = button("Retry source check");
+    const search = page.getByRole("textbox", { name: "Search trends", exact: true });
+    await expect(page.getByRole("heading", { name: "Research provider unavailable", exact: true })).toBeVisible();
+    const broader = button("Use broader discovery");
+    await action(broader, "Fill a broader starting query after a fixture provider error", () => broader.click(), () => expect(search).toHaveValue("behind the scenes storytelling"));
+    providerAvailable = true;
+    await action(retry, "Retry research with the broader query and preserve source verification", () => retry.click(), async () => {
+      await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+      await expect(page.getByText("Unrecognized fixture video URL", { exact: true })).toHaveCount(0);
+      expect(recorded.at(-1)).toMatchObject({ data: { workspaceId, query: "behind the scenes storytelling", filters: { days: 30 } } });
+    }, "discoverTrends");
+    const filters = button("Trend filters");
+    const niche = page.getByLabel("Industry / niche", { exact: true });
+    await action(filters, "Open public discovery filters", () => filters.click(), () => expect(niche).toBeVisible());
+    await action(niche, "Set the synthetic production industry filter", () => niche.fill("Film production"), () => expect(niche).toHaveValue("Film production"));
+    await action(search, "Enter a tailored discovery query", () => search.fill("autumn production"), () => expect(search).toHaveValue("autumn production"));
+    const submit = button("Search videos");
+    await action(submit, "Send the scoped query and industry to the synthetic research handler", () => submit.click(), async () => {
+      await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+      expect(recorded.at(-1)).toMatchObject({ data: { workspaceId, query: "autumn production", filters: { niche: "Film production" } } });
+    }, "discoverTrends");
+    const save = button("Save " + title);
+    await action(save, "Save the source in this workspace’s current browser session", () => save.click(), async () => {
+      const saved = await page.evaluate((id) => JSON.parse(sessionStorage.getItem("waveos-trends-v3-" + id) ?? "{}").saved, workspaceId);
+      expect(saved).toMatchObject([{ id: "fixture-trend", url }]);
+    });
+    await page.reload();
+    const savedTab = page.getByRole("tab", { name: "Saved Trends", exact: true });
+    await action(savedTab, "Recover the saved source in the same session after reload", () => savedTab.click(), () => expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible());
+    const adapt = button("Adapt for my brand");
+    const sources = page.locator("summary").filter({ hasText: /^Sources & evidence$/ });
+    await action(adapt, "Open the exact saved source for adaptation", () => adapt.click(), () => expect(sources).toBeVisible());
+    await action(sources, "Disclose the source link, observed date, and evidence limitations", () => sources.click(), async () => {
+      const evidence = sources.locator("..");
+      await expect(evidence.getByText(excerpt, { exact: true })).toBeVisible();
+      await expect(evidence.getByText(/commercial audio rights are unavailable/)).toBeVisible();
+      await expect(evidence.locator('a[href="' + url + '"]').first()).toBeVisible();
+    });
+    const compose = button("Create Post");
+    await action(compose, "Carry the selected source and workspace into Create Post", () => compose.click(), async () => {
+      await expect(page).toHaveURL(/\/create\?/);
+      const params = new URL(page.url()).searchParams;
+      expect(params.get("briefWorkspace")).toBe(workspaceId);
+      expect(params.get("brief")).toContain(url);
+      await expect(page.getByRole("textbox", { name: "Post title", exact: true })).toBeVisible();
+    });
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Client " + device + " retries Frame.io media and keeps project links available", async ({ page, baseURL }, info) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "client", { controlAuditRecords: true });
+    const resource = "/api/frameio/media";
+    const label = "Fixture Frame.io delivery";
+    const folder = "Fixture parent / Approved edits";
+    const title = "Fixture portrait cut.mp4";
+    const viewUrl = "https://frame-link.fixture.invalid/review/approved";
+    const thumbnail = "https://frame-link.fixture.invalid/expired-thumbnail";
+    const requests: unknown[] = [];
+    await page.route(new URL(resource, baseURL).href, async (route) => {
+      if (route.request().method() !== "POST") return route.abort("blockedbyclient");
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      if (body.action === "status") return route.fulfill({ json: { configured: true, connected: true, label } });
+      if (body.action !== "list") return route.abort("blockedbyclient");
+      if (requests.length === 2) return route.fulfill({ status: 503, json: { error: "Fixture provider unavailable" } });
+      await route.fulfill({ json: { label, files: [
+        { id: "fixture-clip", name: title, mediaType: "video/mp4", sizeBytes: 1024, thumbnailUrl: thumbnail,
+          viewUrl, width: 1080, height: 1920, durationSeconds: 10, folderPath: folder.split(" / ") },
+        { id: "fixture-no-link", name: "Fixture private attachment", mediaType: "application/pdf", sizeBytes: 512,
+          thumbnailUrl: null, viewUrl: "http://frame-link.fixture.invalid/unsafe", folderPath: [] },
+      ] } });
+    });
+    let expiredThumbRequests = 0;
+    await page.route(thumbnail, (route) => { expiredThumbRequests++; return route.fulfill({ status: 410 }); });
+    const path = "/deliveries";
+    const action = recordWorkflow("overnight-deliveries-frameio-" + device + "-" + info.project.name, "client", device, path);
+    await page.goto(path);
+    const networkError = page.getByRole("alert").filter({ hasText: "Connected media is temporarily unavailable." });
+    const retry = networkError.getByRole("button", { name: "Try again", exact: true });
+    const links = page.locator("#delivery-links");
+    const fixtureLink = links.getByText("Sample approved media", { exact: true });
+    const card = page.getByRole("article").filter({ hasText: title });
+    const privateCard = page.getByRole("article").filter({ hasText: "Fixture private attachment" });
+    await expect(fixtureLink).toBeVisible();
+    await action(retry, "Restore connected media after the isolated listing failure", () => retry.click(), async () => {
+      await expect(page.getByRole("heading", { name: label, exact: true })).toBeVisible();
+      await expect(card.getByText(folder, { exact: true })).toBeVisible();
+      await expect(networkError).toHaveCount(0);
+      await expect(fixtureLink).toBeVisible();
+      expect(requests).toEqual([
+        { action: "status", workspaceId }, { action: "list", workspaceId, query: "" },
+        { action: "status", workspaceId }, { action: "list", workspaceId, query: "" },
+      ]);
+    }, resource);
+    await card.scrollIntoViewIfNeeded();
+    await expect.poll(() => expiredThumbRequests).toBe(1);
+    await expect(card.getByRole("img", { name: title })).toHaveCount(0);
+    const external = card.getByRole("link", { name: "Open in Frame.io", exact: true });
+    await expect(external).toHaveAttribute("href", viewUrl);
+    await expect(privateCard.getByRole("link", { name: "Open in Frame.io", exact: true })).toHaveCount(0);
+    await external.evaluate((node) => node.addEventListener("click", (event) => {
+      event.preventDefault();
+      node.ownerDocument.body.dataset.auditFrameLink = (node as HTMLAnchorElement).href;
+    }, { once: true }));
+    await action(external, "Activate only the isolated HTTPS Frame.io review destination", () => external.click(), () =>
+      expect(page.locator("body")).toHaveAttribute("data-audit-frame-link", viewUrl));
+    await expect(page).toHaveURL(/\/deliveries$/);
+  });
+}
