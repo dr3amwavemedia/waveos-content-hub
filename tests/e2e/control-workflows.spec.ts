@@ -9569,3 +9569,116 @@ for (const device of ["desktop", "phone"] as const) {
     expect(forbidden).toHaveLength(0);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " rejects a zero-balance automatic charge and retries scheduling the same synthetic invoice", async ({ page, baseURL }, info) => {
+    test.setTimeout(78_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const number = "INV-FICTIONAL-AUTO-121";
+    const title = "Synthetic future automatic charge";
+    const invoices = "/rest/v1/client_invoices";
+    const schedules = "/rest/v1/invoice_autopay_schedules";
+    const calls: { method: string; body: Record<string, unknown> }[] = [];
+    const autoCalls: Record<string, unknown>[] = [];
+    let allocates = 0;
+    let invoice: Record<string, unknown> | null = null;
+    let schedule: Record<string, unknown> | null = null;
+    await page.route(origin + "/rest/v1/rpc/next_invoice_number", async (route) => {
+      expect(route.request().postDataJSON()).toEqual({ _workspace_id: workspaceId });
+      allocates++;
+      await route.fulfill({ json: number });
+    });
+    await page.route(origin + invoices + "**", async (route) => {
+      const request = route.request();
+      const query = new URL(request.url()).searchParams;
+      if (request.method() === "GET") {
+        if (!query.get("select")?.includes("line_items")) return route.fallback();
+        return route.fulfill({ json: invoice ? [invoice] : [] });
+      }
+      if (request.method() === "PATCH") {
+        expect(query.get("id")).toBe("eq." + routedInvoiceId);
+        expect(query.get("workspace_id")).toBe("eq." + workspaceId);
+      } else expect(request.method()).toBe("POST");
+      const body = request.postDataJSON();
+      calls.push({ method: request.method(), body });
+      invoice = { ...invoice, ...body, id: routedInvoiceId, workspace_id: workspaceId };
+      return route.fulfill({ status: request.method() === "POST" ? 201 : 200, json: { id: routedInvoiceId } });
+    });
+    await page.route(origin + schedules + "**", async (route) => {
+      const request = route.request();
+      if (request.method() === "GET") return route.fulfill({ json: schedule });
+      expect(request.method()).toBe("POST");
+      expect(new URL(request.url()).searchParams.get("on_conflict")).toBe("source_invoice_id");
+      const body = request.postDataJSON();
+      autoCalls.push(body);
+      if (autoCalls.length === 1) return route.fulfill({ status: 503, json: { message: "Synthetic auto-payment schedule write failed" } });
+      schedule = { ...body, id: "fixture-autocharge-row" };
+      return route.fulfill({ status: 201 });
+    });
+    const path = "/clients?client=" + workspaceId;
+    const action = recordWorkflow("overnight-invoice-autopay-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const drawer = page.getByRole("dialog");
+    const invoiceTab = drawer.getByRole("button", { name: "Invoices", exact: true });
+    await invoiceTab.click();
+    await drawer.getByRole("button", { name: device === "phone" ? "Create Invoice" : "Add invoice", exact: true }).click();
+    const form = drawer.locator("form").filter({ hasText: "What is the client paying for?" });
+    await form.getByLabel("Description", { exact: true }).fill(title);
+    await form.getByLabel("Invoice amount", { exact: true }).fill("120");
+    const step = async (label: string) => {
+      if (device === "phone") await form.getByRole("button", { name: label, exact: true }).click();
+    };
+    await step("2. Pricing");
+    const fee = form.getByRole("switch", { name: "Add 2.9% service fee" });
+    if (await fee.getAttribute("aria-checked") === "true") await fee.click();
+    await step("3. Payment");
+    const auto = form.getByRole("switch", { name: /^(?:Automatic payments|Off|On)$/ });
+    const frequency = form.getByLabel("Automatic charge type", { exact: true });
+    await action(auto, "Enable the isolated authorization schedule and show its editable fields", () => auto.click(), async () => {
+      await expect(auto).toBeChecked();
+      await expect(frequency).toHaveValue("one_time");
+      expect(calls).toHaveLength(0);
+    });
+    await action(frequency, "Switch to a monthly frequency and expose the first-month input", () => frequency.selectOption("monthly"), () =>
+      expect(form.getByLabel("First monthly charge", { exact: true })).toBeVisible());
+    await frequency.selectOption("one_time");
+    const when = form.getByLabel("Charge date and time", { exact: true });
+    await action(when, "Set the fictional charge time in the UI before any invoice write", () => when.fill("2027-02-15T10:15"), () =>
+      expect(when).toHaveValue("2027-02-15T10:15"));
+    const received = form.getByRole("spinbutton", { name: "Total received so far", exact: true });
+    await received.fill("120");
+    await step("5. Save");
+    await form.getByLabel("Status", { exact: true }).selectOption("draft");
+    const save = form.getByRole("button", { name: device === "phone" ? "Save invoice" : "Add invoice", exact: true });
+    await action(save, "Reject a zero-balance automatic charge before allocating or writing an invoice", () => save.click(), async () => {
+      await expect(page.getByText(/There is nothing left to charge automatically on this invoice/).first()).toBeVisible();
+      await expect(save).toBeEnabled();
+      expect(allocates).toBe(0);
+      expect(calls).toHaveLength(0);
+      expect(autoCalls).toHaveLength(0);
+    });
+    await step("3. Payment");
+    await received.fill("70");
+    await step("5. Save");
+    await action(save, "Retain the existing private invoice if the synthetic schedule write fails", () => save.click(), async () => {
+      await expect(page.getByText(/Invoice saved\. The automatic payment schedule could not be confirmed/).first()).toBeVisible();
+      await expect(save).toBeEnabled();
+      expect(allocates).toBe(1);
+      expect(calls).toHaveLength(1);
+      expect(autoCalls).toHaveLength(1);
+      expect(schedule).toBeNull();
+    }, schedules);
+    await action(save, "Upsert the schedule on the same synthetic invoice with Eastern time and exact balance", () => save.click(), async () => {
+      await expect(drawer.getByText(number, { exact: true })).toBeVisible();
+      expect(allocates).toBe(1);
+      expect(calls.map((call) => call.method)).toEqual(["POST", "PATCH"]);
+      expect(autoCalls).toEqual([autoCalls[0], autoCalls[0]]);
+      expect(schedule).toMatchObject({ source_invoice_id: routedInvoiceId, current_invoice_id: routedInvoiceId,
+        workspace_id: workspaceId, enabled: true, frequency: "one_time", amount_cents: 5000, charge_at: "2027-02-15T15:15:00.000Z",
+        timezone: "America/New_York", currency: "USD", status: "pending_authorization" });
+      expect(invoice).toMatchObject({ number, status: "draft", published_at: null });
+    }, schedules);
+  });
+}

@@ -3956,6 +3956,22 @@ function InvoiceForm({
           "Enter a scheduled payment greater than zero and no more than the invoice total.",
         );
       }
+      const autopayAmountCents = autopayChargeAt
+        ? autopayFrequency === "monthly"
+          ? cents
+          : nextInvoicePaymentCents({
+              amountCents: cents,
+              amountPaidCents: received ?? 0,
+              paymentPlan,
+              checkoutPaymentType,
+              checkoutPaymentCents: scheduledCents,
+            })
+        : null;
+      if (autopayAmountCents !== null && autopayAmountCents <= 0) {
+        throw new Error(
+          "There is nothing left to charge automatically on this invoice. Turn off automatic payments or adjust the amounts.",
+        );
+      }
       const effectiveStatus =
         status !== "void" && status !== "draft" && cents != null && cents > 0 && received === cents
           ? "paid"
@@ -4067,31 +4083,13 @@ function InvoiceForm({
           throw new Error("Invoice saved. The payment ledger couldn’t be updated. Save again to retry.");
         }
       }
-      if (autopayEnabled) {
-        // Recurring retainers bill the full amount each month; a one-time
-        // automatic charge must only collect what this invoice still owes
-        // (deposit already paid, or the scheduled deposit/installment).
-        const autopayAmountCents =
-          autopayFrequency === "monthly"
-            ? cents
-            : nextInvoicePaymentCents({
-                amountCents: cents,
-                amountPaidCents: received ?? 0,
-                paymentPlan,
-                checkoutPaymentType,
-                checkoutPaymentCents: scheduledCents,
-              });
-        if (autopayAmountCents <= 0) {
-          throw new Error(
-            "There is nothing left to charge automatically on this invoice. Turn off automatic payments or adjust the amounts.",
-          );
-        }
+      if (autopayChargeAt && autopayAmountCents !== null) {
         const { data: auth } = await supabase.auth.getUser();
         const authorizationMatches =
           autopayQ.data?.amount_cents === autopayAmountCents &&
           autopayQ.data.currency.toUpperCase() === currency.trim().toUpperCase() &&
           autopayQ.data.frequency === autopayFrequency &&
-          new Date(autopayQ.data.charge_at).getTime() === new Date(autopayChargeAt!).getTime();
+          new Date(autopayQ.data.charge_at).getTime() === new Date(autopayChargeAt).getTime();
         const authorizationChanged = Boolean(
           autopayQ.data?.stripe_payment_method_id && !authorizationMatches,
         );
@@ -4101,7 +4099,7 @@ function InvoiceForm({
           workspace_id: workspaceId,
           enabled: true,
           frequency: autopayFrequency,
-          charge_at: autopayChargeAt!,
+          charge_at: autopayChargeAt,
           timezone: "America/New_York",
           amount_cents: autopayAmountCents,
           service_fee_percent:
@@ -4125,7 +4123,10 @@ function InvoiceForm({
         const autoResult = await supabase
           .from("invoice_autopay_schedules")
           .upsert(schedule, { onConflict: "source_invoice_id" });
-        if (autoResult.error) throw autoResult.error;
+        if (autoResult.error) {
+          void qc.invalidateQueries({ queryKey: ["client-invoices", workspaceId] });
+          throw new Error("Invoice saved. The automatic payment schedule could not be confirmed. Save again to retry.");
+        }
       } else if (invoice?.id) {
         const autoResult = await supabase
           .from("invoice_autopay_schedules")
@@ -4651,6 +4652,7 @@ function InvoiceForm({
           <button
             type="button"
             role="switch"
+            aria-label="Automatic payments"
             aria-checked={autopayEnabled}
             onClick={() => setAutopayEnabled((enabled) => !enabled)}
             className={cn(
