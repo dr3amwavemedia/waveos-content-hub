@@ -1177,3 +1177,68 @@ for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
       expect(page).toHaveURL((url) => url.pathname === "/create" && url.searchParams.get("id") === contentId));
   });
 }
+
+for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
+  test("Sales " + device + " persists CRM contacts, private notes and follow-up tasks", async ({ page, baseURL }, info) => {
+    await page.setViewportSize({ width, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-sales", { controlAuditRecords: true });
+    const path = "/crm";
+    const action = recordWorkflow("sales:" + device + ":crm-records:" + info.project.name, "staff-sales", device, path);
+    await page.goto(path);
+    const account = page.getByRole("button", { name: new RegExp(auditAccountName) }).filter({ visible: true }).first();
+    const drawer = page.locator("main aside").filter({ has: page.getByRole("heading", { name: auditAccountName }) });
+    const tab = (name: string) => drawer.getByRole("button", { name, exact: true });
+    const addContact = tab("Add contact");
+    const contactName = "Fixture Operations";
+    const contact = drawer.getByRole("listitem").filter({ hasText: contactName });
+    const primary = contact.getByText("Primary", { exact: true });
+    await account.click();
+    await action(tab("Contacts"), "Open the account contacts tab", () => tab("Contacts").click(), () => expect(addContact).toBeVisible());
+    const firstName = drawer.getByLabel(/^First name/);
+    await action(addContact, "Open the CRM contact form", () => addContact.click(), () => expect(firstName).toBeVisible());
+    const saveContact = tab("Save contact");
+    await expect(saveContact).toBeDisabled();
+    await firstName.fill("Fixture");
+    await drawer.getByLabel("Last name", { exact: true }).fill("Operations");
+    await drawer.getByLabel("Job title", { exact: true }).fill("Coordinator");
+    await drawer.getByLabel("Email", { exact: true }).fill("operations@example.invalid");
+    await drawer.getByLabel("Phone", { exact: true }).fill("+12025550119");
+    await action(saveContact, "Save a fictional account contact", () => saveContact.click(), async () => {
+      await expect(contact.getByText("operations@example.invalid")).toBeVisible();
+      await expect(contact.getByText("+12025550119")).toBeVisible();
+    }, "/rest/v1/crm_contacts");
+    const makePrimary = contact.getByRole("button", { name: "Make primary", exact: true });
+    await action(makePrimary, "Choose the new primary contact", () => makePrimary.click(), async () => {
+      await expect(primary).toBeVisible();
+      await expect(drawer.getByText("Primary", { exact: true })).toHaveCount(1);
+    }, "/rest/v1/crm_contacts");
+
+    const note = drawer.getByPlaceholder("Add a private staff note…");
+    await action(tab("Notes"), "Open the private CRM notes tab", () => tab("Notes").click(), () => expect(note).toBeVisible());
+    const noteContent = "Fixture private follow-up context";
+    await note.fill(noteContent);
+    await action(tab("Add note"), "Save the private note", () => tab("Add note").click(), () =>
+      expect(drawer.getByText(noteContent, { exact: true })).toBeVisible(), "/rest/v1/crm_notes");
+
+    const task = drawer.getByLabel(/^Task or follow-up/);
+    await action(tab("Tasks"), "Open the CRM follow-up task tab", () => tab("Tasks").click(), () => expect(task).toBeVisible());
+    const taskTitle = "Fixture confirm estimate";
+    const taskItem = drawer.getByRole("listitem").filter({ hasText: taskTitle });
+    const complete = taskItem.getByRole("checkbox");
+    await task.fill(taskTitle);
+    await drawer.getByRole("combobox", { name: "Priority", exact: true }).selectOption("high");
+    await action(tab("Add task"), "Add a high-priority follow-up task", () => tab("Add task").click(), () =>
+      expect(taskItem.getByText("high", { exact: false })).toBeVisible(), "/rest/v1/crm_tasks");
+    await action(complete, "Complete the fictional follow-up task", () => complete.click(), () => expect(complete).toBeChecked(),
+      "/rest/v1/crm_tasks");
+    await page.reload();
+    await account.click();
+    await tab("Tasks").click();
+    await expect(complete).toBeChecked();
+    await tab("Notes").click();
+    await expect(drawer.getByText(noteContent, { exact: true })).toBeVisible();
+    await tab("Contacts").click();
+    await expect(primary).toBeVisible();
+  });
+}
