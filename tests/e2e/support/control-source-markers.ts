@@ -10,6 +10,7 @@ const wrappedControlTags: Record<string, Record<string, string>> = {
     OrderButton: "button",
   },
   "src/routes/_authenticated/clients.tsx": { PaymentOptionSwitch: "button" },
+  "src/routes/_authenticated/crm.tsx": { Field: "input" },
 };
 
 export const controlSourceMarkers: Plugin = {

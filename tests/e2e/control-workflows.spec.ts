@@ -3961,3 +3961,301 @@ for (const device of ["desktop", "phone"] as const) {
     });
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " manages an invitation through the isolated client profile", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const email = "invited-fixture@example.invalid";
+    const inviteId = "00000000-0000-4000-8000-000000000099";
+    const token = "synthetic-invite-token-only";
+    const link = new URL("/accept-invite?token=" + token, baseURL!).href;
+    const invite = { invite_id: inviteId, email, first_name: "Example", last_name: "Invite", workspace_role: "editor",
+      status: "pending", expires_at: "2027-01-09T10:00:00Z", created_at: "2026-12-08T10:00:00Z", resend_count: 0, account_state: "invited" };
+    const calls: Array<{ name: string; data: unknown }> = [];
+    const actions = ["get_client_member_directory", "get_client_invite_overview", "admin_set_client_invite_access", "revoke_invite", "resend_invite"];
+    for (const name of actions) {
+      await page.route(origin + "/rest/v1/rpc/" + name, async (route) => {
+        const data = route.request().postDataJSON();
+        calls.push({ name, data });
+        switch (name) {
+          case "get_client_member_directory": return route.fulfill({ json: [] });
+          case "get_client_invite_overview": return route.fulfill({ json: [invite] });
+          case "admin_set_client_invite_access":
+            invite.workspace_role = data._access === "client_admin" ? "admin" : "editor";
+            return route.fulfill({ json: null });
+          case "revoke_invite":
+            invite.status = "revoked";
+            return route.fulfill({ json: null });
+          case "resend_invite":
+            invite.status = "pending";
+            invite.resend_count++;
+            return route.fulfill({ json: [{ raw_token: token }] });
+        }
+      });
+    }
+    const emailCalls: unknown[] = [];
+    await page.route(origin + "/functions/v1/transactional-email", async (route) => {
+      if (route.request().method() !== "POST") return route.abort("blockedbyclient");
+      emailCalls.push(route.request().postDataJSON());
+      await route.fulfill({ json: { configured: false, sent: 0 } });
+    });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (value: string) => {
+        document.body.dataset.auditInviteClipboard = value;
+      } } });
+    });
+    const path = "/clients?client=" + workspaceId;
+    const action = recordWorkflow("overnight-client-invite-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const open = page.getByRole("dialog").getByRole("button", { name: /^invites$/i });
+    const row = page.getByRole("listitem").filter({ hasText: email });
+    await action(open, "Open the selected client’s synthetic invitation list", () => open.click(), async () => {
+      await expect(row.getByText("Invited", { exact: true })).toBeVisible();
+      expect(calls).toContainEqual({ name: "get_client_invite_overview", data: { _workspace_id: workspaceId } });
+      expect(emailCalls).toHaveLength(0);
+    }, "get_client_invite_overview");
+    const admin = row.getByRole("switch", { name: "Set " + email + " as Client Admin", exact: true });
+    await action(admin, "Assign Client Admin only to the pending synthetic invitation", () => admin.click(), async () => {
+      await expect(admin).toHaveAttribute("aria-checked", "true");
+      expect(calls).toContainEqual({ name: "admin_set_client_invite_access", data: { _invite_id: inviteId, _access: "client_admin" } });
+    }, "admin_set_client_invite_access");
+    await action(admin, "Return the pending invitation to Client Second Account", () => admin.click(), async () => {
+      await expect(admin).toHaveAttribute("aria-checked", "false");
+      expect(calls).toContainEqual({ name: "admin_set_client_invite_access", data: { _invite_id: inviteId, _access: "client_second_account" } });
+    }, "admin_set_client_invite_access");
+    const revoke = row.getByRole("button", { name: "Revoke", exact: true });
+    await action(revoke, "Revoke the test link without changing any account membership", () => revoke.click(), async () => {
+      await expect(row.getByText("Revoked", { exact: true })).toBeVisible();
+      await expect(admin).toHaveCount(0);
+      expect(calls).toContainEqual({ name: "revoke_invite", data: { _invite_id: inviteId } });
+    }, "revoke_invite");
+    const resend = row.getByRole("button", { name: "Regenerate & resend", exact: true });
+    const result = page.getByRole("dialog", { name: "Invite ready", exact: true });
+    await action(resend, "Regenerate that same invitation and offer a private link when delivery is unavailable", () => resend.click(), async () => {
+      await expect(result.getByRole("textbox")).toHaveValue(link);
+      await expect(result.getByText(email, { exact: true })).toBeVisible();
+      expect(calls).toContainEqual({ name: "resend_invite", data: { _invite_id: inviteId, _extend_days: 14 } });
+      expect(emailCalls).toEqual([{ type: "invite", inviteId, url: link }]);
+    }, "resend_invite");
+    const copy = result.getByRole("button", { name: "Copy", exact: true });
+    await action(copy, "Copy the fixture link without opening it or sending a real message", () => copy.click(), () =>
+      expect(page.locator("body")).toHaveAttribute("data-audit-invite-clipboard", link));
+    const done = result.getByRole("button", { name: "Done", exact: true });
+    const profile = page.getByRole("button", { name: "Open Fixture client profile", exact: true });
+    await action(done, "Return to the client list when the private link closes", () => done.click(), async () => {
+      await expect(result).toHaveCount(0);
+      await expect(profile).toBeVisible();
+    });
+    await profile.click();
+    await open.click();
+    await expect(row.getByText("Invited", { exact: true })).toBeVisible();
+    await page.goto(path);
+    await open.click();
+    await expect(row.getByText("Invited", { exact: true })).toBeVisible();
+    expect(emailCalls).toHaveLength(1);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Inactive subscriber " + device + " selects an annual plan and retries an isolated checkout handoff", async ({ page, baseURL }, info) => {
+    test.setTimeout(58_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const checkoutUrl = new URL("/waveos-fixture-checkout", baseURL!).href;
+    const calls: unknown[] = [];
+    await isolate(page, baseURL!, async (route) => {
+      const encoded = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+      const handler = Buffer.from(encoded, "base64url").toString("utf8");
+      if (handler.includes("getSocialSubscription_createServerFn_handler")) {
+        await route.fulfill({ json: { result: { subscription: null, plans: {}, connectedAccounts: 0, invoices: [] } } });
+        return true;
+      }
+      if (!handler.includes("createSocialSubscriptionCheckout_createServerFn_handler")) return false;
+      calls.push(fromJSON(route.request().postDataJSON()));
+      await route.fulfill({ json: { result: { url: calls.length === 1 ? null : checkoutUrl } } });
+      return true;
+    });
+    await useFixture(page, "inactive", { controlAuditRecords: true });
+    await page.route(checkoutUrl, (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html><h1>Isolated checkout handoff</h1>" }));
+    const path = "/settings";
+    const action = recordWorkflow("overnight-billing-handoff-" + device + "-" + info.project.name, "inactive", device, path);
+    await page.goto(path);
+    const section = page.locator("section").filter({ has: page.getByRole("heading", { name: "Plan and billing", exact: true }) });
+    const interval = section.getByRole("switch");
+    const annual = section.getByRole("button", { name: "$797.89 / year · save 5%", exact: true });
+    await expect(interval).toHaveAttribute("aria-checked", "false");
+    await action(interval, "Select annual billing and show the correct Current plan price", () => interval.click(), async () => {
+      await expect(interval).toHaveAttribute("aria-checked", "true");
+      await expect(annual).toBeVisible();
+      await expect(section.getByRole("button", { name: "$69.99 / month", exact: true })).toHaveCount(0);
+      expect(calls).toHaveLength(0);
+    });
+    await action(annual, "Keep selected pricing when the synthetic checkout returns no link", () => annual.click(), async () => {
+      await expect(page.getByText("Stripe did not return a checkout link.", { exact: true })).toBeVisible();
+      await expect(annual).toBeEnabled();
+      expect(calls[0]).toMatchObject({ data: { workspaceId, plan: "full", interval: "annual" } });
+    }, "createSocialSubscriptionCheckout");
+    await action(annual, "Follow only the isolated URL returned for the same checkout request", () => annual.click(), async () => {
+      await expect(page).toHaveURL(checkoutUrl);
+      await expect(page.getByRole("heading", { name: "Isolated checkout handoff", exact: true })).toBeVisible();
+      expect(calls).toEqual([calls[0], calls[0]]);
+    }, "createSocialSubscriptionCheckout");
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " creates and pauses a complimentary access code only in the fixture", async ({ page, baseURL }, info) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const code = "FIXTURE-WAIVER-NOT-USABLE";
+    const codeId = "00000000-0000-4000-8000-000000000098";
+    const label = "Example internal pilot";
+    const writes: unknown[] = [];
+    const toggles: unknown[] = [];
+    let listed = false;
+    let active = true;
+    await isolate(page, baseURL!, async (route) => {
+      const encoded = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+      const handler = Buffer.from(encoded, "base64url").toString("utf8");
+      if (handler.includes("listComplimentaryAccessCodes_createServerFn_handler")) {
+        await route.fulfill({ json: { result: listed ? [{ id: codeId, label, code_hint: "ABLE", plan: "full",
+          max_redemptions: 2, redemption_count: 0, is_active: active, grants: [] }] : [] } });
+        return true;
+      }
+      if (handler.includes("createComplimentaryAccessCode_createServerFn_handler")) {
+        writes.push(fromJSON(route.request().postDataJSON()));
+        if (writes.length === 1) await route.fulfill({ status: 503, body: "Fixture code service unavailable" });
+        else {
+          listed = true;
+          await route.fulfill({ json: { result: { code } } });
+        }
+        return true;
+      }
+      if (handler.includes("setComplimentaryAccessCodeActive_createServerFn_handler")) {
+        const body = fromJSON(route.request().postDataJSON());
+        toggles.push(body);
+        active = body.data.active;
+        await route.fulfill({ json: { result: { active } } });
+        return true;
+      }
+      return false;
+    });
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+        writeText: async (value: string) => { document.body.dataset.auditCodeClipboard = value; },
+      } });
+    });
+    const path = "/os-data";
+    const action = recordWorkflow("overnight-complimentary-code-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const open = page.getByRole("button", { name: /^Complimentary WaveOS access/ });
+    const create = button("Create code");
+    await action(open, "Expand owner-only complimentary access controls", () => open.click(), () => expect(create).toBeDisabled());
+    const tier = page.getByRole("combobox", { name: "WaveOS tier", exact: true });
+    await action(tier, "Select the Current entitlement for the fixture code", () => tier.selectOption("full"), () => expect(tier).toHaveValue("full"));
+    const field = page.getByRole("textbox", { name: "Internal label", exact: true });
+    const max = page.getByRole("spinbutton", { name: "Maximum redemptions", exact: true });
+    await action(field, "Give the fixture code its internal label", () => field.fill(label), () => expect(field).toHaveValue(label));
+    await action(max, "Set the maximum to two redemptions", () => max.fill("2"), () => expect(max).toHaveValue("2"));
+    await action(create, "Preserve the code form through a simulated creation failure", () => create.click(), async () => {
+      await expect.poll(() => writes.length).toBe(1);
+      await expect(create).toBeEnabled();
+      await expect(field).toHaveValue(label);
+      await expect(page.getByText(code, { exact: true })).toHaveCount(0);
+    }, "createComplimentaryAccessCode");
+    await action(create, "Create one fixture code and show its full value only once", () => create.click(), async () => {
+      await expect(page.getByText(code, { exact: true })).toBeVisible();
+      expect(writes).toEqual([writes[0], writes[0]]);
+      expect(writes[0]).toMatchObject({ data: { label, plan: "full", maxRedemptions: 2, eligibleEmail: null, eligibleEmailDomain: null } });
+    }, "createComplimentaryAccessCode");
+    const copy = button("Copy");
+    await action(copy, "Copy exactly the isolated fixture value", () => copy.click(), () => expect(page.locator("body")).toHaveAttribute("data-audit-code-clipboard", code));
+    const close = button("Done");
+    await action(close, "Dismiss the one-time value and leave only the hint in the code list", () => close.click(), async () => {
+      await expect(page.getByText(code, { exact: true })).toHaveCount(0);
+      await expect(page.getByText(/ends in …ABLE/)).toBeVisible();
+    });
+    const pause = button("Pause future use");
+    const resume = button("Resume code");
+    await action(pause, "Pause the synthetic code without revoking any grants", () => pause.click(), async () => {
+      await expect(resume).toBeVisible();
+      expect(toggles[0]).toMatchObject({ data: { codeId, active: false } });
+    }, "setComplimentaryAccessCodeActive");
+    await page.reload();
+    await open.click();
+    await expect(resume).toBeVisible();
+    await action(resume, "Resume the same fixture code after reload", () => resume.click(), async () => {
+      await expect(pause).toBeVisible();
+      expect(toggles[1]).toMatchObject({ data: { codeId, active: true } });
+    }, "setComplimentaryAccessCodeActive");
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " searches OS users and exports only the selected fixture results", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const east = { id: "fixture-os-east", workspaceId, firstName: "=Fixture", lastName: "East", email: "fixture-east@example.invalid",
+      paymentsEnabled: false, plan: "full", planStatus: "active", createdAt: "2026-11-10T00:00:00Z", accountLimit: 4,
+      connectedAccounts: 0, remainingAccounts: 4, internalTestAccess: true };
+    const west = { ...east, id: "fixture-os-west", firstName: "Fixture", lastName: "West", email: "fixture-west@example.invalid" };
+    const requests: Array<{ search: string; page: number; pageSize: number }> = [];
+    await isolate(page, baseURL!, async (route) => {
+      const encoded = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+      if (!Buffer.from(encoded, "base64url").toString("utf8").includes("listOsAccounts_createServerFn_handler")) return false;
+      const { data } = fromJSON(route.request().postDataJSON());
+      requests.push(data);
+      const result = data.search ? [east, west].filter((account) => account.email.includes(data.search)) : [data.page === 2 ? west : east];
+      await route.fulfill({ json: { result: { accounts: result, total: data.search ? result.length : 31 } } });
+      return true;
+    });
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const path = "/os-data";
+    const action = recordWorkflow("overnight-os-data-filter-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const search = page.getByRole("searchbox", { name: "Search OS users", exact: true });
+    const eastRow = page.getByText(east.email, { exact: true });
+    const westRow = page.getByText(west.email, { exact: true });
+    const next = page.getByRole("button", { name: "Next", exact: true });
+    const previous = page.getByRole("button", { name: "Previous", exact: true });
+    await expect(eastRow).toBeVisible();
+    await expect(previous).toBeDisabled();
+    await action(next, "Open the second page of synthetic WaveOS users", () => next.click(), async () => {
+      await expect(westRow).toBeVisible();
+      await expect(eastRow).toHaveCount(0);
+      expect(requests).toContainEqual({ search: "", page: 2, pageSize: 30 });
+    }, "listOsAccounts");
+    const empty = page.getByText("No OS accounts found", { exact: true });
+    await action(search, "Show a real empty result for a nonmatching search", () => search.fill("no-fixture-result"), async () => {
+      await expect(empty).toBeVisible();
+      await expect(previous).toBeDisabled();
+      expect(requests).toContainEqual({ search: "no-fixture-result", page: 1, pageSize: 30 });
+    }, "listOsAccounts");
+    const clear = page.getByRole("button", { name: "Clear OS user search", exact: true });
+    await action(clear, "Clear the filter and return to the first page", () => clear.click(), async () => {
+      await expect(search).toHaveValue("");
+      await expect(eastRow).toBeVisible();
+      await expect(westRow).toHaveCount(0);
+    });
+    await action(search, "Filter to the exact synthetic email for export", () => search.fill(east.email), async () => {
+      await expect(eastRow).toBeVisible();
+      await expect(next).toBeDisabled();
+      expect(requests).toContainEqual({ search: east.email, page: 1, pageSize: 30 });
+    }, "listOsAccounts");
+    const exportButton = page.getByRole("button", { name: "Export CSV", exact: true });
+    await action(exportButton, "Download an export of only the filtered synthetic account", async () => {
+      const [download] = await Promise.all([page.waitForEvent("download"), exportButton.click()]);
+      const csv = readFileSync((await download.path())!, "utf8");
+      expect(download.suggestedFilename()).toMatch(/^waveos-os-users-\d{4}-\d{2}-\d{2}\.csv$/);
+      expect(csv.trim().split("\r\n")).toHaveLength(2);
+      expect(csv).toContain(east.email);
+      expect(csv).not.toContain(west.email);
+      expect(csv).toContain("'=Fixture");
+    }, () => expect(requests).toContainEqual({ search: east.email, page: 1, pageSize: 1000 }), "listOsAccounts");
+    await expect(search).toHaveValue(east.email);
+  });
+}

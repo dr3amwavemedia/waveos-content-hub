@@ -123,6 +123,10 @@ async function readState(page: Page): Promise<State> {
       const enabledOptions = node instanceof HTMLSelectElement
         ? Array.from(node.options).filter((option) => !option.matches(":disabled"))
         : [];
+      const fieldValue = node instanceof HTMLSelectElement || node instanceof HTMLTextAreaElement ||
+        (node instanceof HTMLInputElement && type !== "password")
+        ? node.value
+        : node.isContentEditable ? node.textContent : null;
       controls.push({
         marker, name, tag: node.isContentEditable ? "contenteditable" : node.tagName.toLowerCase(), type, role,
         href: link ? link.origin === location.origin ? link.pathname + link.search + link.hash : link.protocol + "//" + link.host + link.pathname : "",
@@ -133,7 +137,7 @@ async function readState(page: Page): Promise<State> {
           marker: option.getAttribute("data-waveos-control-source") || "",
           name: clean(option.label),
         }])),
-        nativeValue: node instanceof HTMLSelectElement ? node.value : null,
+        nativeValue: fieldValue,
       });
     }
     const title = Array.from(document.querySelectorAll("main h1,main h2")).filter(visible).slice(0, 6)
@@ -331,7 +335,7 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
   const replayFailures = new Set<string>();
   const visitedRoutes = new Set<string>();
   const inventoryOnly = process.env.WAVEOS_CONTROL_INVENTORY_ONLY === "1";
-  const auditId = role + ":" + device + ":" + (process.env.WAVEOS_CONTROL_RUN || "default fixtures") + name;
+  const auditId = role + ":" + device + ":" + (process.env.WAVEOS_CONTROL_RUN || "default fixtures") + name + ":" + test.info().project.name;
   const nestedDepth = Number(process.env.WAVEOS_CONTROL_DEPTH ?? Infinity);
   const routeBudget = Number(process.env.WAVEOS_CONTROL_ROUTE_BUDGET_MS ?? Infinity);
   const routeControlsOnly = process.env.WAVEOS_CONTROL_ROUTE_ONLY === "1";
@@ -451,7 +455,8 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
         for (const action of actions(control)) {
           const optionValue = action.startsWith("select:") ? action.slice(7) : null;
           const option = optionValue === null ? undefined : control.nativeOptions[optionValue];
-          if (controlMatch && ![control.name, control.marker, state.panels, option?.marker || ""].some((value) => controlMatch.test(value))) continue;
+          const targets = [control.name, ...control.marker.split(";"), state.panels, option?.marker || ""];
+          if (controlMatch && !targets.some((value) => controlMatch.test(value))) continue;
           if (routeControlsOnly && ["navigation", "shell"].includes(control.scope) &&
             !control.marker.includes("/routes/")) continue;
           const family = actionFamily(control, state.route) + "|" + action;
@@ -498,6 +503,8 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
             nativeSelectionVerified = optionValue !== null && after.controls.some((item) =>
               item.domId === actualId && item.nativeValue === optionValue,
             );
+            const retainedInput = ["enter valid fixture input", "change value", "attach fixture file"].includes(action) &&
+              after.controls.some((item) => item.domId === actualId && item.nativeValue !== null && item.nativeValue !== actual.nativeValue);
             attemptedNetwork = [...network];
             attemptedPrompts = [...prompts];
             errors = [...fileErrors];
@@ -507,8 +514,7 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
             else if (beforeAfterChange(live, after)) outcome = "observed effect";
             else if (attemptedNetwork.length) outcome = "synthetic request only";
             else if (control.href === live.route) outcome = "already at linked destination";
-            else if (action === "enter valid fixture input" || action === "change value" || nativeSelectionVerified ||
-              ["checkbox", "radio", "file"].includes(control.type)) outcome = "input action completed";
+            else if (retainedInput || nativeSelectionVerified) outcome = "input action completed";
             else outcome = "activated without observable effect";
             live = after;
           } catch (error) {
