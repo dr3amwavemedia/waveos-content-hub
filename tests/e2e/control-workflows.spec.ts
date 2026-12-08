@@ -7884,3 +7884,185 @@ for (const device of ["desktop", "phone"] as const) {
     expect(sendAttempts).toHaveLength(0);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("DWM client " + device + " navigates and paginates the isolated delivery gallery", async ({ page, baseURL }, info) => {
+    test.setTimeout(75_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "client", { controlAuditRecords: true });
+    const brokenUrl = "https://example.invalid/gallery-image-with-retry.png";
+    const fixtureIcon = readFileSync(new URL("../../public/waveos-icon-192.png", import.meta.url));
+    let imageAvailable = false;
+    let failed = 0;
+    let recovered = 0;
+    await page.route(brokenUrl, async (route) => {
+      if (!imageAvailable) {
+        failed += 1;
+        return route.fulfill({ status: 410 });
+      }
+      recovered += 1;
+      return route.fulfill({ contentType: "image/png", body: fixtureIcon });
+    });
+    const first = "Synthetic first delivery photo";
+    const second = "Synthetic second delivery photo";
+    const last = "Synthetic final delivery video";
+    const rows = Array.from({ length: 25 }, (_, index) => ({
+      id: "fixture-gallery-" + index, workspace_id: workspaceId,
+      name: index === 0 ? first : index === 1 ? second : index === 24 ? last : "Synthetic other gallery photo " + index,
+      mime_type: index === 24 ? "video/mp4" : "image/png",
+      source_provider: "waveos", source_web_url: index === 0 ? brokenUrl : "/waveos-icon-192.png",
+      archived_at: null, created_at: "2026-12-08T12:00:00Z", tags: [],
+    }));
+    const reads: Array<{ offset: number; type: string | null; query: string | null }> = [];
+    await page.route(origin + "/rest/v1/media_assets**", async (route) => {
+      const request = route.request();
+      expect(request.method()).toBe("GET");
+      const params = new URL(request.url()).searchParams;
+      expect(params.get("workspace_id")).toBe("eq." + workspaceId);
+      const offset = Number(params.get("offset") || 0);
+      const max = Number(params.get("limit") || 24);
+      const type = params.get("mime_type");
+      const query = params.get("name");
+      reads.push({ offset, type, query });
+      const filtered = rows.filter((row) => (!type || row.mime_type.startsWith(type.slice(5, -1))) &&
+        (!query || row.name.toLowerCase().includes(query.slice(7, -1).toLowerCase())));
+      await route.fulfill({ json: filtered.slice(offset, offset + max) });
+    });
+    const path = "/deliveries";
+    const action = recordWorkflow("overnight-gallery-navigation-" + device + "-" + info.project.name, "client", device, path);
+    await page.goto(path);
+    const gallery = page.getByRole("region", { name: "Delivery gallery", exact: true });
+    const tile = (name: string) => gallery.getByRole("button", { name: "View " + name, exact: true });
+    const button = (name: string) => gallery.getByRole("button", { name, exact: true });
+    const view = page.getByRole("dialog");
+    const previous = view.getByRole("button", { name: "Previous file", exact: true });
+    const next = view.getByRole("button", { name: "Next file", exact: true });
+    const close = view.getByRole("button", { name: "Close", exact: true });
+    const compact = button("More per row");
+    await action(compact, "Select the compact gallery layout without changing the collection", () => compact.click(), async () => {
+      await expect(compact).toHaveAttribute("aria-pressed", "true");
+      await expect(tile(last)).toHaveCount(0);
+    });
+    const showMore = button("Show more");
+    await action(showMore, "Append the second page without losing the first delivery", () => showMore.click(), async () => {
+      await expect(tile(last)).toBeVisible();
+      await expect(tile(first)).toBeVisible();
+      expect(reads).toContainEqual({ offset: 24, type: null, query: null });
+    }, "/rest/v1/media_assets");
+    await action(tile(first), "Open the first file and keep Previous disabled at the boundary", () => tile(first).click(), async () => {
+      await expect(view.getByRole("heading", { name: first, exact: true })).toBeVisible();
+      await expect(previous).toBeDisabled();
+      await expect(view.getByText("1 of 25 files", { exact: true })).toBeVisible();
+    });
+    const retry = view.getByRole("button", { name: "Retry preview", exact: true });
+    await expect(retry).toBeVisible();
+    expect(failed).toBeGreaterThan(0);
+    imageAvailable = true;
+    await action(retry, "Reload the same expired preview and display its decoded image", () => retry.click(), async () => {
+      const image = view.getByRole("img", { name: first, exact: true });
+      await expect(image).toBeVisible();
+      await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
+      expect(recovered).toBeGreaterThan(0);
+    });
+    await action(next, "Advance to the second exact gallery file", () => next.click(), async () => {
+      await expect(view.getByRole("heading", { name: second, exact: true })).toBeVisible();
+      await expect(view.getByText("2 of 25 files", { exact: true })).toBeVisible();
+    });
+    await action(previous, "Return to the recovered first file with the keyboard", () => previous.press("Enter"), () =>
+      expect(view.getByRole("heading", { name: first, exact: true })).toBeVisible());
+    await expect(view).toBeFocused();
+    await action(view, "Keep arrow-key navigation after returning to the first file", () => page.keyboard.press("ArrowRight"), () =>
+      expect(view.getByRole("heading", { name: second, exact: true })).toBeVisible());
+    await action(close, "Close the preview and preserve pagination", () => close.click(), async () => {
+      await expect(view).toHaveCount(0);
+      await expect(tile(first)).toBeFocused();
+      await expect(tile(last)).toBeVisible();
+    });
+    const videos = button("Videos");
+    await action(videos, "Filter the collection to the one synthetic video", () => videos.click(), async () => {
+      await expect(tile(last)).toBeVisible();
+      await expect(tile(first)).toHaveCount(0);
+    });
+    const search = gallery.getByRole("searchbox", { name: "Search gallery", exact: true });
+    await action(search, "Show the explicit no-match state for a fictional search", () => search.fill("absent fixture"), () =>
+      expect(gallery.getByText(/No files match these filters/)).toBeVisible());
+    await action(button("Clear filters"), "Return to the unfiltered collection", () => button("Clear filters").click(), async () => {
+      await expect(tile(first)).toBeVisible();
+      await expect(search).toHaveValue("");
+    });
+    await page.reload();
+    await expect(compact).toHaveAttribute("aria-pressed", "true");
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " pauses and resumes only the isolated publishing safety state", async ({ page, baseURL }, info) => {
+    test.setTimeout(52_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    let paused = false;
+    const calls: Record<string, unknown>[] = [];
+    let reads = 0;
+    await isolate(page, baseURL!, async (route) => {
+      const handler = Buffer.from(new URL(route.request().url()).pathname.slice("/_serverFn/".length), "base64url").toString("utf8");
+      if (handler.includes("getOsOperationsStatus_createServerFn_handler")) {
+        reads += 1;
+        await route.fulfill({ json: { result: { globalPause: { paused }, stalePublishingAttempts: 4,
+          lifecycle: { grace: 3, retention: 2, error: 1 } } } });
+        return true;
+      }
+      if (!handler.includes("setGlobalPublishingPause_createServerFn_handler")) return false;
+      const { data } = fromJSON(route.request().postDataJSON());
+      calls.push(data);
+      if (calls.length === 1) {
+        await route.fulfill({ status: 503, body: "Synthetic pause unavailable" });
+        return true;
+      }
+      paused = data.paused;
+      await route.fulfill({ json: { result: { paused } } });
+      return true;
+    });
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const path = "/os-data";
+    const action = recordWorkflow("overnight-os-safety-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const pause = page.getByRole("button", { name: "Emergency pause", exact: true });
+    const resume = page.getByRole("button", { name: "Resume all publishing", exact: true });
+    await expect(page.getByText(/4 stale publishes · 3 in grace · 2 retained · 1 errors/)).toBeVisible();
+    await action(pause, "Preserve the current isolated state when updating it fails", () => pause.click(), async () => {
+      await expect.poll(() => calls.length).toBe(1);
+      await expect(pause).toBeEnabled();
+      expect(paused).toBe(false);
+    }, "setGlobalPublishingPause");
+    await action(pause, "Pause only the isolated fixture and refresh its reflected state", () => pause.click(), async () => {
+      await expect(resume).toBeEnabled();
+      expect(calls).toEqual(Array(2).fill({ paused: true, reason: "Publishing was paused from OS Data by the Dream Wave owner." }));
+      expect(paused).toBe(true);
+      expect(reads).toBeGreaterThanOrEqual(2);
+    }, "setGlobalPublishingPause");
+    await page.reload();
+    await expect(resume).toBeEnabled();
+    await action(resume, "Resume the same isolated state with no dispatch to providers", () => resume.click(), async () => {
+      await expect(pause).toBeEnabled();
+      expect(calls[2]).toEqual({ paused: false, reason: undefined });
+      expect(paused).toBe(false);
+    }, "setGlobalPublishingPause");
+    await page.reload();
+    await expect(pause).toBeEnabled();
+  });
+
+  test("Sales " + device + " cannot reach OS Data or the isolated global publishing control", async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-sales", { controlAuditRecords: true });
+    const requests: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith("/_serverFn/")) requests.push(Buffer.from(path.slice("/_serverFn/".length), "base64url").toString("utf8"));
+    });
+    await page.goto("/os-data");
+    await expect(page).toHaveURL(/\/home$/);
+    await expect(page.getByRole("button", { name: "Emergency pause", exact: true })).toHaveCount(0);
+    expect(requests.some((handler) => /getOsOperationsStatus|setGlobalPublishingPause/.test(handler))).toBe(false);
+  });
+}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, Download, File, ImageIcon, Loader2, Video } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -14,6 +14,10 @@ export function DeliveryGallery({ workspaceId, name }: { workspaceId: string; na
   const [kind, setKind] = useState("all");
   const [layout, setLayout] = useState<"comfortable" | "compact">("comfortable");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const dialog = useRef<HTMLDivElement>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const previousButton = useRef<HTMLButtonElement>(null);
+  const nextButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     try {
       if (localStorage.getItem("waveos.gallery.layout") === "compact") setLayout("compact");
@@ -51,6 +55,19 @@ export function DeliveryGallery({ workspaceId, name }: { workspaceId: string; na
   ];
   const selectedIndex = assets.findIndex((asset) => asset.id === selectedId);
   const selected = assets[selectedIndex];
+  function openAdjacent(offset: -1 | 1) {
+    const index = selectedIndex + offset;
+    if (index < 0 || index >= assets.length) return;
+
+    const boundaryButton = index === 0 ? previousButton.current
+      : index === assets.length - 1 ? nextButton.current
+      : null;
+    if (boundaryButton === document.activeElement) {
+      dialog.current?.focus({ preventScroll: true });
+    }
+    setSelectedId(assets[index].id);
+  }
+
   const changeKind = (value: string) => {
     setSelectedId(null);
     setKind(value);
@@ -164,7 +181,14 @@ export function DeliveryGallery({ workspaceId, name }: { workspaceId: string; na
             }
           >
             {assets.map((asset) => (
-              <GalleryTile key={asset.id} asset={asset} open={() => setSelectedId(asset.id)} />
+              <GalleryTile
+                key={asset.id}
+                asset={asset}
+                open={(button) => {
+                  opener.current = button;
+                  setSelectedId(asset.id);
+                }}
+              />
             ))}
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
@@ -201,6 +225,13 @@ export function DeliveryGallery({ workspaceId, name }: { workspaceId: string; na
         }}
       >
         <DialogContent
+          ref={dialog}
+          tabIndex={-1}
+          onCloseAutoFocus={(event) => {
+            if (!opener.current?.isConnected) return;
+            event.preventDefault();
+            opener.current.focus({ preventScroll: true });
+          }}
           className="max-h-[94dvh] w-[calc(100%-1rem)] max-w-5xl overflow-y-auto rounded-2xl p-4 sm:p-6"
           onKeyDown={(event) => {
             if (
@@ -210,11 +241,11 @@ export function DeliveryGallery({ workspaceId, name }: { workspaceId: string; na
               return;
             if (event.key === "ArrowLeft" && selectedIndex > 0) {
               event.preventDefault();
-              setSelectedId(assets[selectedIndex - 1].id);
+              openAdjacent(-1);
             }
             if (event.key === "ArrowRight" && selectedIndex + 1 < assets.length) {
               event.preventDefault();
-              setSelectedId(assets[selectedIndex + 1].id);
+              openAdjacent(1);
             }
           }}
         >
@@ -229,12 +260,8 @@ export function DeliveryGallery({ workspaceId, name }: { workspaceId: string; na
             {media.hasNextPage ? " loaded files" : " files"}
           </DialogDescription>
           <GallerySwipeSurface
-            onPrevious={() => {
-              if (selectedIndex > 0) setSelectedId(assets[selectedIndex - 1].id);
-            }}
-            onNext={() => {
-              if (selectedIndex + 1 < assets.length) setSelectedId(assets[selectedIndex + 1].id);
-            }}
+            onPrevious={() => openAdjacent(-1)}
+            onNext={() => openAdjacent(1)}
           >
             {selected && <GalleryViewer key={selected.id} asset={selected} />}
           </GallerySwipeSurface>
@@ -245,8 +272,9 @@ export function DeliveryGallery({ workspaceId, name }: { workspaceId: string; na
             <button
               type="button"
               aria-label="Previous file"
+              ref={previousButton}
               disabled={selectedIndex <= 0}
-              onClick={() => setSelectedId(assets[selectedIndex - 1].id)}
+              onClick={() => openAdjacent(-1)}
               className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-border px-3 disabled:opacity-40"
             >
               <ArrowLeft className="h-4 w-4" />
@@ -255,8 +283,9 @@ export function DeliveryGallery({ workspaceId, name }: { workspaceId: string; na
             <button
               type="button"
               aria-label="Next file"
+              ref={nextButton}
               disabled={selectedIndex + 1 >= assets.length}
-              onClick={() => setSelectedId(assets[selectedIndex + 1].id)}
+              onClick={() => openAdjacent(1)}
               className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-border px-3 disabled:opacity-40"
             >
               Next
@@ -296,7 +325,7 @@ function usePreview(asset: MediaAsset, mode: "thumbnail" | "content") {
     retry: false,
   });
 }
-function GalleryTile({ asset, open }: { asset: MediaAsset; open: () => void }) {
+function GalleryTile({ asset, open }: { asset: MediaAsset; open: (button: HTMLButtonElement) => void }) {
   const preview = usePreview(asset, "thumbnail");
   const [failed, setFailed] = useState(false);
   const isImage = asset.mime_type.startsWith("image/");
@@ -304,7 +333,7 @@ function GalleryTile({ asset, open }: { asset: MediaAsset; open: () => void }) {
   return (
     <button
       type="button"
-      onClick={open}
+      onClick={(event) => open(event.currentTarget)}
       aria-label={`View ${asset.name}`}
       className="group min-w-0 overflow-hidden rounded-2xl border border-border bg-surface text-left focus-visible:ring-2 focus-visible:ring-primary"
     >

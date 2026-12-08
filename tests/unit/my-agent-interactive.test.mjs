@@ -222,7 +222,10 @@ test("Campaign Manager continues after save with a working command center", () =
   assert.match(campaigns, /Scheduled/);
   assert.match(campaigns, /Published/);
   assert.match(campaigns, /Continue below in the campaign workspace/);
-  assert.doesNotMatch(campaigns, /contentFormats: input\.contentFormats/);
+  const planInsert = campaigns.match(/\.from\("campaign_plans"\)\s*\.insert\(\{([^}]+)\}\)/);
+  assert.ok(planInsert, "The campaign plan uses a separate database payload");
+  assert.doesNotMatch(planInsert[1], /\bcontentFormats\b/);
+  assert.match(campaigns, /campaignDirectionFn\(\{\s*data:\s*\{[^}]+contentFormats: input\.contentFormats/);
 });
 
 test("Video Maker has an automatic local playback fallback", () => {
