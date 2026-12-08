@@ -5255,3 +5255,254 @@ for (const device of ["desktop", "phone"] as const) {
     expect(reads).toContainEqual(expect.stringContaining("lte." + month + "-"));
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " edits and resolves synthetic Create Post reviews without publishing", async ({ page, baseURL }, info) => {
+    test.setTimeout(85_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const changeId = "00000000-0000-4000-8000-000000000035";
+    const scheduleId = "00000000-0000-4000-8000-000000000036";
+    const original = "2026-12-08T12:00:00.000Z";
+    const updated = "2026-12-08T12:05:00.000Z";
+    const future = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    const records = [auditDraftId, changeId, scheduleId].map((id, index) => ({
+      id, workspace_id: workspaceId, status: "in_review", title: "Synthetic review " + index,
+      primary_caption: "Fixture caption awaiting review", media_asset_ids: [], metadata: {},
+      created_at: original, updated_at: original, scheduled_at: index === 2 ? future : null as string | null,
+    }));
+    const writes: { contentId: string; caption: string; expectedUpdatedAt: string }[] = [];
+    const decisions: { contentId: string; expectedUpdatedAt: string; action: string; note?: string }[] = [];
+    await isolate(page, baseURL!, async (route) => {
+      const rawHandler = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+      const handler = Buffer.from(rawHandler, "base64url").toString("utf8");
+      const { data } = fromJSON(route.request().postDataJSON());
+      if (handler.includes("getContentReviewAccess_createServerFn_handler")) {
+        expect(data).toEqual({ workspaceId });
+        await route.fulfill({ json: { result: { canManage: true } } });
+        return true;
+      }
+      if (handler.includes("saveContentReview_createServerFn_handler")) {
+        writes.push(data);
+        const item = records.find((record) => record.id === data.contentId)!;
+        expect(item).toBeDefined();
+        expect(item.status).toBe("in_review");
+        expect(data.expectedUpdatedAt).toBe(item.updated_at);
+        item.primary_caption = data.caption;
+        item.updated_at = updated;
+        await route.fulfill({ json: { result: { status: "in_review" } } });
+        return true;
+      }
+      if (!handler.includes("decideContentReview_createServerFn_handler")) return false;
+      decisions.push(data);
+      const item = records.find((record) => record.id === data.contentId)!;
+      expect(item).toBeDefined();
+      expect(data.expectedUpdatedAt).toBe(item.updated_at);
+      expect(data.action).not.toBe("publish_now");
+      item.status = { approve: "approved", changes_requested: "changes_requested", schedule: "scheduled" }[data.action as "approve" | "changes_requested" | "schedule"];
+      item.updated_at = updated;
+      await route.fulfill({ json: { result: { status: item.status } } });
+      return true;
+    });
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    await page.route(origin + "/rest/v1/content_items**", async (route) => {
+      expect(route.request().method()).toBe("GET");
+      const itemFilter = new URL(route.request().url()).searchParams.get("id");
+      const item = records.find((record) => itemFilter === "eq." + record.id);
+      return route.fulfill({ json: item ?? records });
+    });
+    await page.route(origin + "/rest/v1/post_variants**", async (route) => {
+      expect(route.request().method()).toBe("GET");
+      const id = new URL(route.request().url()).searchParams.get("content_item_id")?.slice(3);
+      const item = records.find((row) => row.id === id);
+      return route.fulfill({ json: item ? [{ id: "fixture-variant-" + id, content_item_id: id, platform: "instagram", enabled: true,
+        platform_options: {}, caption: item.primary_caption }] : [] });
+    });
+    const path = "/create?id=" + auditDraftId;
+    const action = recordWorkflow("overnight-post-review-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const panel = page.getByRole("region", { name: "Admin review", exact: true });
+    const caption = page.getByRole("textbox", { name: "Caption", exact: true });
+    const edit = panel.getByRole("button", { name: "Edit review", exact: true });
+    const approve = panel.getByRole("button", { name: "Approve", exact: true });
+    const changes = panel.getByRole("button", { name: "Request changes", exact: true });
+    const save = panel.getByRole("button", { name: "Save changes", exact: true });
+    await expect(edit).toBeVisible();
+    await expect(caption).toBeDisabled();
+    await action(edit, "Unlock only the selected synthetic review for editing", () => edit.click(), async () => {
+      await expect(caption).toBeEnabled();
+      await expect(approve).toBeDisabled();
+      await expect(changes).toBeDisabled();
+    });
+    const revised = "Updated fictional caption for review";
+    await action(caption, "Edit the selected review caption", () => caption.fill(revised), () => expect(caption).toHaveValue(revised));
+    await action(save, "Save the same post and keep it in review", () => save.click(), async () => {
+      await expect(edit).toBeVisible();
+      await expect(caption).toBeDisabled();
+      expect(writes).toEqual([expect.objectContaining({ contentId: auditDraftId, expectedUpdatedAt: original, caption: revised })]);
+      expect(decisions).toHaveLength(0);
+    }, "saveContentReview");
+    const publish = panel.getByRole("button", { name: "Approve & publish now", exact: true });
+    page.once("dialog", (confirmation) => confirmation.dismiss());
+    await action(publish, "Dismiss immediate publishing without invoking a decision or provider", () => publish.click(), async () => {
+      await expect(panel).toBeVisible();
+      expect(decisions).toHaveLength(0);
+    });
+    await action(approve, "Approve the refreshed review with no scheduling or publishing", () => approve.click(), async () => {
+      await expect(panel).toHaveCount(0);
+      expect(decisions[0]).toMatchObject({ expectedUpdatedAt: updated, action: "approve", contentId: auditDraftId });
+    }, "decideContentReview");
+    await page.reload();
+    await expect(caption).toHaveValue(revised);
+    await expect(panel).toHaveCount(0);
+    await page.goto("/create?id=" + changeId);
+    const note = panel.getByRole("textbox", { name: "Review note", exact: true });
+    await action(note, "Write a synthetic review note", () => note.fill("Update the synthetic reference."), () => expect(note).toHaveValue("Update the synthetic reference."));
+    await action(changes, "Request changes to the second fixture and retain the exact note", () => changes.click(), async () => {
+      await expect(panel).toHaveCount(0);
+      expect(decisions[1]).toEqual({ contentId: changeId, expectedUpdatedAt: original, action: "changes_requested", note: "Update the synthetic reference." });
+    }, "decideContentReview");
+    await page.goto("/create?id=" + scheduleId);
+    const schedule = panel.getByRole("button", { name: "Approve & schedule", exact: true });
+    await action(schedule, "Schedule only the third synthetic review for its stored future time", () => schedule.click(), async () => {
+      await expect(panel).toHaveCount(0);
+      expect(decisions[2]).toMatchObject({ contentId: scheduleId, expectedUpdatedAt: original, action: "schedule" });
+      expect(records[2]).toMatchObject({ status: "scheduled", scheduled_at: future });
+    }, "decideContentReview");
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Client " + device + " cannot activate synthetic admin post-review controls", async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    let checkedAccess = false;
+    await isolate(page, baseURL!, async (route) => {
+      const rawHandler = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+      const handler = Buffer.from(rawHandler, "base64url").toString("utf8");
+      if (!handler.includes("getContentReviewAccess_createServerFn_handler")) return false;
+      checkedAccess = true;
+      await route.fulfill({ json: { result: { canManage: true } } });
+      return true;
+    });
+    await useFixture(page, "client", { controlAuditRecords: true });
+    await page.route(origin + "/rest/v1/workspace_members**", (route) => route.fulfill({
+      json: [{ workspace_id: workspaceId, role: "editor" }],
+    }));
+    await page.route(origin + "/rest/v1/content_items**", (route) => route.fulfill({ json: {
+      id: auditDraftId, workspace_id: workspaceId, status: "in_review", title: "Synthetic read-only review",
+      primary_caption: "Synthetic caption awaiting approval", media_asset_ids: [], metadata: {},
+      created_at: "2026-12-08T12:00:00Z", updated_at: "2026-12-08T12:00:00Z", scheduled_at: null,
+    } }));
+    await page.goto("/create?id=" + auditDraftId);
+    const caption = page.getByRole("textbox", { name: "Caption", exact: true });
+    await expect(caption).toHaveValue("Synthetic caption awaiting approval");
+    await expect.poll(() => checkedAccess).toBe(true);
+    await expect(caption).toBeDisabled();
+    await expect(page.getByRole("region", { name: "Admin review", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Approve & publish now", exact: true })).toHaveCount(0);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " retries a manual payment ledger write on the same synthetic invoice", async ({ page, baseURL }, info) => {
+    test.setTimeout(75_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const invoiceNumber = "INV-AUDIT-MANUAL";
+    const description = "Synthetic previously received bank transfer";
+    const resource = "/rest/v1/client_invoices";
+    const ledger: unknown[] = [];
+    const inserts: Record<string, unknown>[] = [];
+    const updates: Record<string, unknown>[] = [];
+    const rows: Record<string, unknown>[] = [];
+    let numbers = 0;
+    await isolate(page, baseURL!, async (route) => {
+      const encoded = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+      if (!Buffer.from(encoded, "base64url").toString("utf8").includes("recordManualInvoicePayment_createServerFn_handler")) return false;
+      const { data } = fromJSON(route.request().postDataJSON());
+      ledger.push(data);
+      if (ledger.length === 1) {
+        await route.fulfill({ status: 503, body: "Synthetic payment ledger unavailable" });
+      } else {
+        await route.fulfill({ json: { result: { recorded: true } } });
+      }
+      return true;
+    });
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    await page.route(origin + "/rest/v1/rpc/next_invoice_number", async (route) => {
+      expect(route.request().postDataJSON()).toEqual({ _workspace_id: workspaceId });
+      numbers++;
+      await route.fulfill({ json: numbers === 1 ? invoiceNumber : "INV-AUDIT-DUPLICATE" });
+    });
+    await page.route(origin + resource + "**", async (route) => {
+      const request = route.request();
+      const params = new URL(request.url()).searchParams;
+      if (request.method() === "POST") {
+        const data = request.postDataJSON();
+        expect(data.workspace_id).toBe(workspaceId);
+        inserts.push(data);
+        const id = inserts.length === 1 ? routedInvoiceId : "fixture-duplicate-invoice";
+        rows.push({ ...data, id });
+        return route.fulfill({ status: 201, json: { id } });
+      }
+      if (request.method() === "PATCH") {
+        expect(params.get("id")).toBe("eq." + routedInvoiceId);
+        expect(params.get("workspace_id")).toBe("eq." + workspaceId);
+        const data = request.postDataJSON();
+        updates.push(data);
+        Object.assign(rows[0], data);
+        return route.fulfill({ json: { id: routedInvoiceId } });
+      }
+      if (params.get("workspace_id") === "eq." + workspaceId && params.get("select")?.includes("line_items")) {
+        return route.fulfill({ json: rows });
+      }
+      return route.fallback();
+    });
+    const path = "/clients?client=" + workspaceId;
+    const action = recordWorkflow("overnight-manual-invoice-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const drawer = page.getByRole("dialog");
+    const invoices = drawer.getByRole("button", { name: "Invoices", exact: true });
+    await invoices.click();
+    const add = drawer.getByRole("button", { name: device === "phone" ? "Create Invoice" : "Add invoice", exact: true });
+    await add.click();
+    const form = drawer.locator("form").filter({ hasText: "What is the client paying for?" });
+    await form.getByLabel("Description", { exact: true }).fill(description);
+    await form.getByLabel("Invoice amount", { exact: true }).fill("125");
+    if (device === "phone") await form.getByRole("button", { name: "5. Save", exact: true }).click();
+    const status = form.getByRole("combobox", { name: "Status", exact: true });
+    const method = form.getByRole("combobox", { name: "How was this paid?", exact: true });
+    await action(status, "Open methods for recording an already received synthetic payment", () => status.selectOption("paid"), () => expect(method).toBeVisible());
+    for (const value of ["cash", "check", "zelle", "venmo_cashapp", "card_other", "other", "ach"]) {
+      await action(method, "Choose the fictional manual payment method " + value, () => method.selectOption(value), () => expect(method).toHaveValue(value));
+    }
+    const paidDate = form.getByLabel("Payment date", { exact: true });
+    const reference = form.getByPlaceholder(/Check #, Zelle name, confirmation/);
+    const issued = form.getByLabel("Issued", { exact: true });
+    await action(issued, "Set the date of the fictional invoice", () => issued.fill("2026-11-20"), () => expect(issued).toHaveValue("2026-11-20"));
+    await action(paidDate, "Set when the synthetic bank transfer was received", () => paidDate.fill("2026-12-01"), () => expect(paidDate).toHaveValue("2026-12-01"));
+    await action(reference, "Preserve a fictional payment reference", () => reference.fill("Synthetic-ACH-001"), () => expect(reference).toHaveValue("Synthetic-ACH-001"));
+    const save = form.getByRole("button", { name: device === "phone" ? "Save invoice" : "Add invoice", exact: true });
+    await action(save, "Keep the editor usable when recording to the ledger fails after the invoice save", () => save.click(), async () => {
+      await expect.poll(() => ledger.length).toBe(1);
+      await expect(page.getByText("Invoice saved. The payment ledger couldn’t be updated. Save again to retry.", { exact: true })).toBeVisible();
+      await expect(save).toBeEnabled();
+      expect(inserts).toHaveLength(1);
+      expect(numbers).toBe(1);
+      await expect(method).toHaveValue("ach");
+      await expect(reference).toHaveValue("Synthetic-ACH-001");
+    }, "recordManualInvoicePayment");
+    await action(save, "Retry ledger recording against the already saved invoice number", () => save.click(), async () => {
+      await expect(form).toHaveCount(0);
+      expect(inserts).toHaveLength(1);
+      expect(numbers).toBe(1);
+      expect(rows).toHaveLength(1);
+      expect(inserts[0]).toMatchObject({ number: invoiceNumber, status: "paid", payment_provider: "manual_ach",
+        paid_at: "2026-12-01T12:00:00.000Z", amount_paid_cents: 12500, provider_payment_id: "Synthetic-ACH-001" });
+      expect(ledger).toEqual(Array(2).fill({ invoiceId: routedInvoiceId, method: "ach", paidAt: "2026-12-01T12:00:00.000Z", reference: "Synthetic-ACH-001" }));
+      expect(updates).toHaveLength(1);
+      expect(updates[0]).toMatchObject({ number: invoiceNumber, published_at: inserts[0].published_at });
+    }, "recordManualInvoicePayment");
+    await page.reload();
+    await invoices.click();
+    await expect(drawer.getByText(invoiceNumber, { exact: true })).toHaveCount(1);
+  });
+}

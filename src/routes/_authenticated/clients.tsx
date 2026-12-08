@@ -33,7 +33,7 @@ import {
 } from "@/components/app/client-work-status";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { cloneElement, isValidElement, useEffect, useId, useState, type ReactNode } from "react";
+import { cloneElement, isValidElement, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   Archive,
   BellRing,
@@ -3793,6 +3793,7 @@ function InvoiceForm({
   onDone: () => void;
 }) {
   const qc = useQueryClient();
+  const savedInvoice = useRef<{ id: string; number: string; publishedAt: string | null }>(null);
   const recordManualPayment = useServerFn(recordManualInvoicePayment);
   const [mobileStep, setMobileStep] = useState(0);
   const mobileSteps = ["Invoice", "Pricing", "Payment", "Preview", "Save"];
@@ -3937,8 +3938,9 @@ function InvoiceForm({
       const manualPaidAt = manualPaid && manualPaidDate
         ? `${manualPaidDate}T12:00:00.000Z`
         : null;
-      let invoiceNumber = number.trim();
-      if (!invoice && !invoiceNumber) {
+      const invoiceId = invoice?.id ?? savedInvoice.current?.id;
+      let invoiceNumber = number.trim() || savedInvoice.current?.number || "";
+      if (!invoiceId && !invoiceNumber) {
         const generated = await supabase.rpc("next_invoice_number", { _workspace_id: workspaceId });
         if (generated.error) throw generated.error;
         if (!generated.data) throw new Error("Could not assign an invoice number.");
@@ -3963,7 +3965,7 @@ function InvoiceForm({
         currency: currency.trim().toUpperCase(),
         status: effectiveStatus,
         published_at:
-          effectiveStatus === "draft" ? null : (invoice?.published_at ?? new Date().toISOString()),
+          effectiveStatus === "draft" ? null : (invoice?.published_at ?? savedInvoice.current?.publishedAt ?? new Date().toISOString()),
         hosted_url: trimmedUrl || null,
         issued_at: dateInputToIso(issuedAt)!,
         due_at: dateInputToIso(dueAt),
@@ -3979,11 +3981,11 @@ function InvoiceForm({
       };
 
       let result: { data: { id: string } | null; error: { message: string; code?: string } | null };
-      if (invoice) {
+      if (invoiceId) {
         result = await supabase
           .from("client_invoices")
           .update(values)
-          .eq("id", invoice.id)
+          .eq("id", invoiceId)
           .eq("workspace_id", workspaceId)
           .select("id")
           .single();
@@ -4017,15 +4019,23 @@ function InvoiceForm({
         throw error;
       }
       if (!data?.id) throw new Error("The invoice changes were not saved. Please try again.");
+      if (!invoice) {
+        savedInvoice.current = { id: data.id, number: invoiceNumber, publishedAt: values.published_at };
+      }
       if (manualPaid) {
-        await recordManualPayment({
-          data: {
-            invoiceId: data.id,
-            method: manualPaymentMethod as "cash" | "check" | "zelle" | "ach" | "venmo_cashapp" | "card_other" | "other",
-            reference: manualPaymentReference.trim() || undefined,
-            paidAt: manualPaidAt ?? undefined,
-          },
-        });
+        try {
+          await recordManualPayment({
+            data: {
+              invoiceId: data.id,
+              method: manualPaymentMethod as "cash" | "check" | "zelle" | "ach" | "venmo_cashapp" | "card_other" | "other",
+              reference: manualPaymentReference.trim() || undefined,
+              paidAt: manualPaidAt ?? undefined,
+            },
+          });
+        } catch {
+          void qc.invalidateQueries({ queryKey: ["client-invoices", workspaceId] });
+          throw new Error("Invoice saved. The payment ledger couldn’t be updated. Save again to retry.");
+        }
       }
       if (autopayEnabled) {
         // Recurring retainers bill the full amount each month; a one-time
