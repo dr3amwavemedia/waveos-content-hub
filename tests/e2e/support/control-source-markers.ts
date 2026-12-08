@@ -11,6 +11,7 @@ const wrappedControlTags: Record<string, Record<string, string>> = {
   },
   "src/routes/_authenticated/clients.tsx": { PaymentOptionSwitch: "button" },
   "src/routes/_authenticated/crm.tsx": { Field: "input" },
+  "src/routes/_authenticated/creative-studio.tsx": { ToolButton: "Button", ElementInspector: "section" },
 };
 
 export const controlSourceMarkers: Plugin = {
@@ -54,14 +55,13 @@ function annotateSource(code: string, id: string) {
       const attribute = /^[a-z]/.test(tag)
         ? "data-waveos-control-source"
         : "data-waveos-control-callsite";
-      const callsite = forward?.tag === tag && !forward.applied
-        ? ' data-waveos-control-callsite={waveosAuditCallsite}'
-        : "";
-      if (callsite && forward) forward.applied = true;
-      markers.push({
-        offset: node.tagName.end,
-        label: ` ${attribute}="${file}:${start.line + 1}:${start.character + 1}"${callsite}`,
-      });
+      const forwarded = forward?.tag === tag && !forward.applied;
+      const marker = `${file}:${start.line + 1}:${start.character + 1}`;
+      const label = forwarded && attribute === "data-waveos-control-callsite"
+        ? ` data-waveos-control-callsite={[waveosAuditCallsite, "${marker}"].filter(Boolean).join(";")}`
+        : ` ${attribute}="${marker}"${forwarded ? " data-waveos-control-callsite={waveosAuditCallsite}" : ""}`;
+      if (forwarded) forward.applied = true;
+      markers.push({ offset: node.tagName.end, label });
     }
     ts.forEachChild(node, (child) => visit(child, forward));
   }

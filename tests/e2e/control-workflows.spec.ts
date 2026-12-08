@@ -4592,3 +4592,295 @@ for (const device of ["desktop", "phone"] as const) {
     await expect(theme).toHaveValue("gold");
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " persists Creative Studio typography, shape styling and layer order", async ({ page, baseURL }, info) => {
+    test.setTimeout(80_000);
+    await page.setViewportSize({ width: device === "phone" ? 360 : 1440, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    const path = "/creative-studio";
+    const action = recordWorkflow("overnight-studio-inspector-" + device + "-" + info.project.name, "staff-media", device, path);
+    const designs = "/rest/v1/creative_designs";
+    const savedId = "fixture-styled-creative";
+    let saved: Record<string, unknown> | null = null;
+    await page.route(origin + designs + "**", async (route) => {
+      if (route.request().method() === "GET") return route.fulfill({ json: saved ? [saved] : [] });
+      saved = { ...route.request().postDataJSON(), id: savedId, updated_at: "2026-12-08T10:00:00Z" };
+      return route.fulfill({ json: { id: savedId } });
+    });
+    await page.goto(path);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const dialog = (name: string) => page.getByRole("dialog", { name, exact: true });
+    const close = async (name: string) => {
+      if (device === "phone") await dialog(name).getByRole("button", { name: "Close", exact: true }).click();
+    };
+    const show = async (name: string) => {
+      if (device === "phone") await button(name).filter({ visible: true }).click({ timeout: 10_000 });
+    };
+    if (device === "phone") {
+      await show("Graphic Design");
+      await close("Templates");
+      await show("Add");
+    }
+    const text = button("Text");
+    const heading = (name: string) => page.getByRole("heading", { name, exact: true });
+    const inspector = (name: string) => page.locator("section").filter({ has: heading(name) }).filter({ visible: true }).last();
+    await action(text, "Create a typography layer in this synthetic design", () => text.click(), async () => {
+      await close("Add");
+      await expect(button("Undo").filter({ visible: true })).toBeEnabled();
+    });
+    await show("More");
+    const textLayer = inspector("Text 1");
+    const change = async (group: Locator, label: string, value: string, select = false) => {
+      const field = select ? group.getByRole("combobox", { name: label, exact: true }) : group.getByLabel(label, { exact: true });
+      await expect(field).toBeVisible();
+      await action(field, "Set " + label.toLowerCase() + " to " + value, () => select ? field.selectOption(value) : field.fill(value),
+        () => expect(field).toHaveValue(value));
+    };
+    await change(textLayer, "Font", "Manrope", true);
+    await change(textLayer, "Letter spacing", "5");
+    await change(textLayer, "Size", "62");
+    for (const weight of ["400", "700", "600"]) await change(textLayer, "Weight", weight, true);
+    for (const alignment of ["right", "center", "left"]) await change(textLayer, "Alignment", alignment, true);
+    await change(textLayer, "Color", "#f6a122");
+    await close("More");
+    if (device === "phone") {
+      const tools = button("Tools");
+      await action(tools, "Return to the primary editing tools before adding a shape", () => tools.click(), () => expect(button("Add")).toBeVisible());
+    }
+    await show("Add");
+    const rectangle = button("Rectangle");
+    await action(rectangle, "Create a rectangle above the typography layer", () => rectangle.click(), async () => {
+      await close("Add");
+      await expect(button("Undo").filter({ visible: true })).toBeEnabled();
+    });
+    await show("More");
+    const rectangleLayer = inspector("Rectangle");
+    await change(rectangleLayer, "Width", "382");
+    await change(rectangleLayer, "Height", "211");
+    await change(rectangleLayer, "Color", "#3882c9");
+    await change(rectangleLayer, "Border color", "#ff0000");
+    await change(rectangleLayer, "Border width", "8");
+    await change(rectangleLayer, "Opacity", "0.55");
+    await change(rectangleLayer, "Rotation", "27");
+    for (const [axis, key, value] of [["X position", "End", "1"], ["Y position", "Home", "0"]] as const) {
+      const range = rectangleLayer.getByLabel(axis, { exact: true });
+      await action(range, "Move the rectangle on its " + axis.at(0) + " axis", () => range.press(key), () => expect(range).toHaveValue(value));
+    }
+    const back = rectangleLayer.getByRole("button", { name: "Back", exact: true });
+    const front = rectangleLayer.getByRole("button", { name: "Front", exact: true });
+    await expect(front).toBeDisabled();
+    await action(back, "Send the rectangle behind the typography layer", () => back.click(), () => expect(front).toBeEnabled());
+    await action(front, "Bring the rectangle to the front", () => front.click(), () => expect(back).toBeEnabled());
+    await action(back, "Keep the rectangle behind the typography in the saved layout", () => back.click(), () => expect(back).toBeDisabled());
+    await close("More");
+    if (device === "phone") await show("Done");
+    const save = button(device === "phone" ? "Save editable design" : "Save design");
+    const expectedLayers = [
+      expect.objectContaining({ type: "shape", shape: "rectangle", width: 382, height: 211, color: "#3882c9",
+        borderColor: "#ff0000", borderWidth: 8, opacity: 0.55, rotation: 27, x: 1, y: 0 }),
+      expect.objectContaining({ type: "text", fontFamily: "Manrope", fontSize: 62, fontWeight: 600,
+        align: "left", color: "#f6a122", letterSpacing: 5 }),
+    ];
+    await action(save, "Save the styled layers and exact back-to-front order", () => save.click(), async () => {
+      await expect(page.getByText("Design saved.", { exact: true })).toBeVisible();
+      expect(saved).toMatchObject({ id: savedId, workspace_id: workspaceId,
+        document: { elements: expectedLayers } });
+    }, designs);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " keeps a saved delivery when the access check is unavailable", async ({ page, baseURL }, info) => {
+    test.setTimeout(70_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const resource = "/rest/v1/client_deliveries";
+    const rows: Record<string, unknown>[] = [];
+    const accessChecks: string[] = [];
+    const notifications: unknown[] = [];
+    await page.route(origin + resource + "**", async (route) => {
+      if (route.request().method() === "GET") return route.fulfill({ json: rows });
+      expect(route.request().method()).toBe("POST");
+      const data = route.request().postDataJSON();
+      expect(data.workspace_id).toBe(workspaceId);
+      const id = "fixture-delivery-" + (rows.length + 1);
+      rows.push({ ...data, id, delivered_at: "2026-12-08T12:00:00Z" });
+      return route.fulfill({ json: { id } });
+    });
+    await page.route(origin + "/rest/v1/rpc/delivery_access_unlocked", async (route) => {
+      const id = route.request().postDataJSON()._delivery_id;
+      accessChecks.push(id);
+      if (id === "fixture-delivery-1") return route.fulfill({ status: 503, json: { message: "Synthetic access check unavailable" } });
+      return route.fulfill({ json: id === "fixture-delivery-3" });
+    });
+    await page.route(origin + "/functions/v1/transactional-email", async (route) => {
+      notifications.push(route.request().postDataJSON());
+      return route.fulfill({ json: { sent: 0 } });
+    });
+    const path = "/clients?client=" + workspaceId;
+    const action = recordWorkflow("overnight-delivery-access-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const drawer = page.getByRole("dialog");
+    const deliveries = drawer.getByRole("button", { name: "Deliverables", exact: true });
+    await deliveries.click();
+    const add = drawer.getByRole("button", { name: "Add delivery", exact: true });
+    const title = drawer.getByPlaceholder("July Photo Shoot");
+    const url = drawer.getByPlaceholder("https://drive.google.com/…");
+    const kind = drawer.getByLabel("Kind", { exact: true });
+    const details = drawer.getByLabel("Description (optional)", { exact: true });
+    const save = drawer.getByRole("button", { name: "Save", exact: true });
+    const cancel = drawer.getByRole("button", { name: "Cancel", exact: true });
+    await add.click();
+    await action(cancel, "Cancel the form without creating a delivery", () => cancel.click(), async () => {
+      await expect(title).toHaveCount(0);
+      expect(rows).toHaveLength(0);
+    });
+    await add.click();
+    await title.fill("Synthetic photo delivery");
+    await action(url, "Reject an insecure delivery URL", () => url.fill("http://example.invalid/photos"), () => expect(save).toBeDisabled());
+    const photoUrl = "https://example.invalid/photos";
+    await action(url, "Accept a valid HTTPS fixture URL", () => url.fill(photoUrl), () => expect(save).toBeEnabled());
+    for (const option of ["photos", "videos", "reels", "graphics", "documents", "other", "link", "photos"]) {
+      await action(kind, "Select the " + option + " delivery kind", () => kind.selectOption(option), () => expect(kind).toHaveValue(option));
+    }
+    await action(details, "Keep the selected delivery description", () => details.fill("Synthetic photo handoff"), () => expect(details).toHaveValue("Synthetic photo handoff"));
+    await action(save, "Show the saved delivery even when the post-save access check fails", () => save.click(), async () => {
+      await expect(drawer.getByText("Synthetic photo delivery", { exact: true })).toBeVisible({ timeout: 6_000 });
+      await expect(page.getByText("Delivery added. Access could not be confirmed, so no email was sent.", { exact: true })).toBeVisible();
+      await expect(save).toHaveCount(0);
+      expect(rows).toEqual([expect.objectContaining({ kind: "photos", title: "Synthetic photo delivery", url: photoUrl, description: "Synthetic photo handoff" })]);
+      expect(accessChecks).toEqual(["fixture-delivery-1"]);
+      expect(notifications).toHaveLength(0);
+    }, "delivery_access_unlocked");
+    for (const [name, notice] of [
+      ["Synthetic locked delivery", "Delivery added and locked until the invoice is paid."],
+      ["Synthetic unlocked delivery", "Delivery added."],
+    ]) {
+      await add.click();
+      await title.fill(name);
+      await url.fill("https://example.invalid/" + (rows.length + 1));
+      await action(save, "Save " + name.toLowerCase() + " using its confirmed access status", () => save.click(), async () => {
+        await expect(drawer.getByText(name, { exact: true })).toBeVisible();
+        await expect(page.getByText(notice, { exact: true })).toBeVisible();
+      }, "delivery_access_unlocked");
+    }
+    expect(accessChecks).toEqual(["fixture-delivery-1", "fixture-delivery-2", "fixture-delivery-3"]);
+    expect(notifications).toEqual([expect.objectContaining({ workspaceId, event: "content_added", title: "Synthetic unlocked delivery" })]);
+    await page.reload();
+    await deliveries.click();
+    await expect(drawer.getByText("Synthetic photo delivery", { exact: true })).toHaveCount(1);
+    expect(rows).toHaveLength(3);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " creates, opens and removes a synthetic external contract", async ({ page, baseURL }, info) => {
+    test.setTimeout(70_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const contractId = "fixture-external-contract-lifecycle";
+    const title = "Synthetic post-production agreement";
+    const link = "https://example.invalid/fixture-contract";
+    const note = "Synthetic client note for contract review";
+    const attempts: Record<string, unknown>[] = [];
+    const notifications: unknown[] = [];
+    let persisted: Record<string, unknown> | null = null;
+    let deletes = 0;
+    const resource = "/rest/v1/client_contracts";
+    await page.route(origin + resource + "**", async (route) => {
+      const request = route.request();
+      const params = new URL(request.url()).searchParams;
+      switch (request.method()) {
+        case "GET":
+          return route.fulfill({ json: persisted ? [persisted] : [] });
+        case "POST": {
+          const data = request.postDataJSON();
+          attempts.push(data);
+          if (attempts.length === 1) return route.fulfill({ status: 503, json: { message: "Synthetic contract store unavailable" } });
+          expect(data.workspace_id).toBe(workspaceId);
+          persisted = { ...data, id: contractId, created_at: "2026-12-08T12:00:00Z" };
+          return route.fulfill({ json: { id: contractId } });
+        }
+        case "DELETE":
+          expect(params.get("id")).toBe("eq." + contractId);
+          expect(params.get("workspace_id")).toBe("eq." + workspaceId);
+          deletes++;
+          persisted = null;
+          return route.fulfill({ status: 204 });
+        default:
+          return route.abort("blockedbyclient");
+      }
+    });
+    await page.route(origin + "/functions/v1/transactional-email", async (route) => {
+      notifications.push(route.request().postDataJSON());
+      return route.fulfill({ json: { sent: 0 } });
+    });
+    await page.context().route(link, (route) => route.fulfill({ contentType: "text/html", body: "<h1>Synthetic contract destination</h1>" }));
+    const path = "/clients?client=" + workspaceId;
+    const action = recordWorkflow("overnight-contract-lifecycle-" + device + "-" + info.project.name, "owner", device, path);
+    const drawer = page.getByRole("dialog");
+    await page.goto(path);
+    const contracts = drawer.getByRole("button", { name: /^contracts$/i });
+    await contracts.click();
+    const external = drawer.getByRole("button", { name: "External signing link", exact: true });
+    const template = drawer.getByRole("button", { name: "Contract template", exact: true });
+    const titleField = drawer.getByLabel("Contract title", { exact: true });
+    await external.click();
+    await action(template, "Return from external-link entry to the template builder", () => template.click(), () => expect(drawer.getByRole("heading", { name: "Choose a contract template to begin", exact: true })).toBeVisible());
+    await action(external, "Switch back to external-link entry", () => external.click(), () => expect(titleField).toBeVisible());
+    const save = drawer.getByRole("button", { name: "Add contract link", exact: true });
+    await expect(save).toBeDisabled();
+    await titleField.fill(title);
+    const url = drawer.getByPlaceholder("bloom.io/your-contract");
+    await action(url, "Normalize a bare fictional destination to HTTPS on blur", async () => {
+      await url.fill("example.invalid/fixture-contract");
+      await url.press("Tab");
+    }, () => expect(url).toHaveValue(link));
+    const description = drawer.getByPlaceholder("Optional client note");
+    await action(description, "Set the synthetic contract description", () => description.fill(note), () => expect(description).toHaveValue(note));
+    const expires = drawer.getByLabel("Expires", { exact: true });
+    await action(expires, "Set the fictional signing deadline", () => expires.fill("2027-02-02"), () => expect(expires).toHaveValue("2027-02-02"));
+    await action(save, "Keep the same contract fields through a failed save", () => save.click(), async () => {
+      await expect(page.getByText("Synthetic contract store unavailable", { exact: true })).toBeVisible();
+      await expect(url).toHaveValue(link);
+      await expect(titleField).toHaveValue(title);
+      expect(attempts).toHaveLength(1);
+      expect(notifications).toHaveLength(0);
+    }, resource);
+    const row = drawer.getByRole("listitem").filter({ hasText: title });
+    await action(save, "Save and locally notify about only the resulting fictional contract", () => save.click(), async () => {
+      await expect(row).toBeVisible();
+      expect(attempts[1]).toMatchObject({ workspace_id: workspaceId, title, description: note, hosted_url: link,
+        provider: "other", status: "sent", expires_at: expect.stringContaining("2027-02-02") });
+      expect(notifications).toEqual([expect.objectContaining({ workspaceId, event: "contract_ready", title, url: link })]);
+    }, resource);
+    await page.reload();
+    await contracts.click();
+    await expect(row).toHaveCount(1);
+    const open = row.getByRole("link", { name: "Open contract", exact: true });
+    await action(open, "Open the persisted signing link in a separate isolated tab", async () => {
+      const [popup] = await Promise.all([page.waitForEvent("popup"), open.click()]);
+      await expect(popup).toHaveURL(link);
+      await expect(popup.getByRole("heading", { name: "Synthetic contract destination", exact: true })).toBeVisible();
+      await popup.close();
+    }, () => expect(row).toBeVisible());
+    const remove = row.getByRole("button", { name: "Remove contract " + title, exact: true });
+    page.once("dialog", (confirmation) => confirmation.dismiss());
+    await action(remove, "Dismiss the removal confirmation and keep the contract", () => remove.click(), async () => {
+      await expect(row).toBeVisible();
+      expect(deletes).toBe(0);
+    });
+    page.once("dialog", (confirmation) => confirmation.accept());
+    await action(remove, "Remove only the selected fictional contract", () => remove.click(), async () => {
+      await expect(row).toHaveCount(0);
+      expect(deletes).toBe(1);
+    }, resource);
+    await page.reload();
+    await contracts.click();
+    await expect(row).toHaveCount(0);
+  });
+}

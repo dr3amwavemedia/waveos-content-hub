@@ -3006,7 +3006,7 @@ function DeliveryForm({ workspaceId, onDone }: { workspaceId: string; onDone: ()
         throw error;
       }
       const access = await db.rpc("delivery_access_unlocked", { _delivery_id: data.id });
-      if (access.error) throw access.error;
+      if (access.error) return "unconfirmed" as const;
       if (access.data === true) {
         await tryEmail(() =>
           sendWorkspaceEmail({
@@ -3017,15 +3017,15 @@ function DeliveryForm({ workspaceId, onDone }: { workspaceId: string; onDone: ()
           }),
         );
       }
-      return { ...data, locked: access.data !== true };
+      return access.data === true ? "unlocked" as const : "locked" as const;
     },
-    onSuccess: ({ locked }) => {
+    onSuccess: (access) => {
       qc.invalidateQueries({ queryKey: ["client-deliveries", workspaceId] });
       qc.invalidateQueries({ queryKey: ["your-content", workspaceId] });
       qc.invalidateQueries({ queryKey: ["layer1", "deliveries", workspaceId] });
-      toast.success(
-        locked ? "Delivery added and locked until the invoice is paid." : "Delivery added.",
-      );
+      if (access === "unconfirmed")
+        toast.warning("Delivery added. Access could not be confirmed, so no email was sent.");
+      else toast.success(access === "locked" ? "Delivery added and locked until the invoice is paid." : "Delivery added.");
       onDone();
     },
     onError: (e: unknown) => toast.error(e instanceof Error ? e.message : "Failed."),
@@ -3422,7 +3422,7 @@ function ContractsTab({ workspaceId, clientLabel }: { workspaceId: string; clien
                       : "Edit details"}
                   </button>
                 )}
-                <select
+                <select aria-label={`Status for ${contract.title}`}
                   value={contract.status}
                   disabled={
                     contract.provider === "signwell" ||
@@ -3452,7 +3452,7 @@ function ContractsTab({ workspaceId, clientLabel }: { workspaceId: string; clien
                     </option>
                   ))}
                 </select>
-                <button
+                <button aria-label={`Remove contract ${contract.title}`}
                   type="button"
                   onClick={() =>
                     confirm("Remove this contract link?") && remove.mutate(contract.id)
