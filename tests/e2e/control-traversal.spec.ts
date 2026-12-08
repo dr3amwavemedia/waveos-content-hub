@@ -2,6 +2,7 @@ import { appendFileSync, readdirSync } from "node:fs";
 import { test, type FileChooser, type Page, type Route } from "@playwright/test";
 import { contentId, origin, useFixture, visionBoardId, type FixtureRole } from "./support/waveos-fixture";
 import { liveLibraryFixture } from "./support/control-records";
+import { unavailableAnalyticsSource } from "../../src/lib/analytics-transparency";
 
 const active = process.env.WAVEOS_FIXTURE === "1" && process.env.WAVEOS_CONTROL_AUDIT === "1";
 const output = process.env.WAVEOS_CONTROL_LOG || "/tmp/waveos-control-traversal.jsonl";
@@ -212,10 +213,30 @@ function functionLabel(path: string) {
   return path;
 }
 
+const analyticsRange = { requestedRangeStart: "2026-11-08", requestedRangeEnd: "2026-12-08" };
 const networkFixtures: Record<string, unknown> = {
   getAgentConversation: { cloudAvailable: false, threadId: null, messages: [] },
-  getZernioAnalytics: { sources: [], unavailable: [] },
-  getSocialIntelligenceProfile: { profile: null, snapshots: [] },
+  getZernioAnalytics: {
+    ...analyticsRange,
+    sources: (["organic", "external", "paid"] as const).map((key) => unavailableAnalyticsSource({
+      key,
+      ...analyticsRange,
+      availability: "not_synced",
+      safeMessage: "No publishing-provider profile is connected to this workspace.",
+    })),
+    sync: {
+      state: "profile_missing",
+      message: "No provider profile is mapped to this workspace.",
+      lastSuccessAt: null,
+      accounts: 0,
+    },
+  },
+  getSocialIntelligenceProfile: {
+    schemaAvailable: true,
+    profile: null,
+    snapshots: [],
+    safeMessage: "No historical social intelligence sync has been recorded for this workspace.",
+  },
   getAdminOperationalHealth: {
     observedAt: "2026-12-07T18:00:00Z", storage: { available: true, usedBytes: 0, safetyLimitBytes: 100, workspaceCount: 1 },
     ai: { available: true, telemetryAvailable: false, requests30d: 0, failingWorkspaces: 0 },
