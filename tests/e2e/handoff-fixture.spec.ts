@@ -1,4 +1,5 @@
 import { devices, expect, test, type Page } from "@playwright/test";
+import { fromJSON } from "seroval";
 import { clientName, contentId, postTitle, routedInvoiceId, userId, useFixture } from "./support/waveos-fixture";
 
 const pressRipple = ".waveos-press-ripple";
@@ -58,6 +59,64 @@ test("inactive subscriber only gets Billing and old direct links still redirect"
   await expect(navigation.getByRole("link")).toHaveCount(1);
   await expect(navigation.getByRole("link", { name: "Billing", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(navigation.getByRole("button", { name: "Open all navigation" })).toHaveCount(0);
+});
+
+test("subscriber can dismiss, schedule and undo cancellation with simulated billing", async ({ page, baseURL }) => {
+  const base = new URL(baseURL!);
+  const changes: boolean[] = [];
+  let cancelAtPeriodEnd = false;
+  await page.context().route("**/*", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== base.origin) return route.abort();
+    if (url.pathname.startsWith("/_serverFn/")) {
+      const encoded = url.pathname.slice("/_serverFn/".length);
+      const fn = Buffer.from(encoded, "base64url").toString("utf8");
+      if (fn.includes("getSocialSubscription_createServerFn_handler")) {
+        return route.fulfill({ json: { result: {
+          subscription: {
+            plan: "full",
+            status: "active",
+            account_limit: 4,
+            entitlement_source: "stripe",
+            stripe_customer_id: "fixture-customer",
+            current_period_end: "2027-01-14T15:30:00Z",
+            cancel_at_period_end: cancelAtPeriodEnd,
+          },
+          plans: { full: { name: "Current" } },
+          connectedAccounts: 0,
+          invoices: [],
+        } } });
+      }
+      if (fn.includes("updateSocialSubscriptionCancellation_createServerFn_handler")) {
+        const payload = fromJSON(request.postDataJSON());
+        const desired = payload?.data?.cancelAtPeriodEnd;
+        if (typeof desired !== "boolean") {
+          return route.fulfill({ status: 400, json: { error: "Invalid fixture request" } });
+        }
+        cancelAtPeriodEnd = desired;
+        changes.push(cancelAtPeriodEnd);
+        return route.fulfill({ json: { result: { cancelAtPeriodEnd } } });
+      }
+      return route.abort();
+    }
+    if (!["GET", "HEAD"].includes(request.method()) || url.pathname.startsWith("/api/")) return route.abort();
+    return route.continue();
+  });
+  await useFixture(page, "subscriber");
+  await page.goto("/settings");
+  const cancel = page.getByRole("button", { name: "Cancel at period end", exact: true });
+  await cancel.click();
+  await page.getByRole("button", { name: "Keep subscription", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Schedule cancellation", exact: true })).toHaveCount(0);
+  expect(changes).toEqual([]);
+  await cancel.click();
+  await page.getByRole("button", { name: "Schedule cancellation", exact: true }).click();
+  await expect(page.getByText("Cancellation is scheduled in Stripe. Access continues through the paid period.")).toBeVisible();
+  await page.getByRole("button", { name: "Keep subscription active", exact: true }).click();
+  await expect(page.getByText("Stripe will keep this subscription active.")).toBeVisible();
+  await expect(cancel).toBeVisible();
+  expect(changes).toEqual([true, false]);
 });
 
 test("Sales can reach CRM and My Agent without seeing shortcuts that return to Overview", async ({ page }) => {
