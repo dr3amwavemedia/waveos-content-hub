@@ -53,6 +53,10 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
       provider: "other", hosted_url: "https://example.invalid/agreement", status: "sent",
       signer_email: "signer@example.invalid", published_at: created, created_at: created, contract_data: {},
     }],
+    projects: [{
+      id: projectId, workspace_id: workspaceId, name: "Fixture project", status: "draft", project_type: "one_time",
+      is_active: true, client_visible: true, published_at: created, created_at: created,
+    }],
     project_milestones: [{
       id: "fixture-project-milestone", project_id: projectId, title: "Sample production review",
       status: "pending", due_at: created, completed: false, position: 0,

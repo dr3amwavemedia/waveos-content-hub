@@ -390,7 +390,7 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
             outcome: control.disabled ? "disabled in observed state" : "rendered" });
         }
         for (const action of actions(control)) {
-          if (controlMatch && !controlMatch.test([control.name, control.marker, state.panels].join("\n"))) continue;
+          if (controlMatch && ![control.name, control.marker, state.panels].some((value) => controlMatch.test(value))) continue;
           if (routeControlsOnly && ["navigation", "shell"].includes(control.scope) &&
             !control.marker.includes("/routes/")) continue;
           const family = actionFamily(control, state.route) + "|" + action;
