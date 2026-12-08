@@ -33,6 +33,14 @@ type Control = {
 type State = { route: string; title: string; panels: string; alerts: string; controls: Control[] };
 type Trace = { control: Control; action: string }[];
 type Network = { type: string; resource: string; method: string };
+type AuditCase = {
+  role: FixtureRole;
+  device: keyof typeof sizes;
+  seed: string;
+  label: string;
+  entrySteps?: string[];
+  match?: string;
+};
 
 function normalizeName(value: string) {
   return value.replace(/\b[0-9]{1,4}(?::[0-9]{2})?(?:\/[0-9]{1,4})?\b/g, "#").toLowerCase();
@@ -231,7 +239,7 @@ const focusedSeeds: Partial<Record<FixtureRole, string[]>> = {
   inactive: ["/settings", "/home", "/calendar", "/create"],
 };
 
-async function traverse(page: Page, role: FixtureRole, device: keyof typeof sizes, paths: string[], name: string) {
+async function traverse(page: Page, role: FixtureRole, device: keyof typeof sizes, paths: string[], name: string, auditCase?: AuditCase) {
   const base = new URL(process.env.E2E_BASE_URL || "http://127.0.0.1:8081");
   if (!["localhost", "127.0.0.1", "[::1]"].includes(base.hostname)) throw new Error("Audit requires a loopback URL.");
   const network: Network[] = [];
@@ -290,8 +298,9 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
   const nestedDepth = Number(process.env.WAVEOS_CONTROL_DEPTH ?? Infinity);
   const routeBudget = Number(process.env.WAVEOS_CONTROL_ROUTE_BUDGET_MS ?? Infinity);
   const routeControlsOnly = process.env.WAVEOS_CONTROL_ROUTE_ONLY === "1";
-  const entrySteps: string[] = JSON.parse(process.env.WAVEOS_CONTROL_ENTRY_STEPS ?? "[]");
-  const controlMatch = process.env.WAVEOS_CONTROL_MATCH ? new RegExp(process.env.WAVEOS_CONTROL_MATCH, "i") : null;
+  const entrySteps: string[] = auditCase?.entrySteps ?? JSON.parse(process.env.WAVEOS_CONTROL_ENTRY_STEPS ?? "[]");
+  const match = auditCase?.match ?? process.env.WAVEOS_CONTROL_MATCH;
+  const controlMatch = match ? new RegExp(match, "i") : null;
   let attempts = 0;
   const unfinished = new Set<string>();
 
@@ -369,7 +378,8 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
           budgetReached = true;
           unfinished.add(seed);
           record({ kind: "checkpoint", seed, route: state.route, panels: state.panels, control,
-            outcome: "route budget reached", reason: "Resume this route and nested state in a smaller shard." });
+            outcome: "route budget reached", reason: "Resume this route and nested state in a smaller shard.",
+            alerts: trace.length ? "Replay " + trace.map((step) => step.control.name).join(" → ") : "" });
           break stateLoop;
         }
         const itemKey = identity(control);
@@ -475,7 +485,16 @@ const selected = process.env.WAVEOS_CONTROL_ROLES?.split(",");
 const devices = process.env.WAVEOS_CONTROL_DEVICES?.split(",");
 const routeOverride = process.env.WAVEOS_CONTROL_ROUTES?.split(",").filter(Boolean);
 const byRoute = process.env.WAVEOS_CONTROL_BY_ROUTE === "1";
-for (const role of roles.filter((entry) => !selected || selected.includes(entry))) {
+const auditCases: AuditCase[] = JSON.parse(process.env.WAVEOS_CONTROL_CASES ?? "[]");
+for (const auditCase of auditCases) {
+  const { role, device, seed, label } = auditCase;
+  test(role + " " + device + " checkpoint " + label, async ({ page }) => {
+    test.setTimeout(Number(process.env.WAVEOS_CONTROL_TEST_TIMEOUT_MS ?? 20 * 60 * 1000));
+    await page.setViewportSize(sizes[device]);
+    await traverse(page, role, device, [seed], " " + label, auditCase);
+  });
+}
+for (const role of auditCases.length ? [] : roles.filter((entry) => !selected || selected.includes(entry))) {
   for (const device of (["desktop", "phone"] as const).filter((entry) => !devices || devices.includes(entry))) {
     const paths = routeOverride || focusedSeeds[role] || seeds;
     for (const shard of byRoute ? [...new Set(paths)].map((path) => [path]) : [paths]) {
