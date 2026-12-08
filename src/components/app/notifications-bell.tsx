@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Bell, Check, CheckCheck, Loader2, RotateCw } from "lucide-react";
 import { toast } from "sonner";
@@ -27,6 +27,7 @@ export function NotificationsBell() {
 }
 
 function ScopedNotificationsBell({ scope }: { scope: NotificationScope }) {
+  const container = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const q = useNotifications(scope);
   const queryKey = notificationQueryKey(scope);
@@ -51,9 +52,8 @@ function ScopedNotificationsBell({ scope }: { scope: NotificationScope }) {
       );
       return { previous };
     },
-    onError: (error, _variables, context) => {
+    onError: (_error, _variables, context) => {
       if (context?.previous) queryClient.setQueryData(queryKey, context.previous);
-      toast.error(error instanceof Error ? error.message : "Notifications could not be cleared.");
     },
     onSuccess: () => toast.success("Notifications marked as read."),
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
@@ -64,12 +64,19 @@ function ScopedNotificationsBell({ scope }: { scope: NotificationScope }) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") setOpen(false);
     };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !container.current?.contains(event.target)) setOpen(false);
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
   }, [open]);
 
   return (
-    <div className="relative">
+    <div ref={container} className="relative">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -87,12 +94,11 @@ function ScopedNotificationsBell({ scope }: { scope: NotificationScope }) {
       </button>
       {open && (
         <>
-          <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
           <div
             id="waveos-notifications-panel"
             role="dialog"
             aria-label="Notifications"
-            className="absolute -right-[3.25rem] top-full z-40 mt-2 w-[min(20rem,calc(100vw-1rem))] overflow-hidden rounded-xl border border-border bg-popover shadow-2xl sm:right-0"
+            className="absolute -right-[3.25rem] top-full z-40 mt-2 w-[min(20rem,calc(100vw-1rem))] overflow-hidden rounded-xl border border-border bg-popover shadow-2xl sm:right-0 lg:bottom-full lg:left-0 lg:right-auto lg:top-auto lg:mb-2 lg:mt-0"
           >
             <div className="flex min-h-12 items-center justify-between gap-3 border-b border-border px-3 py-2">
               <span className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
@@ -114,6 +120,11 @@ function ScopedNotificationsBell({ scope }: { scope: NotificationScope }) {
                 </button>
               )}
             </div>
+            {clearAll.isError && (
+              <p role="alert" className="border-b border-border px-3 py-2 text-xs text-destructive">
+                Notifications could not be cleared.
+              </p>
+            )}
             <div className="max-h-80 overflow-y-auto">
               {q.isError ? (
                 <div className="p-5 text-center text-xs text-muted-foreground">

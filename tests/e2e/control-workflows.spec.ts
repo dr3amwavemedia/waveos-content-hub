@@ -3556,3 +3556,99 @@ for (const device of ["desktop", "phone"] as const) {
     await expect(phaseInputs.nth(originalPhases - 1)).toHaveValue(todo);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Client " + device + " reads and clears only workspace notifications with rollback on error", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 360 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "client", { controlAuditRecords: true });
+    const resource = "/rest/v1/notifications";
+    const userId = "00000000-0000-4000-8000-000000000001";
+    const notifications = [
+      { id: "fixture-notice-one", title: "Synthetic deliverable ready", body: "A fictional asset is ready to review", read_at: null as string | null },
+      { id: "fixture-notice-two", title: "Synthetic request updated", body: "A fictional request was answered", read_at: null as string | null },
+      { id: "fixture-notice-three", title: "Synthetic earlier notice", body: "An earlier fictional update", read_at: "2026-12-07T10:00:00Z" },
+    ].map((row) => ({ ...row, user_id: userId, workspace_id: workspaceId, created_at: "2026-12-07T09:00:00Z" }));
+    const reads: URLSearchParams[] = [];
+    const patches: URLSearchParams[] = [];
+    let clearRequests = 0;
+    let rejectClear: () => void = () => {};
+    const waitForRejection = new Promise<void>((resolve) => { rejectClear = resolve; });
+    await page.route(origin + resource + "**", async (route) => {
+      const request = route.request();
+      const query = new URL(request.url()).searchParams;
+      if (request.method() === "GET") {
+        reads.push(query);
+        return route.fulfill({ json: notifications });
+      }
+      if (request.method() !== "PATCH") return route.abort("blockedbyclient");
+      patches.push(query);
+      const id = query.get("id");
+      if (!id && ++clearRequests === 1) {
+        await waitForRejection;
+        return route.fulfill({ status: 503, json: { message: "Synthetic clear request unavailable" } });
+      }
+      for (const row of notifications) {
+        if (!row.read_at && (!id || id === "eq." + row.id)) row.read_at = request.postDataJSON().read_at;
+      }
+      return route.fulfill({ status: 204 });
+    });
+    const path = "/home";
+    const action = recordWorkflow("overnight-client-notices-" + device + "-" + info.project.name, "client", device, path);
+    await page.goto(path);
+    const bell = page.getByRole("button", { name: "Notifications", exact: true }).filter({ visible: true });
+    const panel = page.getByRole("dialog", { name: "Notifications", exact: true });
+    const clear = panel.getByRole("button", { name: "Clear all", exact: true });
+    const first = panel.getByRole("button", { name: /^Synthetic deliverable ready/ });
+    await action(bell, "Open the scoped workspace notification list within the viewport", () => bell.click(), async () => {
+      await expect(first).toBeVisible();
+      await expect(bell).toHaveText("2");
+      const box = await panel.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.x).toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1);
+      expect(box!.y).toBeGreaterThanOrEqual(0);
+      expect(box!.y + box!.height).toBeLessThanOrEqual(page.viewportSize()!.height + 1);
+      expect(reads[0].get("user_id")).toBe("eq." + userId);
+      expect(reads[0].get("workspace_id")).toBe("eq." + workspaceId);
+      expect(reads[0].has("or")).toBe(false);
+    });
+    await action(first, "Mark only the opened notification read", () => first.click(), async () => {
+      await expect(bell).toHaveText("1");
+      expect(patches).toHaveLength(1);
+      expect(patches[0].get("id")).toBe("eq.fixture-notice-one");
+    }, resource);
+    await action(clear, "Restore unread notifications when a synthetic clear fails", async () => {
+      try {
+        await clear.click();
+        await expect(bell).toHaveText("");
+        await expect.poll(() => clearRequests).toBe(1);
+      } finally { rejectClear(); }
+    }, async () => {
+      await expect(page.getByText("Notifications could not be cleared.", { exact: true })).toBeVisible();
+      await expect(bell).toHaveText("1");
+      await expect(clear).toBeEnabled();
+    }, resource);
+    await action(clear, "Clear only the remaining unread notifications in the workspace", () => clear.click(), async () => {
+      await expect(page.getByText("Notifications marked as read.", { exact: true })).toBeVisible();
+      await expect(bell).toHaveText("");
+      expect(patches).toHaveLength(3);
+      for (const patch of patches) {
+        expect(patch.get("user_id")).toBe("eq." + userId);
+        expect(patch.get("workspace_id")).toBe("eq." + workspaceId);
+        expect(patch.get("read_at")).toBe("is.null");
+      }
+    }, resource);
+    await action(bell, "Dismiss the notification panel with Escape", () => page.keyboard.press("Escape"), () => expect(panel).toHaveCount(0));
+    await bell.click();
+    await expect(panel).toBeVisible();
+    await page.mouse.click(page.viewportSize()!.width - 5, page.viewportSize()!.height - 5);
+    await expect(panel).toHaveCount(0);
+    await page.reload();
+    await bell.click();
+    await expect(first).toBeVisible();
+    await expect(clear).toHaveCount(0);
+    await expect(bell).toHaveText("");
+  });
+}
