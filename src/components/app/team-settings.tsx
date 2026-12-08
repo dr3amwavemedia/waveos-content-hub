@@ -19,6 +19,11 @@ export function TeamSettings({
   const queryClient = useQueryClient();
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<InviteRole>("editor");
+  const [copyFallback, setCopyFallback] = useState<{
+    inviteId: string;
+    workspaceId: string;
+    url: string;
+  } | null>(null);
   const refreshInvites = () =>
     queryClient.invalidateQueries({ queryKey: ["settings", "invites", workspaceId] });
 
@@ -55,6 +60,23 @@ export function TeamSettings({
     },
   });
 
+  async function showInviteLink(inviteId: string, token: string | undefined, message: string) {
+    setCopyFallback(null);
+    if (!token) {
+      toast.success(`${message}.`);
+      return;
+    }
+
+    const url = `${window.location.origin}/accept-invite?token=${encodeURIComponent(token)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success(`${message} and link copied.`);
+    } catch {
+      setCopyFallback({ inviteId, workspaceId, url });
+      toast.success(`${message}. Copy the link below.`);
+    }
+  }
+
   const createInvite = useMutation({
     mutationFn: async () => {
       const clean = email.trim().toLowerCase();
@@ -67,13 +89,12 @@ export function TeamSettings({
         _expires_days: 14,
       });
       if (error) throw error;
-      return data?.[0]?.raw_token;
+      return data?.[0];
     },
-    onSuccess: async (token) => {
+    onSuccess: async (invite) => {
       setEmail("");
+      await showInviteLink(invite?.invite_id ?? "", invite?.raw_token, "Invite created");
       await refreshInvites();
-      if (token) await copyInvite(token);
-      toast.success("Invite created and link copied.");
     },
     onError: showError,
   });
@@ -87,10 +108,9 @@ export function TeamSettings({
       if (error) throw error;
       return data?.[0]?.raw_token;
     },
-    onSuccess: async (token) => {
+    onSuccess: async (token, inviteId) => {
+      await showInviteLink(inviteId, token, "Invite refreshed");
       await refreshInvites();
-      if (token) await copyInvite(token);
-      toast.success("Invite refreshed and link copied.");
     },
     onError: showError,
   });
@@ -100,12 +120,15 @@ export function TeamSettings({
       const { error } = await supabase.rpc("revoke_invite", { _invite_id: id });
       if (error) throw error;
     },
-    onSuccess: async () => {
+    onSuccess: async (_result, inviteId) => {
+      setCopyFallback((current) => (current?.inviteId === inviteId ? null : current));
       await refreshInvites();
       toast.success("Invite revoked.");
     },
     onError: showError,
   });
+
+  const inviteOperationPending = createInvite.isPending || resend.isPending || revoke.isPending;
 
   return (
     <section className="surface-card overflow-hidden">
@@ -124,12 +147,15 @@ export function TeamSettings({
           >
             <input
               type="email"
+              disabled={inviteOperationPending}
               value={email}
               onChange={(event) => setEmail(event.target.value)}
               placeholder="teammate@company.com"
               className="rounded-lg border border-input bg-surface/60 px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground"
             />
             <select
+              aria-label="Invite role"
+              disabled={inviteOperationPending}
               value={role}
               onChange={(event) => setRole(event.target.value as InviteRole)}
               className="rounded-lg border border-input bg-surface/60 px-3 py-2 text-sm text-foreground"
@@ -139,7 +165,7 @@ export function TeamSettings({
               <option value="viewer">Viewer</option>
             </select>
             <button
-              disabled={createInvite.isPending}
+              disabled={inviteOperationPending}
               className="inline-flex items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-60"
             >
               {createInvite.isPending ? (
@@ -150,6 +176,17 @@ export function TeamSettings({
               Invite
             </button>
           </form>
+        )}
+        {canManage && copyFallback?.workspaceId === workspaceId && (
+          <label className="mt-3 block text-sm font-medium">
+            Invite link
+            <input
+              readOnly
+              value={copyFallback.url}
+              onFocus={(event) => event.currentTarget.select()}
+              className="mt-1 min-h-11 w-full rounded-lg border border-input bg-surface/60 px-3 text-sm"
+            />
+          </label>
         )}
       </div>
       <div className="divide-y divide-border/60">
@@ -187,14 +224,20 @@ export function TeamSettings({
               <div className="flex items-center gap-2">
                 <RoleBadge role={invite.workspace_role} />
                 <button
+                  type="button"
+                  aria-label="Refresh invite link"
                   title="Refresh invite link"
+                  disabled={inviteOperationPending}
                   onClick={() => resend.mutate(invite.id)}
                   className="rounded-md p-1.5 text-muted-foreground hover:bg-elevated hover:text-foreground"
                 >
                   <RefreshCw className="h-4 w-4" />
                 </button>
                 <button
+                  type="button"
+                  aria-label="Revoke invite"
                   title="Revoke invite"
+                  disabled={inviteOperationPending}
                   onClick={() => revoke.mutate(invite.id)}
                   className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
                 >
@@ -208,11 +251,6 @@ export function TeamSettings({
   );
 }
 
-async function copyInvite(token: string) {
-  await navigator.clipboard.writeText(
-    `${window.location.origin}/accept-invite?token=${encodeURIComponent(token)}`,
-  );
-}
 function showError(error: Error) {
   toast.error(error.message || "Something went wrong.");
 }

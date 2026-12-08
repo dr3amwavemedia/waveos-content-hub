@@ -8244,3 +8244,94 @@ for (const device of ["desktop", "phone"] as const) {
     }, source);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " can recover the synthetic Team invite when clipboard access fails", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async (text: string) => {
+        const root = document.documentElement;
+        if (root.dataset.allowInviteCopy !== "true") throw new Error("Synthetic clipboard blocked");
+        root.dataset.auditSettingsInvite = text;
+      },
+    } }));
+    const inviteId = "00000000-0000-4000-8000-000000000185";
+    const address = "teammate-audit@example.invalid";
+    const fixtureToken = "synthetic-invite-only+/?";
+    const refreshToken = "synthetic-invite-refresh-only";
+    const createCalls: Record<string, unknown>[] = [];
+    const refreshCalls: Record<string, unknown>[] = [];
+    const revokeCalls: Record<string, unknown>[] = [];
+    let pending: Record<string, unknown> | null = null;
+    const sendAttempts: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === "POST" && /transactional-email|send-invite/.test(path)) sendAttempts.push(path);
+    });
+    await page.route(origin + "/rest/v1/invites**", async (route) => {
+      expect(route.request().method()).toBe("GET");
+      expect(new URL(route.request().url()).searchParams.get("workspace_id")).toBe("eq." + workspaceId);
+      await route.fulfill({ json: pending ? [pending] : [] });
+    });
+    await page.route(origin + "/rest/v1/rpc/create_invite", async (route) => {
+      const payload = route.request().postDataJSON();
+      createCalls.push(payload);
+      pending = { id: inviteId, email: payload._email, workspace_role: payload._workspace_role, status: "pending",
+        expires_at: "2026-12-22T12:00:00Z", created_at: "2026-12-08T12:00:00Z" };
+      await route.fulfill({ json: [{ invite_id: inviteId, raw_token: fixtureToken }] });
+    });
+    await page.route(origin + "/rest/v1/rpc/resend_invite", async (route) => {
+      refreshCalls.push(route.request().postDataJSON());
+      pending = { ...pending, expires_at: "2027-01-04T12:00:00Z" };
+      await route.fulfill({ json: [{ raw_token: refreshToken }] });
+    });
+    await page.route(origin + "/rest/v1/rpc/revoke_invite", async (route) => {
+      revokeCalls.push(route.request().postDataJSON());
+      pending = null;
+      await route.fulfill({ json: null });
+    });
+    const path = "/settings";
+    const action = recordWorkflow("overnight-team-invite-copy-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const team = page.locator("section").filter({ has: page.getByRole("heading", { name: "Team", exact: true }) });
+    const email = team.getByPlaceholder("teammate@company.com");
+    const select = team.getByRole("combobox", { name: "Invite role", exact: true });
+    const invite = team.getByRole("button", { name: "Invite", exact: true });
+    await select.selectOption("viewer");
+    await action(select, "Select the Editor role for this fictional teammate", () => select.selectOption("editor"), () =>
+      expect(select).toHaveValue("editor"));
+    await email.fill(address.toUpperCase());
+    const saved = team.getByText(address, { exact: true });
+    const field = team.getByRole("textbox", { name: "Invite link", exact: true });
+    const expected = new URL("/accept-invite?token=" + encodeURIComponent(fixtureToken), baseURL).href;
+    await action(invite, "Save one pending invite and expose its link after the synthetic clipboard denial", () => invite.click(), async () => {
+      await expect(saved).toHaveCount(1);
+      await expect(field).toHaveValue(expected, { timeout: 7_000 });
+      await expect(email).toHaveValue("");
+      expect(createCalls).toEqual([{ _workspace_id: workspaceId, _email: address, _workspace_role: "editor",
+        _app_role: "client_viewer", _expires_days: 14 }]);
+      expect(sendAttempts).toHaveLength(0);
+    }, "create_invite");
+    await page.locator("html").evaluate((node: HTMLElement) => { node.dataset.allowInviteCopy = "true"; });
+    const refresh = team.getByRole("button", { name: "Refresh invite link", exact: true });
+    await action(refresh, "Refresh the same synthetic invite and copy its newly issued link", () => refresh.click(), async () => {
+      const latest = new URL("/accept-invite?token=" + refreshToken, baseURL).href;
+      await expect(page.locator("html")).toHaveAttribute("data-audit-settings-invite", latest);
+      expect(refreshCalls).toEqual([{ _invite_id: inviteId, _extend_days: 14 }]);
+      expect(createCalls).toHaveLength(1);
+      await expect(saved).toHaveCount(1);
+    }, "resend_invite");
+    const revoke = team.getByRole("button", { name: "Revoke invite", exact: true });
+    await action(revoke, "Revoke only the one fictional invitation", () => revoke.click(), async () => {
+      await expect(saved).toHaveCount(0);
+      await expect(field).toHaveCount(0);
+      expect(revokeCalls).toEqual([{ _invite_id: inviteId }]);
+      expect(sendAttempts).toHaveLength(0);
+    }, "revoke_invite");
+    await page.reload();
+    await expect(saved).toHaveCount(0);
+  });
+}
