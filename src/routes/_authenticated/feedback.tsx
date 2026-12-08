@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import {
@@ -55,70 +55,12 @@ const requestTypes: Array<{ value: RequestType; label: string; icon: typeof Film
 const field =
   "min-h-12 w-full rounded-xl border border-border bg-elevated px-4 text-base outline-none focus:border-primary/60";
 
+type PendingAttachment = { requestId: string; path: string; uploaded: boolean };
+const initialForm = { type: "video" as RequestType, title: "", description: "", preferred: "", reference: "" };
+
 function ClientRequestsPage() {
   const { activeWorkspace } = useWorkspace();
   const { data: user } = useCurrentUser();
-  const qc = useQueryClient();
-  const [form, setForm] = useState({
-    type: "video" as RequestType,
-    title: "",
-    description: "",
-    preferred: "",
-    reference: "",
-  });
-  const [attachment, setAttachment] = useState<File | null>(null);
-  const requests = useQuery({
-    queryKey: ["client-service-requests", activeWorkspace?.id],
-    enabled: Boolean(activeWorkspace?.id),
-    queryFn: async (): Promise<RequestRow[]> => {
-      const { data, error } = await db
-        .from("client_requests")
-        .select(
-          "id,title,description,request_type,status,preferred_at,reference_url,attachment_path,created_at",
-        )
-        .eq("workspace_id", activeWorkspace!.id)
-        .not("status", "is", null)
-        .order("created_at", { ascending: false });
-      if (error) throw error;
-      return data ?? [];
-    },
-  });
-  const create = useMutation({
-    mutationFn: async () => {
-      const { data, error } = await db.rpc("create_client_service_request", {
-        _workspace_id: activeWorkspace!.id,
-        _title: form.title,
-        _description: form.description,
-        _request_type: form.type,
-        _preferred_at: form.preferred ? new Date(`${form.preferred}T12:00:00`).toISOString() : null,
-        _reference_url: form.reference || null,
-      });
-      if (error) throw error;
-      const requestId = data as string;
-      if (attachment) {
-        const safeName = attachment.name.replace(/[^a-zA-Z0-9._-]/g, "-");
-        const path = `${activeWorkspace!.id}/${requestId}/${safeName}`;
-        const { error: uploadError } = await supabase.storage
-          .from("client-request-attachments")
-          .upload(path, attachment);
-        if (uploadError) throw uploadError;
-        const { error: attachError } = await db.rpc("attach_client_request_file", {
-          _request_id: requestId,
-          _attachment_path: path,
-        });
-        if (attachError) throw attachError;
-      }
-    },
-    onSuccess: () => {
-      setForm({ type: "video", title: "", description: "", preferred: "", reference: "" });
-      setAttachment(null);
-      void qc.invalidateQueries({ queryKey: ["client-service-requests"] });
-      void qc.invalidateQueries({ queryKey: ["phase4-requests"] });
-      toast.success("Request sent to Dream Wave Media.");
-    },
-    onError: (error: unknown) =>
-      toast.error(error instanceof Error ? error.message : "Could not send your request."),
-  });
   if (!user)
     return (
       <EmptyState
@@ -135,9 +77,83 @@ function ClientRequestsPage() {
         body="Select a workspace first."
       />
     );
+  return <WorkspaceRequests key={`${user.userId}:${activeWorkspace.id}`} workspaceId={activeWorkspace.id} />;
+}
+
+function WorkspaceRequests({ workspaceId }: { workspaceId: string }) {
+  const qc = useQueryClient();
+  const [form, setForm] = useState(initialForm);
+  const [attachment, setAttachment] = useState<File | null>(null);
+  const [pendingAttachment, setPendingAttachment] = useState<PendingAttachment | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const requestsKey = ["client-service-requests", workspaceId];
+  const requests = useQuery({
+    queryKey: requestsKey,
+    queryFn: async (): Promise<RequestRow[]> => {
+      const { data, error } = await db
+        .from("client_requests")
+        .select(
+          "id,title,description,request_type,status,preferred_at,reference_url,attachment_path,created_at",
+        )
+        .eq("workspace_id", workspaceId)
+        .not("status", "is", null)
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+      return data ?? [];
+    },
+  });
+  function refreshRequests() {
+    void qc.invalidateQueries({ queryKey: requestsKey });
+    void qc.invalidateQueries({ queryKey: ["phase4-requests"] });
+  }
+  const create = useMutation({
+    mutationFn: async () => {
+      let pending = pendingAttachment;
+      if (!pending) {
+        const { data, error } = await db.rpc("create_client_service_request", {
+          _workspace_id: workspaceId,
+          _title: form.title,
+          _description: form.description,
+          _request_type: form.type,
+          _preferred_at: form.preferred ? new Date(`${form.preferred}T12:00:00`).toISOString() : null,
+          _reference_url: form.reference || null,
+        });
+        if (error) throw error;
+        refreshRequests();
+        if (!attachment) return;
+        const requestId = data as string;
+        const safeName = attachment.name.replace(/[^a-zA-Z0-9._-]/g, "-");
+        pending = { requestId, path: `${workspaceId}/${requestId}/${safeName}`, uploaded: false };
+        setPendingAttachment(pending);
+      }
+      if (!pending.uploaded && attachment) {
+        const { error: uploadError } = await supabase.storage
+          .from("client-request-attachments")
+          .upload(pending.path, attachment);
+        if (uploadError) throw uploadError;
+        setPendingAttachment({ ...pending, uploaded: true });
+      }
+      const { error: attachError } = await db.rpc("attach_client_request_file", {
+        _request_id: pending.requestId,
+        _attachment_path: pending.path,
+      });
+      if (attachError) throw attachError;
+      refreshRequests();
+    },
+    onSuccess: () => {
+      setForm(initialForm);
+      setAttachment(null);
+      setPendingAttachment(null);
+      if (fileInput.current) fileInput.current.value = "";
+      toast.success("Request sent to Dream Wave Media.");
+    },
+  });
+  const attachmentFailed = Boolean(pendingAttachment && create.isError);
+  const requestFailed = !pendingAttachment && create.isError;
+  const fieldsDisabled = create.isPending || Boolean(pendingAttachment);
   function submit(event: FormEvent) {
     event.preventDefault();
-    create.mutate();
+    if (!create.isPending) create.mutate();
   }
 
   return (
@@ -152,13 +168,14 @@ function ClientRequestsPage() {
         </p>
       </div>
       <form onSubmit={submit} className="surface-card space-y-5 p-4 sm:p-6">
-        <fieldset>
+        <fieldset disabled={fieldsDisabled}>
           <legend className="mb-3 text-sm font-semibold">What do you need?</legend>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {requestTypes.map(({ value, label, icon: Icon }) => (
               <button
                 key={value}
                 type="button"
+                aria-pressed={form.type === value}
                 onClick={() => setForm({ ...form, type: value })}
                 className={cn(
                   "flex min-h-16 items-center gap-3 rounded-xl border px-4 text-left text-sm font-semibold",
@@ -177,6 +194,7 @@ function ClientRequestsPage() {
           Request title
           <input
             required
+            disabled={fieldsDisabled}
             minLength={2}
             maxLength={140}
             value={form.title}
@@ -189,6 +207,7 @@ function ClientRequestsPage() {
           What should we know?
           <textarea
             required
+            disabled={fieldsDisabled}
             minLength={2}
             maxLength={4000}
             rows={5}
@@ -203,6 +222,7 @@ function ClientRequestsPage() {
             Preferred date <span className="font-normal text-muted-foreground">(optional)</span>
             <input
               type="date"
+              disabled={fieldsDisabled}
               value={form.preferred}
               onChange={(e) => setForm({ ...form, preferred: e.target.value })}
               className={field}
@@ -212,6 +232,7 @@ function ClientRequestsPage() {
             Reference link <span className="font-normal text-muted-foreground">(optional)</span>
             <input
               type="url"
+              disabled={fieldsDisabled}
               value={form.reference}
               onChange={(e) => setForm({ ...form, reference: e.target.value })}
               placeholder="https://..."
@@ -225,12 +246,24 @@ function ClientRequestsPage() {
             {attachment ? attachment.name : "Attach an image, PDF, or video (optional)"}
           </span>
           <input
+            ref={fileInput}
             type="file"
+            disabled={fieldsDisabled}
             accept="image/png,image/jpeg,image/webp,application/pdf,video/mp4,video/quicktime"
             className="sr-only"
             onChange={(e) => setAttachment(e.target.files?.[0] ?? null)}
           />
         </label>
+        {attachmentFailed && (
+          <p role="alert" className="text-sm text-destructive">
+            Request saved. The attachment couldn’t be added.
+          </p>
+        )}
+        {requestFailed && (
+          <p role="alert" className="text-sm text-destructive">
+            {create.error instanceof Error ? create.error.message : "Could not send your request."}
+          </p>
+        )}
         <button
           disabled={
             create.isPending || form.title.trim().length < 2 || form.description.trim().length < 2
@@ -242,7 +275,7 @@ function ClientRequestsPage() {
           ) : (
             <MessageSquarePlus className="h-5 w-5" />
           )}
-          {create.isPending ? "Sending…" : "Send request"}
+          {create.isPending ? "Sending…" : pendingAttachment ? "Retry attachment" : "Send request"}
         </button>
       </form>
       <section className="space-y-3">

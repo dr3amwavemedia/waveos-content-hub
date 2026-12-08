@@ -4259,3 +4259,110 @@ for (const device of ["desktop", "phone"] as const) {
     await expect(search).toHaveValue(east.email);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Client " + device + " retries a request attachment without sending another request", async ({ page, baseURL }, info) => {
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "client", { controlAuditRecords: true });
+    const requestId = "00000000-0000-4000-8000-000000000089";
+    const title = "Synthetic launch Reel";
+    const description = "Synthetic creative direction for the launch";
+    const reference = "https://example.invalid/fixture-reference";
+    const storagePath = `${workspaceId}/${requestId}/fixture-brief.pdf`;
+    const rows: Record<string, unknown>[] = [];
+    const signedPath = "/object/sign/client-request-attachments/" + storagePath + "?token=fixture";
+    await page.addInitScript(() => {
+      window.open = (url) => {
+        document.documentElement.dataset.auditOpenedAttachment = String(url);
+        return null;
+      };
+    });
+    const creates: unknown[] = [];
+    const uploads: string[] = [];
+    const links: unknown[] = [];
+    await page.route(origin + "/rest/v1/client_requests**", (route) => route.fulfill({ json: rows }));
+    await page.route(origin + "/rest/v1/rpc/create_client_service_request", async (route) => {
+      const payload = route.request().postDataJSON();
+      creates.push(payload);
+      rows.push({ id: requestId, title: payload._title, description: payload._description,
+        request_type: payload._request_type, preferred_at: payload._preferred_at, reference_url: payload._reference_url,
+        status: "submitted", attachment_path: null, created_at: "2026-12-01T12:00:00Z" });
+      await route.fulfill({ json: requestId });
+    });
+    await page.route(origin + "/storage/v1/object/sign/client-request-attachments/**", async (route) => {
+      expect(new URL(route.request().url()).pathname).toBe("/storage/v1/object/sign/client-request-attachments/" + storagePath);
+      expect(route.request().postDataJSON()).toEqual({ expiresIn: 60 });
+      await route.fulfill({ json: { signedURL: signedPath } });
+    });
+    await page.route(origin + "/storage/v1/object/client-request-attachments/**", async (route) => {
+      uploads.push(new URL(route.request().url()).pathname);
+      expect(route.request().method()).toBe("POST");
+      if (uploads.length === 1) {
+        await route.fulfill({ status: 503, json: { message: "Synthetic storage failure" } });
+        return;
+      }
+      await route.fulfill({ json: { Key: "client-request-attachments/" + storagePath } });
+    });
+    await page.route(origin + "/rest/v1/rpc/attach_client_request_file", async (route) => {
+      const payload = route.request().postDataJSON();
+      links.push(payload);
+      if (links.length === 1) {
+        await route.fulfill({ status: 503, json: { message: "Synthetic attachment linking failure" } });
+        return;
+      }
+      rows[0].attachment_path = payload._attachment_path;
+      await route.fulfill({ status: 204 });
+    });
+    const path = "/feedback";
+    const action = recordWorkflow("overnight-request-attachment-" + device + "-" + info.project.name, "client", device, path);
+    await page.goto(path);
+    const type = page.getByRole("button", { name: "Reel", exact: true });
+    const formTitle = page.getByLabel("Request title");
+    const formDescription = page.getByLabel("What should we know?");
+    const formDate = page.getByLabel(/Preferred date/);
+    const formReference = page.getByLabel(/Reference link/);
+    const file = page.locator('input[type="file"]');
+    const submit = page.getByRole("button", { name: "Send request", exact: true });
+    const retry = page.getByRole("button", { name: /^(Retry attachment|Send request)$/ });
+    const saved = page.getByRole("article").filter({ hasText: title });
+    const failure = page.getByText("Request saved. The attachment couldn’t be added.", { exact: true });
+    await expect(submit).toBeDisabled();
+    await action(type, "Choose the Reel request type", () => type.click(), () => expect(type).toHaveClass(/border-primary/));
+    await action(formTitle, "Fill the synthetic request title", () => formTitle.fill(title), () => expect(formTitle).toHaveValue(title));
+    await action(formDescription, "Fill the synthetic request description", () => formDescription.fill(description), () => expect(formDescription).toHaveValue(description));
+    await action(formDate, "Set the requested date", () => formDate.fill("2026-12-22"), () => expect(formDate).toHaveValue("2026-12-22"));
+    await action(formReference, "Set a reference link", () => formReference.fill(reference), () => expect(formReference).toHaveValue(reference));
+    await action(file, "Select a synthetic PDF", () => file.setInputFiles({ name: "fixture-brief.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 fixture") }), () => expect(page.getByText("fixture-brief.pdf", { exact: true })).toBeVisible());
+    await action(submit, "Save the request even if the first upload fails", () => submit.click(), async () => {
+      await expect(retry).toBeEnabled();
+      expect(creates).toHaveLength(1);
+      expect(uploads).toHaveLength(1);
+      expect(links).toHaveLength(0);
+    }, "create_client_service_request");
+    await action(retry, "Retry upload and keep the existing request when attachment linking fails", () => retry.click(), async () => {
+      await expect(retry).toBeEnabled();
+      expect(creates).toHaveLength(1);
+      expect(uploads).toHaveLength(2);
+      expect(links).toHaveLength(1);
+      await expect(failure).toBeVisible();
+      await expect(formTitle).toBeDisabled();
+      await expect(saved).toHaveCount(1);
+    }, "attach_client_request_file");
+    await action(retry, "Retry only attachment linking and complete the existing request", () => retry.click(), async () => {
+      await expect(saved.getByRole("button", { name: "Attachment", exact: true })).toBeVisible();
+      await expect(failure).toHaveCount(0);
+      expect(creates).toEqual([{ _workspace_id: workspaceId, _title: title, _description: description, _request_type: "reel",
+        _preferred_at: expect.stringContaining("2026-12-22"), _reference_url: reference }]);
+      expect(uploads).toEqual(Array(2).fill("/storage/v1/object/client-request-attachments/" + storagePath));
+      expect(links).toEqual(Array(2).fill({ _request_id: requestId, _attachment_path: storagePath }));
+    }, "attach_client_request_file");
+    await expect(file).toHaveValue("");
+    await page.reload();
+    await expect(saved).toHaveCount(1);
+    await expect(saved.getByRole("link", { name: "Reference", exact: true })).toHaveAttribute("href", reference);
+    const openAttachment = saved.getByRole("button", { name: "Attachment", exact: true });
+    await action(openAttachment, "Open the saved attachment using its authorized synthetic URL", () => openAttachment.click(), () =>
+      expect(page.locator("html")).toHaveAttribute("data-audit-opened-attachment", origin + "/storage/v1" + signedPath), "client-request-attachments");
+  });
+}
