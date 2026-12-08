@@ -1209,7 +1209,10 @@ function AccountsView({
       await disconnectAccount({
         data: { workspaceId, platform: account.platform, connectionId: account.row?.id },
       });
-      await queryClient.invalidateQueries({ queryKey: ["social-connections", workspaceId] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["social-connections", workspaceId] }),
+        status.refetch(),
+      ]);
       toast.success(`${accountName} disconnected.`);
     } catch (reason) {
       toast.error(reason instanceof Error ? reason.message : "Could not disconnect the account.");
@@ -1335,7 +1338,7 @@ function AccountsView({
               key={account.key}
               account={account}
               canConnect={Boolean(status.data?.configured && status.data.hasProfile)}
-              limitReached={accountLimitReached && account.state !== "connected"}
+              accountLimitReached={accountLimitReached}
               busy={busy === `connect:${account.platform}:primary`}
               adding={busy === `connect:${account.platform}:additional`}
               disconnecting={busy === `disconnect:${account.key}`}
@@ -1396,7 +1399,7 @@ function AccountSummaryRow({ account }: { account: AccountRow }) {
 function AccountCard({
   account,
   canConnect,
-  limitReached,
+  accountLimitReached,
   busy,
   adding,
   disconnecting,
@@ -1408,7 +1411,7 @@ function AccountCard({
 }: {
   account: AccountRow;
   canConnect: boolean;
-  limitReached: boolean;
+  accountLimitReached: boolean;
   busy: boolean;
   adding: boolean;
   disconnecting: boolean;
@@ -1418,6 +1421,7 @@ function AccountCard({
   onAddAnother: () => void;
   onDisconnect: () => void;
 }) {
+  const limitReached = accountLimitReached && account.state !== "connected";
   const Icon = PLATFORM_ICON[account.platform] ?? Globe;
   const state = ACCOUNT_STATE[account.state];
   const StateIcon = state.icon;
@@ -1538,7 +1542,7 @@ function AccountCard({
         <button
           type="button"
           onClick={onAddAnother}
-          disabled={!canConnect || limitReached || busy || adding || disconnecting}
+          disabled={!canConnect || accountLimitReached || busy || adding || disconnecting}
           className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-sky-400/30 bg-sky-400/10 px-3 py-2 text-xs font-semibold text-sky-200 hover:border-sky-400/50 disabled:cursor-not-allowed disabled:opacity-45"
         >
           {adding ? (
@@ -1546,8 +1550,8 @@ function AccountCard({
           ) : (
             <Plus className="h-3.5 w-3.5" />
           )}
-          {limitReached
-            ? "Eight-account limit reached"
+          {accountLimitReached
+            ? "Account limit reached"
             : `Add another ${PLATFORM_LABEL[account.platform]}`}
         </button>
       )}

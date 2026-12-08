@@ -8633,3 +8633,168 @@ for (const device of ["desktop", "phone"] as const) {
     expect(mutations).toHaveLength(2);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " refreshes the social plan limit and selects either Instagram sign-in method", async ({ page, baseURL }, info) => {
+    test.setTimeout(62_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const connectionId = "00000000-0000-4000-8000-000000000201";
+    let connected = true;
+    const otherAccounts = ["gmb", "tiktok", "youtube", "linkedin", "x", "pinterest", "threads"].map((platform) => ({
+      id: "fictional-" + platform, platform, workspace_id: workspaceId, connected: true, provider: "zernio", raw: {},
+    }));
+    let statusReads = 0;
+    const disconnections: Record<string, unknown>[] = [];
+    const connectionAttempts: Record<string, unknown>[] = [];
+    await isolate(page, baseURL!, async (route) => {
+      const handler = Buffer.from(new URL(route.request().url()).pathname.slice("/_serverFn/".length), "base64url").toString("utf8");
+      if (handler.includes("getZernioWorkspaceStatus_createServerFn_handler")) {
+        expect(fromJSON(route.request().postDataJSON()).data).toEqual({ workspaceId });
+        statusReads += 1;
+        await route.fulfill({ json: { result: { configured: true, hasProfile: true, profileName: "Fictional social profile",
+          accountLimit: 8, connectedAccounts: connected ? 8 : 7, subscription: { plan: "expanded", status: "active" } } } });
+      } else if (handler.includes("disconnectZernioAccount_createServerFn_handler")) {
+        disconnections.push(fromJSON(route.request().postDataJSON()).data);
+        connected = false;
+        await route.fulfill({ json: { result: { disconnected: true } } });
+      } else if (handler.includes("createZernioConnectUrl_createServerFn_handler")) {
+        const { data } = fromJSON(route.request().postDataJSON());
+        connectionAttempts.push(data);
+        await route.fulfill({ json: { result: { url: "/waveos-audit-only/" + data.platform + "/" + (data.instagramLoginMethod ?? "additional") } } });
+      } else return false;
+      return true;
+    });
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    await page.route(origin + "/rest/v1/social_connections**", async (route) => {
+      expect(route.request().method()).toBe("GET");
+      expect(new URL(route.request().url()).searchParams.get("workspace_id")).toBe("eq." + workspaceId);
+      await route.fulfill({ json: [...otherAccounts, ...(connected ? [{ id: connectionId, workspace_id: workspaceId, connected: true,
+        platform: "facebook", provider: "zernio", username: "fictional_business", display_name: "Fictional social account", raw: {} }] : [])] });
+    });
+    await page.addInitScript(() => {
+      window.open = () => ({
+        close() {},
+        location: { replace(url: string) { document.documentElement.dataset.auditOauth = url; } },
+      }) as unknown as Window;
+    });
+    const path = "/social";
+    const action = recordWorkflow("overnight-social-connect-limit-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const accounts = page.getByRole("button", { name: /^Accounts(?: Connection health)?$/i });
+    await action(accounts, "Open the Social connection health view", () => accounts.click(), () =>
+      expect(page).toHaveURL(/\/social\?view=accounts$/));
+    const limit = page.getByText(/Plan limit reached \(8\/8\)/);
+    const limitInstagram = page.getByRole("button", { name: "Limit reached Instagram", exact: true });
+    const direct = page.getByRole("button", { name: "Use direct Instagram login instead", exact: true });
+    await expect(limit).toBeVisible();
+    await expect(limitInstagram).toBeDisabled();
+    await expect(direct).toBeDisabled();
+    const linkedIn = page.getByRole("article").filter({ has: page.getByText("LinkedIn", { exact: true }) });
+    const cap = linkedIn.getByRole("button", { name: "Account limit reached", exact: true });
+    const additional = linkedIn.getByRole("button", { name: "Add another LinkedIn", exact: true });
+    await expect(cap).toBeDisabled();
+    expect(connectionAttempts).toHaveLength(0);
+    const disconnect = page.getByRole("button", { name: "Disconnect Facebook", exact: true });
+    const start = page.getByRole("button", { name: "Connect Instagram", exact: true });
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await action(disconnect, "Cancel without disconnecting the synthetic Facebook account", () => disconnect.click(), async () => {
+      expect(disconnections).toHaveLength(0);
+      await expect(limit).toBeVisible();
+    });
+    page.once("dialog", (dialog) => dialog.accept());
+    await action(disconnect, "After an isolated disconnect, refresh plan usage and re-enable both Instagram methods", () => disconnect.click(), async () => {
+      await expect(disconnect).toHaveCount(0);
+      await expect(limit).toHaveCount(0, { timeout: 6_000 });
+      await expect(start).toBeEnabled();
+      await expect(direct).toBeEnabled();
+      await expect(additional).toBeEnabled();
+      expect(disconnections).toEqual([{ workspaceId, platform: "facebook", connectionId }]);
+      expect(statusReads).toBeGreaterThanOrEqual(2);
+    }, "disconnectZernioAccount");
+    for (const [button, method] of [[start, "facebook_login"], [direct, "instagram_login"]] as const) {
+      await action(button, "Pass " + method + " for the selected Instagram connection button", () => button.click(), async () => {
+        await expect(page.locator("html")).toHaveAttribute("data-audit-oauth", "/waveos-audit-only/instagram/" + method);
+        expect(connectionAttempts.at(-1)).toEqual({ workspaceId, platform: "instagram", additional: false, instagramLoginMethod: method });
+        expect(await page.evaluate(() => JSON.parse(localStorage.getItem("waveos:pending-social-oauth")!))).toEqual({
+          workspaceId, platform: "instagram", startedAt: expect.any(Number),
+        });
+      }, "createZernioConnectUrl");
+    }
+    await action(additional, "Request a second LinkedIn account only after the isolated quota frees a slot", () => additional.click(), async () => {
+      await expect(page.locator("html")).toHaveAttribute("data-audit-oauth", "/waveos-audit-only/linkedin/additional");
+      expect(connectionAttempts.at(-1)).toMatchObject({ workspaceId, platform: "linkedin", additional: true });
+    }, "createZernioConnectUrl");
+    expect(connectionAttempts).toHaveLength(3);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " retries an isolated SEO plan and opens its evidence and limitations", async ({ page, baseURL }, info) => {
+    test.setTimeout(58_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const host = "fictional-workshop.example.invalid";
+    const website = "https://" + host + "/";
+    const evidenceUrl = new URL("/waveos-audit-seo-reference", baseURL).href;
+    const summary = "The fictional Workshop page lacks a location in the title.";
+    const limitation = "No search ranking or private analytics data was checked.";
+    const step = "Put the fictional service area into the Workshop page title.";
+    const calls: Record<string, unknown>[] = [];
+    await isolate(page, baseURL!, async (route) => {
+      const handler = Buffer.from(new URL(route.request().url()).pathname.slice("/_serverFn/".length), "base64url").toString("utf8");
+      if (!handler.includes("analyzeSeoGrowth_createServerFn_handler")) return false;
+      calls.push(fromJSON(route.request().postDataJSON()).data);
+      if (calls.length === 1) {
+        await route.fulfill({ status: 503, body: "Synthetic SEO service offline" });
+        return true;
+      }
+      await route.fulfill({ json: { result: { website, summary, quickWins: ["Improve the title", "Clarify the location", "Check the heading", "Fourth result stays in details"],
+        methodology: "The fixture provides a summary and one page reference.", limitations: [limitation],
+        actions: [{ title: "Improve the Workshop page title", priority: "high", why: "Visitors should know the fictional service area.", steps: [step], sources: [evidenceUrl] }] } } });
+      return true;
+    });
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    await page.context().route(evidenceUrl, (route) => route.fulfill({ contentType: "text/html",
+      body: "<h1>Isolated SEO reference</h1>" }));
+    const path = "/analytics";
+    const action = recordWorkflow("overnight-seo-plan-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const seo = page.getByRole("button", { name: "SEO Growth", exact: true });
+    const title = page.getByRole("heading", { name: "What should I improve next?", exact: true });
+    await action(seo, "Open the SEO Growth panel from Analytics", () => seo.click(), () => expect(title).toBeVisible());
+    const build = page.getByRole("button", { name: "Build SEO plan", exact: true });
+    const urlField = page.getByPlaceholder("yourbusiness.com");
+    await expect(build).toBeDisabled();
+    await action(urlField, "Retain the fictional domain after an isolated keyboard request fails", async () => {
+      await urlField.fill(host);
+      await urlField.press("Enter");
+    }, async () => {
+      await expect.poll(() => calls.length).toBe(1);
+      await expect(build).toBeEnabled();
+      await expect(urlField).toHaveValue(host);
+      await expect(page.getByRole("heading", { name: "What WaveOS noticed", exact: true })).toHaveCount(0);
+    }, "analyzeSeoGrowth");
+    await action(build, "Show the normalized website and the synthetic result after retry", () => build.click(), async () => {
+      await expect(page.getByText(summary, { exact: true })).toBeVisible();
+      await expect(urlField).toHaveValue(website);
+      await expect(page.getByText("Improve the title", { exact: true })).toBeVisible();
+      await expect(page.getByText("Fourth result stays in details", { exact: true })).toHaveCount(0);
+      expect(calls).toEqual(Array(2).fill({ workspaceId, website: host }));
+    }, "analyzeSeoGrowth");
+    const details = page.locator("summary").filter({ hasText: "Improve the Workshop page title" });
+    const source = page.getByRole("link", { name: "Source 1", exact: true });
+    await expect(page.getByText(step, { exact: true })).toBeHidden();
+    await action(details, "Expand the selected action to see the actual improvement and reference", () => details.click(), async () => {
+      await expect(page.getByText(step, { exact: true })).toBeVisible();
+      await expect(source).toHaveAttribute("href", evidenceUrl);
+    });
+    await action(source, "Open the isolated evidence in a separate tab", async () => {
+      const [newTab] = await Promise.all([page.waitForEvent("popup"), source.click()]);
+      await expect(newTab).toHaveURL(evidenceUrl);
+      await expect(newTab.getByRole("heading", { name: "Isolated SEO reference", exact: true })).toBeVisible();
+      await newTab.close();
+    }, () => expect(title).toBeVisible());
+    const method = page.locator("summary").filter({ hasText: "How WaveOS checked this" });
+    await action(method, "Expand analysis limitations separately from the action plan", () => method.click(), () =>
+      expect(page.getByText(limitation, { exact: true })).toBeVisible());
+  });
+}
