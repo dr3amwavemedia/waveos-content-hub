@@ -4884,3 +4884,231 @@ for (const device of ["desktop", "phone"] as const) {
     await expect(row).toHaveCount(0);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " adjusts a synthetic photo and saves only the selected edits", async ({ page, baseURL }, info) => {
+    test.setTimeout(80_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1440, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    const designs = "/rest/v1/creative_designs";
+    const designId = "fixture-photo-design";
+    const path = "/creative-studio";
+    const photo = { id: "fixture-photo-layer", name: "Fixture photo layer", type: "image", sourceType: "media",
+      templateUrl: "/src/assets/templates/filmmaker.jpg", assetId: null, width: 600, height: 400, x: .5, y: .5, opacity: 1, rotation: 0 };
+    let saved = { id: designId, workspace_id: workspaceId, name: "Synthetic photo edit", format: "square",
+      document: { version: 1, format: "square", background: "#111111", elements: [photo] },
+      updated_at: "2026-12-08T12:00:00Z" };
+    const edits: unknown[] = [];
+    await page.route(origin + designs + "**", async (route) => {
+      if (route.request().method() === "GET") return route.fulfill({ json: [saved] });
+      expect(route.request().method()).toBe("PATCH");
+      const params = new URL(route.request().url()).searchParams;
+      expect(params.get("id")).toBe("eq." + designId);
+      expect(params.get("workspace_id")).toBe("eq." + workspaceId);
+      const payload = route.request().postDataJSON();
+      edits.push(payload);
+      saved = { ...saved, ...payload };
+      return route.fulfill({ json: { id: designId } });
+    });
+    const action = recordWorkflow("overnight-studio-photo-" + device + "-" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    const button = (name: string) => page.getByRole("button", { name, exact: true }).filter({ visible: true });
+    const dialog = (name: string) => page.getByRole("dialog", { name, exact: true });
+    if (device === "phone") await button("Graphic Design").click({ timeout: 10_000 });
+    const existing = page.getByRole("button", { name: /Synthetic photo edit Square/ }).filter({ visible: true });
+    await action(existing, "Open the synthetic photo as an editable local design", () => existing.click(), () =>
+      expect(page.locator('canvas[aria-label="Synthetic photo edit design preview"]')).toBeVisible());
+    const slider = (name: string) => page.getByRole("slider", { name, exact: true }).filter({ visible: true });
+    const adjustment = async (name: string) => {
+      const tab = button(name);
+      await action(tab, "Open the " + name.toLowerCase() + " adjustment", () => tab.click(), () => expect(slider(name)).toBeVisible());
+    };
+    if (device === "phone") {
+      const looks = button("Looks");
+      await action(looks, "Open photo looks on mobile", () => looks.click(), () => expect(dialog("Looks")).toBeVisible());
+      const clean = dialog("Looks").getByRole("button", { name: /^Clean(?: Clean)?$/ });
+      await action(clean, "Apply the manual Clean look to the synthetic photo", () => clean.click(), () =>
+        expect(clean).toBeVisible());
+      await dialog("Looks").getByRole("button", { name: "Close", exact: true }).click();
+    }
+    async function openAdjustments() {
+      if (device === "phone") await button("Adjust").click({ timeout: 10_000 });
+    }
+    async function closeAdjustments() {
+      if (device === "phone") await dialog("Adjust").getByRole("button", { name: "Close", exact: true }).click();
+    }
+    await openAdjustments();
+    await adjustment("Exposure");
+    const exposure = slider("Exposure");
+    await action(exposure, "Commit a keyboard exposure change", () => exposure.press("ArrowRight"), () =>
+      expect(exposure).toHaveAttribute("aria-valuenow", "1"));
+    const resetExposure = button("Reset Exposure");
+    await action(resetExposure, "Reset only the current exposure", () => resetExposure.click(), () =>
+      expect(exposure).toHaveAttribute("aria-valuenow", "0"));
+    await adjustment("Highlights");
+    const highlights = slider("Highlights");
+    await action(highlights, "Commit a highlights adjustment", () => highlights.press("ArrowLeft"), () =>
+      expect(highlights).toHaveAttribute("aria-valuenow", "-1"));
+    const reset = button("Reset photo");
+    await action(reset, "Reset all photo controls to neutral", () => reset.click(), () =>
+      expect(highlights).toHaveAttribute("aria-valuenow", "0"));
+    await adjustment("Brightness");
+    const brightness = slider("Brightness");
+    await expect(brightness).toHaveAttribute("aria-valuenow", "0");
+    await action(brightness, "Store a new brightness change on the synthetic photo", () => brightness.press("ArrowRight"), () =>
+      expect(brightness).toHaveAttribute("aria-valuenow", "1"));
+    await closeAdjustments();
+    if (device === "phone") {
+      const auto = button("Auto");
+      await action(auto, "Open manual preset options when image analysis is unavailable", () => auto.click(), () =>
+        expect(dialog("Auto").getByText(/AI image analysis is temporarily unavailable/)).toBeVisible());
+      const presetBrightness = dialog("Auto").getByRole("checkbox", { name: "Slight brightness", exact: true });
+      await expect(presetBrightness).toBeChecked();
+      await action(presetBrightness, "Keep the hand-edited brightness out of the manual presets", () => presetBrightness.uncheck(), () => expect(presetBrightness).not.toBeChecked());
+      const contrast = dialog("Auto").getByRole("checkbox", { name: "Gentle contrast", exact: true });
+      await contrast.uncheck();
+      await action(contrast, "Choose only the manual contrast preset", () => contrast.check(), () => expect(contrast).toBeChecked());
+      const apply = dialog("Auto").getByRole("button", { name: "Apply selected presets", exact: true });
+      await action(apply, "Apply the chosen preset without calling an AI provider", () => apply.click(), () => expect(contrast).toBeChecked());
+      await dialog("Auto").getByRole("button", { name: "Close", exact: true }).click();
+      await openAdjustments();
+      await adjustment("Contrast");
+      await expect(slider("Contrast")).toHaveAttribute("aria-valuenow", "5");
+      await closeAdjustments();
+      const crop = button("Crop");
+      await crop.click({ timeout: 10_000 });
+      const portrait = dialog("Crop").getByRole("button", { name: "4:5", exact: true });
+      await action(portrait, "Change the photo to the portrait crop", () => portrait.click(), () => expect(button("Done cropping")).toBeVisible());
+      const doneCropping = button("Done cropping");
+      await action(doneCropping, "Finish cropping and return to the canvas", () => doneCropping.click(), () => expect(doneCropping).toHaveCount(0));
+      await button("Done").click({ timeout: 10_000 });
+    }
+    const save = button(device === "phone" ? "Save editable design" : "Save design");
+    await action(save, "Save the confirmed edits in the existing synthetic design", () => save.click(), async () => {
+      await expect(page.getByText("Design saved.", { exact: true })).toBeVisible();
+      const expectedPhoto = { id: photo.id, brightness: 101, exposure: 0, highlights: 0,
+        contrast: device === "phone" ? 105 : 100,
+        ...(device === "phone" ? { height: 750, crop: expect.objectContaining({ width: expect.any(Number), height: expect.any(Number) }) } : {}) };
+      expect(edits).toEqual([expect.objectContaining({ document: expect.objectContaining({ elements: [expect.objectContaining(expectedPhoto)] }) })]);
+    }, designs);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " retries documenting a comparison without duplicating the competitor", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1440, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    const competitorId = "fixture-documented-competitor";
+    const competitorName = "Synthetic competitor studio";
+    const title = "Synthetic sourced comparison";
+    const competitorCalls: Record<string, unknown>[] = [];
+    const reportCalls: Record<string, unknown>[] = [];
+    const records: Record<string, unknown>[] = [];
+    const reports: Record<string, unknown>[] = [];
+    await page.route(origin + "/rest/v1/competitors**", async (route) => {
+      const request = route.request();
+      if (request.method() === "GET") return route.fulfill({ json: records });
+      if (request.method() === "POST") {
+        const payload = request.postDataJSON();
+        expect(payload.workspace_id).toBe(workspaceId);
+        competitorCalls.push(payload);
+        const id = competitorCalls.length === 1 ? competitorId : "duplicate-fixture-competitor";
+        records.push({ ...payload, id, created_at: "2026-12-01T12:00:00Z" });
+        return route.fulfill({ json: { id } });
+      }
+      expect(request.method()).toBe("PATCH");
+      const params = new URL(request.url()).searchParams;
+      expect(params.get("id")).toBe("eq." + competitorId);
+      expect(params.get("workspace_id")).toBe("eq." + workspaceId);
+      Object.assign(records[0], request.postDataJSON());
+      return route.fulfill({ status: 204 });
+    });
+    await page.route(origin + "/rest/v1/competitive_reports**", async (route) => {
+      const request = route.request();
+      if (request.method() === "GET") return route.fulfill({ json: reports });
+      const payload = request.postDataJSON();
+      reportCalls.push(payload);
+      if (reportCalls.length === 1) return route.fulfill({ status: 503, json: { message: "Synthetic report store unavailable" } });
+      expect(payload.workspace_id).toBe(workspaceId);
+      reports.push({ ...payload, id: "fixture-documented-comparison", created_at: "2026-12-08T12:00:00Z" });
+      return route.fulfill({ status: 201, json: [] });
+    });
+    const path = "/competitive-intelligence";
+    const action = recordWorkflow("overnight-competitive-manual-" + device + "-" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    const button = (name: string) => page.getByRole("button", { name, exact: true }).filter({ visible: true });
+    const manual = button("Add details manually");
+    await expect(manual).toBeVisible();
+    const name = page.getByLabel("Competitor name", { exact: true });
+    await action(manual, "Open the manual comparison without contacting a research provider", () => manual.click(), () => expect(name).toBeVisible());
+    const fields = [
+      ["Competitor name", competitorName],
+      ["Public website (optional)", "https://example.invalid/competitor"],
+      ["Observation links or public handles", "https://example.invalid/observations"],
+      ["Context and caveats", "Figures represent only this synthetic week."],
+      ["Report title", title],
+    ];
+    for (const [label, value] of fields) {
+      const field = page.getByLabel(label);
+      await expect(field).toBeVisible();
+      await action(field, "Set " + label.toLowerCase(), () => field.fill(value), () => expect(field).toHaveValue(value));
+    }
+    const save = button("Save documented report");
+    await expect(save).toBeDisabled();
+    const addMetric = button("Add metric");
+    const labels = page.getByLabel("Metric", { exact: true });
+    await action(addMetric, "Add a fourth metric to the synthetic report", () => addMetric.click(), () => expect(labels).toHaveCount(4));
+    const remove = button("Remove metric").last();
+    await action(remove, "Remove only the empty extra metric", () => remove.click(), () => expect(labels).toHaveCount(3));
+    const comparisons = [
+      { label: "Documented post cadence", ours: "12", theirs: "8", direction: "higher", unit: "posts", date: "2026-11-10" },
+      { label: "Documented response time", ours: "4", theirs: "6", direction: "lower", unit: "hours", date: "2026-11-12" },
+    ];
+    for (const [index, comparison] of comparisons.entries()) {
+      const your = page.getByLabel("Your value", { exact: true }).nth(index);
+      const their = page.getByLabel("Competitor", { exact: true }).nth(index);
+      const direction = page.getByRole("combobox", { name: "Better when", exact: true }).nth(index);
+      await action(labels.nth(index), "Name the measured quantity", () => labels.nth(index).fill(comparison.label), () => expect(labels.nth(index)).toHaveValue(comparison.label));
+      await action(your, "Record the workspace observation", () => your.fill(comparison.ours), () => expect(your).toHaveValue(comparison.ours));
+      await action(their, "Record the fictional competitor observation", () => their.fill(comparison.theirs), () => expect(their).toHaveValue(comparison.theirs));
+      const alternate = comparison.direction === "higher" ? "lower" : "higher";
+      await direction.selectOption(alternate);
+      await action(direction, "Set the matching scoring direction", () => direction.selectOption(comparison.direction),
+        () => expect(direction).toHaveValue(comparison.direction));
+      const unit = page.getByLabel("Unit", { exact: true }).nth(index);
+      if (device === "phone") {
+        const disclose = page.getByRole("button", { name: "Source, unit & date", exact: true }).first();
+        await action(disclose, "Reveal source and observed date fields for a metric", () => disclose.click(), () => expect(unit).toBeVisible());
+      }
+      const source = page.getByLabel("Source note", { exact: true }).nth(index);
+      const date = page.getByLabel("Observed", { exact: true }).nth(index);
+      await action(unit, "Record the unit of the comparison", () => unit.fill(comparison.unit), () => expect(unit).toHaveValue(comparison.unit));
+      await action(source, "Record the synthetic source caveat", () => source.fill("Synthetic fixture observation " + index), () => expect(source).toHaveValue("Synthetic fixture observation " + index));
+      await action(date, "Record the observation date", () => date.fill(comparison.date), () => expect(date).toHaveValue(comparison.date));
+    }
+    await expect(save).toBeEnabled();
+    await action(save, "Keep the filled comparison when the report save fails after creating its competitor", () => save.click(), async () => {
+      await expect(page.getByText("Competitor saved. The report couldn’t be saved. Try again to finish.", { exact: true })).toBeVisible();
+      expect(competitorCalls).toHaveLength(1);
+      expect(reportCalls).toHaveLength(1);
+      await expect(name).toHaveValue(competitorName);
+    }, "competitive_reports");
+    await action(save, "Retry against the already-created synthetic competitor", () => save.click(), async () => {
+      await expect(page.getByText("Manual comparison saved with its source notes.", { exact: true })).toBeVisible();
+      expect(competitorCalls).toHaveLength(1);
+      expect(reportCalls).toHaveLength(2);
+      expect(reports).toHaveLength(1);
+      expect(reportCalls[1]).toMatchObject({ competitor_id: competitorId, workspace_id: workspaceId, title, score: 60,
+        metrics: expect.arrayContaining(comparisons.map((x, i) => expect.objectContaining({ label: x.label, yourValue: Number(x.ours),
+          competitorValue: Number(x.theirs), unit: x.unit, direction: x.direction, observedAt: x.date, sourceNote: "Synthetic fixture observation " + i }))) });
+    }, "competitive_reports");
+    const open = button(title);
+    await action(open, "Read the saved report with its two sourced numerical comparisons", () => open.click(), async () => {
+      await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
+      await expect(page.getByText("Your value: 12 · Competitor: 8 posts", { exact: true })).toBeVisible();
+    });
+  });
+}
