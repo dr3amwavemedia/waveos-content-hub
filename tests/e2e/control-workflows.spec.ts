@@ -6031,3 +6031,354 @@ test.describe("isolated HTTPS Drive handoff", () => {
     });
   }
 });
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " retries the approval queue and attachments and resolves a fictional decision", async ({ page, baseURL }, info) => {
+    test.setTimeout(85_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const title = "Synthetic approval recovery item";
+    const other = "Second synthetic approval";
+    const today = "2026-12-08T12:00:00Z";
+    const list = [
+      { id: auditDraftId, title, status: "in_review", media_asset_ids: [auditVideoId], primary_caption: "Synthetic first review caption" },
+      { id: contentId, title: other, status: "in_review", media_asset_ids: [], primary_caption: "Synthetic second review caption" },
+    ].map((item) => ({ ...item, workspace_id: workspaceId, updated_at: today, created_at: today, metadata: {} }));
+    let available = false;
+    let mediaAvailable = false;
+    const decisions: Record<string, unknown>[] = [];
+    await page.route(origin + "/rest/v1/content_items**", async (route) => {
+      expect(route.request().method()).toBe("GET");
+      const filters = new URL(route.request().url()).searchParams;
+      if (filters.has("id")) return route.fulfill({ json: list.find((item) => "eq." + item.id === filters.get("id")) ?? null });
+      if (filters.has("status") && !available) return route.fulfill({ status: 400, json: { message: "Synthetic approval queue error" } });
+      const status = filters.get("status");
+      return route.fulfill({ json: status ? list.filter((item) => status.includes(item.status)) : list });
+    });
+    await page.route(origin + "/rest/v1/media_assets**", async (route) => {
+      const filters = new URL(route.request().url()).searchParams;
+      if (!filters.get("id")?.includes(auditVideoId)) return route.fallback();
+      if (!mediaAvailable) return route.fulfill({ status: 400, json: { message: "Synthetic approval attachment error" } });
+      return route.fulfill({ json: [{ id: auditVideoId, workspace_id: workspaceId, name: "Synthetic approval image",
+        mime_type: "image/png", size_bytes: 70, source_provider: "waveos",
+        source_web_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPqEAAAAASUVORK5CYII=" }] });
+    });
+    await page.route(origin + "/rest/v1/rpc/decide_content_approval", async (route) => {
+      const payload = route.request().postDataJSON();
+      decisions.push(payload);
+      if (decisions.length === 1) return route.fulfill({ status: 503, json: { message: "Synthetic decision save failed" } });
+      const selected = list.find((item) => item.id === payload._content_id)!;
+      expect(selected).toBeDefined();
+      selected.status = payload._decision;
+      return route.fulfill({ json: selected.status });
+    });
+    const path = "/approvals";
+    const action = recordWorkflow("overnight-approvals-recovery-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const button = (name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).filter({ visible: true });
+    const retry = button("Try again");
+    const first = button(/^Synthetic approval recovery item/);
+    const second = button(/^Second synthetic approval/);
+    const queue = page.getByRole("heading", { name: "Approval queue", exact: true });
+    await expect(page.getByRole("alert").filter({ hasText: "The approval queue couldn’t load." })).toBeVisible({ timeout: 18_000 });
+    await action(retry, "Reload the same approval queue after a synthetic read error", async () => {
+      available = true;
+      await retry.click();
+    }, async () => {
+      await expect(first).toBeVisible();
+      await expect(second).toBeVisible();
+    }, "content_items");
+    const heading = page.getByRole("heading", { name: title, exact: true });
+    await action(first, "Open the selected review and focus its heading", () => first.click(), () => expect(heading).toBeFocused());
+    const attachRetry = button("Attachments couldn’t load. Try again");
+    await expect(attachRetry).toBeVisible({ timeout: 18_000 });
+    await action(attachRetry, "Retry only the failed fixture attachment query", async () => {
+      mediaAvailable = true;
+      await attachRetry.click();
+    }, () => expect(page.getByRole("img", { name: "Synthetic approval image", exact: true })).toBeVisible(), "media_assets");
+    if (device === "phone") {
+      const back = button("Back to approvals");
+      await action(back, "Return focus to the mobile queue without losing its records", () => back.click(), async () => {
+        await expect(queue).toBeFocused();
+        await expect(first).toBeVisible();
+        await expect(heading).toHaveCount(0);
+      });
+      await first.click();
+    }
+    const open = page.getByRole("link", { name: "Open in editor", exact: true });
+    await action(open, "Open the same scoped post in its editor", () => open.click(), async () => {
+      await expect(page).toHaveURL((url) => url.pathname === "/create" && url.searchParams.get("id") === auditDraftId);
+      await expect(page.getByRole("textbox", { name: "Caption", exact: true })).toHaveValue("Synthetic first review caption");
+    });
+    await page.goto(path);
+    await first.click();
+    const note = page.getByRole("textbox", { name: "Decision note (optional)", exact: true });
+    const revise = button("Request changes");
+    await action(note, "Keep a fictional note with the approval decision", () => note.fill("Replace the synthetic closing line."), () => expect(note).toHaveValue("Replace the synthetic closing line."));
+    await action(revise, "Keep the selected item and note after an isolated save failure", () => revise.click(), async () => {
+      await expect(page.getByText("The decision couldn’t be saved. Try again.", { exact: true })).toBeVisible();
+      await expect(note).toHaveValue("Replace the synthetic closing line.");
+      expect(list[0].status).toBe("in_review");
+    }, "decide_content_approval");
+    await action(revise, "Request changes with the same selected post and exact note", () => revise.click(), async () => {
+      await expect(page.getByText("Changes requested", { exact: true }).filter({ visible: true }).last()).toBeVisible();
+      expect(decisions).toEqual(Array(2).fill({ _content_id: auditDraftId, _decision: "changes_requested", _note: "Replace the synthetic closing line." }));
+      expect(list[0].status).toBe("changes_requested");
+    }, "decide_content_approval");
+    if (device === "phone") await button("Back to approvals").click();
+    await second.click();
+    const reject = button("Reject");
+    await action(reject, "Reject only the second fictional post without publishing", () => reject.click(), async () => {
+      await expect(second).toHaveCount(0);
+      expect(list[1].status).toBe("rejected");
+    }, "decide_content_approval");
+    const all = button("All posts");
+    await action(all, "Show the rejected record in All posts without returning it to pending", () => all.click(), () => expect(second).toBeVisible());
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " rechecks duplicate Feed and Story destinations before a simulated publish", async ({ page, baseURL }, info) => {
+    test.setTimeout(75_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const duplicateUrl = "https://example.invalid/fictional-story";
+    const decisionCalls: Record<string, unknown>[] = [];
+    const publishCalls: Record<string, unknown>[] = [];
+    await isolate(page, baseURL!, async (route) => {
+      const raw = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+      if (!Buffer.from(raw, "base64url").toString("utf8").includes("publishContentItem_createServerFn_handler")) return false;
+      const { data } = fromJSON(route.request().postDataJSON());
+      publishCalls.push(data);
+      const result = data.allowDuplicate
+        ? { success: 1, failed: 1, pending: 0 }
+        : { success: 0, failed: 0, pending: 0, duplicateGuard: [{
+            existingAttemptId: "synthetic-prior-publish",
+            platform: "instagram",
+            requestKey: "fixture:story",
+            postUrl: duplicateUrl,
+            attemptedAt: "2026-12-08T12:00:00Z",
+          }] };
+      await route.fulfill({ json: { result } });
+      return true;
+    });
+    await useFixture(page, "owner", { controlAuditRecords: true, mediaDraft: true, videoSource: "/waveos-icon-192.png" });
+    await page.route(origin + "/rest/v1/rpc/submit_content_for_approval", async (route) => {
+      decisionCalls.push(route.request().postDataJSON());
+      await route.fulfill({ json: "approved" });
+    });
+    await page.context().route(duplicateUrl, (route) => route.fulfill({ contentType: "text/html", body: "<h1>Previously published fictional story</h1>" }));
+    const path = "/create?id=" + auditDraftId;
+    const action = recordWorkflow("overnight-publish-duplicates-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const story = page.getByRole("checkbox", { name: /Also publish to Story/ });
+    await expect(story).toBeEnabled();
+    await action(story, "Include an additional Story destination in the fictional post", () => story.check(), () => expect(story).toBeChecked());
+    const now = page.getByRole("button", { name: "Post now", exact: true }).filter({ visible: true });
+    const duplicate = page.getByRole("dialog", { name: "This was already published", exact: true });
+    async function initialConfirmation() {
+      page.once("dialog", async (confirmation) => {
+        expect(confirmation.message()).toContain("Instagram Story");
+        expect(confirmation.message()).toContain("Publish right now?");
+        await confirmation.accept();
+      });
+      await now.click();
+    }
+    await action(now, "Stop both destinations at the duplicate check after confirmation", initialConfirmation, async () => {
+      await expect(duplicate).toBeVisible();
+      await expect(duplicate.getByText("Instagram Story", { exact: true })).toBeVisible();
+      expect(publishCalls).toEqual([{ contentId: auditDraftId, expectedPlatforms: ["instagram"], expectedAlsoStory: true, allowDuplicate: false }]);
+    }, "publishContentItem");
+    const existing = duplicate.getByRole("link", { name: "Open existing post", exact: true });
+    await action(existing, "Inspect the previously recorded fictional Story without another publish", async () => {
+      const [popup] = await Promise.all([page.waitForEvent("popup"), existing.click()]);
+      await expect(popup.getByRole("heading", { name: "Previously published fictional story", exact: true })).toBeVisible();
+      await popup.close();
+    }, () => expect(duplicate).toBeVisible());
+    const cancel = duplicate.getByRole("button", { name: "Don't publish", exact: true });
+    await action(cancel, "Dismiss the duplicate and leave both destinations unsent", () => cancel.click(), async () => {
+      await expect(duplicate).toHaveCount(0);
+      expect(publishCalls).toHaveLength(1);
+      await expect(story).toBeChecked();
+    });
+    await initialConfirmation();
+    await expect(duplicate).toBeVisible();
+    const publish = duplicate.getByRole("button", { name: "Publish another copy", exact: true });
+    await action(publish, "Override the duplicate guard only for the same two simulated destinations", () => publish.click(), async () => {
+      await expect(page).toHaveURL((url) => url.pathname === "/social" && url.searchParams.get("view") === "posts");
+      await expect(page.getByText(/Published to 1, 1 failed/)).toBeVisible();
+      expect(publishCalls).toEqual([
+        { contentId: auditDraftId, expectedPlatforms: ["instagram"], expectedAlsoStory: true, allowDuplicate: false },
+        { contentId: auditDraftId, expectedPlatforms: ["instagram"], expectedAlsoStory: true, allowDuplicate: false },
+        { contentId: auditDraftId, expectedPlatforms: ["instagram"], expectedAlsoStory: true, allowDuplicate: true },
+      ]);
+      expect(decisionCalls).toEqual(Array(2).fill({ _content_id: auditDraftId, _requested_action: "publish_now" }));
+    }, "publishContentItem");
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " creates a synthetic wedding client and issues a second-account invite", async ({ page, baseURL }, info) => {
+    test.setTimeout(80_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const brand = "Synthetic wedding studio";
+    const email = "synthetic-wedding@example.invalid";
+    const token = "synthetic-invite-token";
+    const calls: { _workspace_id: string; _workspace: Record<string, unknown>; _contact: Record<string, unknown>; _match_id: null }[] = [];
+    const invites: unknown[] = [];
+    const messages: unknown[] = [];
+    let created: Record<string, unknown> | null = null;
+    await page.route(origin + "/rest/v1/rpc/create_client_with_crm", async (route) => {
+      const payload = route.request().postDataJSON();
+      calls.push(payload);
+      created = { ...payload._workspace, id: payload._workspace_id, created_at: "2026-12-08T12:00:00Z",
+        data_source: "client_data", status: "active", client_work_active: true };
+      await route.fulfill({ json: { id: payload._workspace_id, name: brand, crm: "created" } });
+    });
+    await page.route(origin + "/rest/v1/rpc/create_invite", async (route) => {
+      invites.push(route.request().postDataJSON());
+      await route.fulfill({ json: [{ invite_id: "synthetic-wedding-invite", raw_token: token }] });
+    });
+    await page.route(origin + "/functions/v1/transactional-email", async (route) => {
+      messages.push(route.request().postDataJSON());
+      await route.fulfill({ json: { configured: false, sent: 0 } });
+    });
+    await page.route(origin + "/rest/v1/workspaces**", async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      if (created && route.request().method() === "GET" && params.get("select")?.includes("wedding_display_name")) {
+        await route.fulfill({ json: [created] });
+      } else await route.fallback();
+    });
+    const path = "/clients";
+    const action = recordWorkflow("overnight-client-intake-invite-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    await page.getByRole("button", { name: "New client", exact: true }).click();
+    const form = page.getByRole("dialog", { name: "Onboard a new client", exact: true });
+    const send = form.getByRole("button", { name: "Create & send invite", exact: true });
+    await expect(send).toBeDisabled();
+    await form.getByLabel("Client / brand name", { exact: true }).fill(brand);
+    await form.getByLabel("Contact first name", { exact: true }).fill("Sample");
+    await form.getByLabel("Contact last name", { exact: true }).fill("Partner");
+    await form.getByLabel("Phone", { exact: true }).fill("+12025550139");
+    const slug = form.getByLabel("URL slug (optional)", { exact: true });
+    await action(slug, "Set an explicit slug to normalize on save", () => slug.fill("Synthetic-Wedding_Workspace"), () => expect(slug).toHaveValue("Synthetic-Wedding_Workspace"));
+    const tier = form.getByRole("combobox", { name: "Access tier", exact: true });
+    const display = form.getByLabel("Couple / client display name", { exact: true });
+    await action(tier, "Reveal the wedding tier details for the new fixture", () => tier.selectOption("wedding_client"), () => expect(display).toBeVisible());
+    await display.fill("Synthetic Partners");
+    const theme = form.getByRole("combobox", { name: "Wedding theme", exact: true });
+    await action(theme, "Choose the gold fixture palette", () => theme.selectOption("gold"), () => expect(theme).toHaveValue("gold"));
+    await action(theme, "Choose the olive fixture palette", () => theme.selectOption("olive"), () => expect(theme).toHaveValue("olive"));
+    await action(theme, "Set gold as the saved preference", () => theme.selectOption("gold"), () => expect(theme).toHaveValue("gold"));
+    const expires = form.getByLabel("Access expires (optional)", { exact: true });
+    await action(expires, "Set the synthetic workspace access expiry", () => expires.fill("2027-06-12"), () => expect(expires).toHaveValue("2027-06-12"));
+    const contact = form.getByPlaceholder("owner@acmecoffee.com");
+    await action(contact, "Prevent an invite to a malformed email", () => contact.fill("bad-email"), () => expect(send).toBeDisabled());
+    await action(contact, "Accept the reserved synthetic contact email", () => contact.fill(email), () => expect(send).toBeEnabled());
+    const details = form.locator("summary").filter({ hasText: "CRM details" });
+    const services = form.getByLabel("Interested services", { exact: true });
+    await action(details, "Reveal supplemental CRM intake fields", () => details.click(), () => expect(services).toBeVisible());
+    await action(services, "Keep both synthetic services in the CRM intake", () => services.fill("Photography, Video"), () => expect(services).toHaveValue("Photography, Video"));
+    const lead = form.getByLabel("Lead source", { exact: true });
+    await action(lead, "Set the fictional lead source", () => lead.fill("Synthetic referral"), () => expect(lead).toHaveValue("Synthetic referral"));
+    const value = form.getByLabel("Estimated value ($)", { exact: true });
+    await action(value, "Enter the estimated value for the synthetic lead", () => value.fill("4321.50"), () => expect(value).toHaveValue("4321.50"));
+    const priority = form.getByRole("combobox", { name: "Priority", exact: true });
+    for (const option of ["low", "normal", "high", "urgent"]) {
+      await action(priority, "Set the fixture lead priority to " + option, () => priority.selectOption(option), () => expect(priority).toHaveValue(option));
+    }
+    const admin = form.getByRole("switch", { name: "Invite as Client Admin", exact: true });
+    await action(admin, "Invite with second-account access for the synthetic contact", () => admin.click(), () => expect(admin).not.toBeChecked());
+    const result = page.getByRole("dialog", { name: "Invite ready", exact: true });
+    await action(send, "Create the CRM record and return a private synthetic invitation", () => send.click(), async () => {
+      const link = new URL("/accept-invite?token=" + token, baseURL).href;
+      await expect(result.getByRole("textbox")).toHaveValue(link);
+      await expect(result.getByText(email, { exact: true })).toBeVisible();
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ _match_id: null, _workspace: { name: brand, slug: "synthetic-wedding-workspace",
+        access_tier: "wedding_client", wedding_display_name: "Synthetic Partners", wedding_theme: "gold", access_expires_at: "2027-06-12T00:00:00.000Z" },
+        _contact: { first: "Sample", last: "Partner", email, phone: "+12025550139", services: ["Photography", "Video"],
+          lead_source: "Synthetic referral", priority: "urgent", value_cents: 432150 } });
+      expect(invites).toEqual([{ _email: email, _workspace_id: calls[0]._workspace_id, _workspace_role: "editor", _app_role: "client_viewer", _expires_days: 14 }]);
+      expect(messages).toEqual([{ type: "invite", inviteId: "synthetic-wedding-invite", url: link }]);
+    }, "create_client_with_crm");
+    await result.getByRole("button", { name: "Done", exact: true }).click();
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Open " + brand + " profile", exact: true })).toHaveCount(1);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " opens separate synthetic production, campaign and strategy Calendar items", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true, currentCalendar: true });
+    const now = new Date();
+    const month = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0");
+    const productionTitle = "Synthetic assigned production";
+    const plannedTitle = "Synthetic planned campaign post";
+    const strategyTitle = "Synthetic strategy release";
+    const planned = { id: auditDraftId, workspace_id: workspaceId, title: plannedTitle, status: "draft",
+      primary_caption: "Fixture campaign calendar caption", media_asset_ids: [], scheduled_at: null,
+      created_at: month + "-02T15:30:00Z", updated_at: month + "-02T15:30:00Z",
+      metadata: { source: "campaign_manager", platform: "instagram", plannedDate: month + "-08", plannedTime: "13:15" } };
+    await page.route(origin + "/rest/v1/production_projects**", async (route) => {
+      const request = route.request();
+      if (new URL(request.url()).searchParams.get("select") !== "id,title,scheduled_at,location,status") return route.fallback();
+      expect(request.method()).toBe("GET");
+      expect(new URL(request.url()).searchParams.get("workspace_id")).toBe("eq." + workspaceId);
+      await route.fulfill({ json: [{
+        id: "synthetic-assigned-production", title: productionTitle, scheduled_at: month + "-08T21:30:00Z",
+        location: "Fictional studio B", status: "crew_assigned",
+      }] });
+    });
+    await page.route(origin + "/rest/v1/content_items**", async (route) => {
+      const request = route.request();
+      const query = new URL(request.url()).searchParams;
+      if (query.get("id") === "eq." + auditDraftId) return route.fulfill({ json: planned });
+      if (query.get("workspace_id") === "eq." + workspaceId && request.method() === "GET") return route.fulfill({ json: [planned] });
+      return route.fallback();
+    });
+    const strategyReads: string[] = [];
+    await page.route(origin + "/rest/v1/social_strategy_items**", async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      expect(route.request().method()).toBe("GET");
+      expect(params.get("workspace_id")).toBe("eq." + workspaceId);
+      strategyReads.push(params.get("start_date") ?? "");
+      await route.fulfill({ json: [{ id: "synthetic-calendar-strategy", workspace_id: workspaceId, title: strategyTitle,
+        details: "Synthetic strategy outline", status: "planned", item_kind: "launch", priority: "normal",
+        start_date: month + "-08", end_date: null, platforms: ["instagram"], created_at: month + "-03T15:30:00Z" }] });
+    });
+    const path = "/calendar";
+    const action = recordWorkflow("overnight-calendar-events-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const production = page.getByRole("button", { name: new RegExp(productionTitle) }).filter({ visible: true });
+    const detail = page.getByRole("dialog", { name: "Assigned production details", exact: true });
+    await action(production, "Open assigned production without opening a social post", () => production.click(), async () => {
+      await expect(detail.getByRole("heading", { name: productionTitle, exact: true })).toBeVisible();
+      await expect(detail.getByText("Location: Fictional studio B", { exact: true })).toBeVisible();
+      await expect(detail.getByText("Status: crew assigned", { exact: true })).toBeVisible();
+      await expect(detail.getByText("Timezone: America/New_York", { exact: true })).toBeVisible();
+    });
+    const close = detail.getByRole("button", { name: "Close", exact: true });
+    await action(close, "Close production details and remain in Calendar", () => close.click(), () => expect(detail).toHaveCount(0));
+    await production.click();
+    const closeIcon = detail.getByRole("button", { name: "Close details", exact: true });
+    await action(closeIcon, "Dismiss the same production details with the close button", () => closeIcon.click(), () => expect(detail).toHaveCount(0));
+    const strategy = page.getByRole("button", { name: new RegExp(strategyTitle) }).filter({ visible: true });
+    await action(strategy, "Open the monthly strategy board for the clicked Calendar idea", () => strategy.click(), async () => {
+      await expect(page.getByRole("heading", { name: "Ideas & strategy", exact: true })).toBeVisible();
+      await expect(page.getByRole("article").getByText(strategyTitle, { exact: true })).toBeVisible();
+      expect(strategyReads).toContainEqual(expect.stringContaining("lte." + month));
+    });
+    await page.getByRole("button", { name: "Calendar", exact: true }).click();
+    const draft = page.getByRole("link", { name: new RegExp(plannedTitle) }).filter({ visible: true });
+    await action(draft, "Open the planned draft without scheduling it", () => draft.click(), async () => {
+      await expect(page).toHaveURL((url) => url.pathname === "/create" && url.searchParams.get("id") === auditDraftId);
+      await expect(page.getByRole("textbox", { name: "Caption", exact: true })).toHaveValue(planned.primary_caption);
+    });
+  });
+}
