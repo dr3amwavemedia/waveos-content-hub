@@ -57,6 +57,7 @@ function VisionBoardEditor() {
   const [publicToken, setPublicToken] = useState<string | null>(null);
   const [status, setStatus] = useState<"draft" | "published">("draft");
   const [saving, setSaving] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const storageKey = `waveos.vision-board.v2.${user?.userId ?? "loading"}.${routeBoardId}`;
   const loaded = loadedStorageKey === storageKey;
 
@@ -235,13 +236,25 @@ function VisionBoardEditor() {
       toast.error("Publish the vision board before sharing it.");
       return;
     }
+    if (sharing) return;
+    setSharing(true);
     const url = boardUrl();
-    if (navigator.share) {
-      await navigator.share({ title: projectName, text: `${projectName} storyboard`, url });
-      return;
+    try {
+      if (navigator.share) {
+        try {
+          await navigator.share({ title: projectName, text: `${projectName} storyboard`, url });
+          return;
+        } catch (error) {
+          if (error instanceof DOMException && error.name === "AbortError") return;
+        }
+      }
+      await navigator.clipboard.writeText(url);
+      toast.success("Published link copied");
+    } catch {
+      toast.error("Sharing is unavailable. Open the published link to copy it.");
+    } finally {
+      setSharing(false);
     }
-    await navigator.clipboard.writeText(url);
-    toast.success("Published link copied");
   }
 
   return (
@@ -294,7 +307,7 @@ function VisionBoardEditor() {
               <Send className="h-4 w-4" />
               Publish
             </button>
-            <button type="button" onClick={shareBoard} disabled={!publicToken || status !== "published"} className="inline-flex items-center gap-2 rounded-full border border-primary/40 bg-primary/10 px-4 py-2.5 text-sm font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-40">
+            <button type="button" onClick={shareBoard} disabled={sharing || !publicToken || status !== "published"} className="inline-flex items-center gap-2 rounded-full border border-primary/40 bg-primary/10 px-4 py-2.5 text-sm font-semibold text-primary disabled:cursor-not-allowed disabled:opacity-40">
               <Share2 className="h-4 w-4" />
               Share
             </button>
@@ -352,7 +365,7 @@ function VisionBoardEditor() {
             <Send className="h-4 w-4" />
             Publish link
           </button>
-          <button type="button" onClick={shareBoard} disabled={!publicToken || status !== "published"} className="inline-flex items-center gap-2 rounded-full border border-primary/40 bg-primary/10 px-4 py-2.5 text-sm font-semibold text-primary disabled:opacity-40">
+          <button type="button" onClick={shareBoard} disabled={sharing || !publicToken || status !== "published"} className="inline-flex items-center gap-2 rounded-full border border-primary/40 bg-primary/10 px-4 py-2.5 text-sm font-semibold text-primary disabled:opacity-40">
             <Share2 className="h-4 w-4" />
             Share
           </button>

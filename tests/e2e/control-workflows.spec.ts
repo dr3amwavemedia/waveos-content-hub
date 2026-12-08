@@ -5,7 +5,7 @@ import { unavailableAnalyticsSource } from "../../src/lib/analytics-transparency
 import { buildSocialPerformance } from "../../src/lib/social-performance";
 import type { SocialMetricObservation } from "../../src/lib/social-metrics-contract";
 import { auditAccountName, auditDraftId, auditLiveAccount, auditLiveKey, auditVideoId, liveLibraryFixture } from "./support/control-records";
-import { contentId, origin, postTitle, projectId, routedInvoiceId, workspaceId, useFixture } from "./support/waveos-fixture";
+import { contentId, origin, postTitle, projectId, routedInvoiceId, userId, workspaceId, useFixture } from "./support/waveos-fixture";
 
 test.skip(process.env.WAVEOS_FIXTURE !== "1" || process.env.WAVEOS_CONTROL_AUDIT !== "1", "requires the marked loopback fixture");
 test.use({ serviceWorkers: "block" });
@@ -8797,4 +8797,208 @@ for (const device of ["desktop", "phone"] as const) {
     await action(method, "Expand analysis limitations separately from the action plan", () => method.click(), () =>
       expect(page.getByText(limitation, { exact: true })).toBeVisible());
   });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Crew " + device + " publishes and shares the same isolated storyboard through both controls", async ({ page, baseURL }, info) => {
+    test.setTimeout(75_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-crew", { controlAuditRecords: true });
+    const boardId = "00000000-0000-4000-8000-000000000203";
+    const token = "fictional-board-sharing-token";
+    const name = "Fictional production storyboard";
+    const url = new URL("/storyboard/" + token, baseURL).href;
+    const resource = "/rest/v1/production_vision_boards";
+    const scene = { id: "fictional-scene", sceneNumber: "1", sceneTitle: "Synthetic workshop setup",
+      description: "Fictional first scene", location: "Demo studio", image: null, shotDescription: "A wide shot" };
+    let board: Record<string, unknown> = { id: boardId, project_name: name, pages: [scene], status: "draft",
+      public_token: token, published_at: null, updated_at: "2026-12-08T12:00:00Z" };
+    const writes: Record<string, unknown>[] = [];
+    await page.route(origin + resource + "**", async (route) => {
+      const request = route.request();
+      const id = new URL(request.url()).searchParams.get("id");
+      if (request.method() === "GET") return route.fulfill({ json: id ? board : [board] });
+      expect(request.method()).toBe("PATCH");
+      expect(id).toBe("eq." + boardId);
+      const patch = request.postDataJSON();
+      writes.push(patch);
+      if (writes.length === 1) return route.fulfill({ status: 503, json: { message: "Synthetic publish unavailable" } });
+      board = { ...board, ...patch };
+      return route.fulfill({ json: { id: boardId, public_token: token, status: board.status } });
+    });
+    const readBoard = "/rest/v1/rpc/get_public_vision_board";
+    const reads: unknown[] = [];
+    await page.context().route(origin + readBoard, async (route) => {
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "POST, OPTIONS" };
+      if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      const body = route.request().postDataJSON();
+      reads.push(body);
+      const { project_name, pages, published_at } = board;
+      await route.fulfill({ headers, json: board.status === "published" && body._public_token === token ? [{ project_name, pages, published_at }] : [] });
+    });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "share", { configurable: true, value: async (value: object) => {
+        const root = document.documentElement;
+        root.dataset.auditBoardShared = JSON.stringify(value);
+        if (root.dataset.shareMode === "cancel") throw new DOMException("Fixture native cancellation", "AbortError");
+        if (root.dataset.shareMode === "denied") throw new DOMException("Fixture native share denied", "NotAllowedError");
+      } });
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (value: string) => {
+        const root = document.documentElement;
+        if (root.dataset.clipboardMode === "denied") throw new DOMException("Fixture clipboard denied", "NotAllowedError");
+        root.dataset.auditBoardClipboard = value;
+      } } });
+    });
+    const path = "/vision-board/" + boardId;
+    const library = recordWorkflow("overnight-vision-board-links-" + device + "-" + info.project.name, "staff-crew", device, "/vision-board");
+    await page.goto("/vision-board");
+    const edit = page.getByRole("link", { name: "Edit board", exact: true });
+    await expect(page.getByRole("button", { name: "View board unavailable until published", exact: true })).toBeDisabled();
+    await library(edit, "Reopen this draft from the production storyboard library", () => edit.click(), () =>
+      expect(page).toHaveURL(path));
+    const action = recordWorkflow("overnight-vision-board-sharing-" + device + "-" + info.project.name, "staff-crew", device, path);
+    const publish = page.getByRole("button", { name: "Publish", exact: true });
+    const footerPublish = page.getByRole("button", { name: "Publish link", exact: true });
+    const shares = page.getByRole("button", { name: "Share", exact: true });
+    const publicLink = page.getByRole("link", { name: url, exact: true });
+    await expect(shares.first()).toBeDisabled();
+    await expect(shares.last()).toBeDisabled();
+    await action(publish, "Keep the draft private when the isolated publish write fails", () => publish.click(), async () => {
+      await expect(page.getByText("Synthetic publish unavailable", { exact: true })).toBeVisible();
+      await expect(publicLink).toHaveCount(0);
+      await expect(shares.first()).toBeDisabled();
+      expect(board.status).toBe("draft");
+    }, resource);
+    await action(footerPublish, "Publish one existing board and enable both sharing controls", () => footerPublish.click(), async () => {
+      await expect(publicLink).toHaveAttribute("href", url);
+      await expect(shares.first()).toBeEnabled();
+      await expect(shares.last()).toBeEnabled();
+      expect(writes.at(-1)).toMatchObject({ project_name: name, status: "published", published_at: expect.any(String), pages: [scene] });
+    }, resource);
+    const root = page.locator("html");
+    await root.evaluate((node: HTMLElement) => { node.dataset.shareMode = "cancel"; });
+    await action(shares.first(), "Handle cancellation without copying or changing the published board", () => shares.first().click(), async () => {
+      await expect(root).toHaveAttribute("data-audit-board-shared", JSON.stringify({ title: name, text: name + " storyboard", url }));
+      await expect(shares.first()).toBeEnabled();
+      await expect(root).not.toHaveAttribute("data-audit-board-clipboard", url);
+      expect(writes).toHaveLength(2);
+    });
+    await root.evaluate((node: HTMLElement) => { node.dataset.shareMode = "denied"; });
+    await action(shares.last(), "Copy the same published link if the simulated native share fails", () => shares.last().click(), async () => {
+      await expect(root).toHaveAttribute("data-audit-board-clipboard", url);
+      await expect(page.getByText("Published link copied", { exact: true })).toBeVisible();
+      expect(writes).toHaveLength(2);
+    });
+    await root.evaluate((node: HTMLElement) => { node.dataset.clipboardMode = "denied"; });
+    await action(shares.first(), "Keep the exact link usable when both sharing and clipboard fail", () => shares.first().click(), async () => {
+      await expect(page.getByText("Sharing is unavailable. Open the published link to copy it.", { exact: true })).toBeVisible();
+      await expect(publicLink).toHaveAttribute("href", url);
+      await expect(shares.first()).toBeEnabled();
+    });
+    const open = async (link: Locator) => {
+      const priorReadCount = reads.length;
+      const [tab] = await Promise.all([page.waitForEvent("popup"), link.click()]);
+      await expect(tab).toHaveURL(url);
+      await expect(tab.getByRole("heading", { name, exact: true })).toBeVisible();
+      await expect(tab.getByRole("heading", { name: scene.sceneTitle, exact: true })).toBeVisible();
+      await expect(tab.getByRole("button", { name: "Save draft", exact: true })).toHaveCount(0);
+      const linkReads = reads.slice(priorReadCount);
+      expect(linkReads.length).toBeGreaterThan(0);
+      expect(linkReads.every((value) => JSON.stringify(value) === JSON.stringify({ _public_token: token }))).toBe(true);
+      await tab.close();
+    };
+    await action(publicLink, "Open the matching read-only storyboard from its editor", () => open(publicLink), () =>
+      expect(page).toHaveURL(path), readBoard);
+    await page.goto("/vision-board");
+    const view = page.getByRole("link", { name: "View " + name + " published board", exact: true });
+    await library(view, "Open the same storyboard from the library’s published control", () => open(view), async () => {
+      expect(writes).toHaveLength(2);
+    }, readBoard);
+  });
+}
+
+for (const role of ["owner", "client"] as const) {
+  for (const device of ["desktop", "phone"] as const) {
+    test(role + " " + device + " saves a scoped approval comment after fixture read and write failures", async ({ page, baseURL }, info) => {
+      test.setTimeout(72_000);
+      await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+      await isolate(page, baseURL!);
+      await useFixture(page, role, { controlAuditRecords: true });
+      const firstTitle = "Fictional approval with comments";
+      const secondTitle = "Fictional approval with no comments";
+      const today = "2026-12-08T14:00:00Z";
+      const content = [[contentId, firstTitle], [auditDraftId, secondTitle]].map(([id, title]) => ({
+        id, title, workspace_id: workspaceId, status: "in_review", primary_caption: "Synthetic approval content",
+        created_at: today, updated_at: today, media_asset_ids: [], metadata: {},
+      }));
+      await page.route(origin + "/rest/v1/content_items**", async (route) => {
+        expect(route.request().method()).toBe("GET");
+        await route.fulfill({ json: content });
+      });
+      const resource = "/rest/v1/comments";
+      const existing = "Fictional reviewer asked for a tighter crop.";
+      const draft = "Use the close-up in the synthetic example.";
+      let readable = false;
+      const writes: Record<string, unknown>[] = [];
+      const comments = [{ content_item_id: contentId, author_id: userId, workspace_id: workspaceId, id: "fictional-comment-previous",
+        body: existing, created_at: today }];
+      await page.route(origin + resource + "**", async (route) => {
+        const request = route.request();
+        if (request.method() === "GET") {
+          const id = new URL(request.url()).searchParams.get("content_item_id");
+          if (id === "eq." + contentId && !readable) return route.fulfill({ status: 400, json: { message: "Synthetic comments unavailable" } });
+          return route.fulfill({ json: comments.filter((comment) => "eq." + comment.content_item_id === id) });
+        }
+        expect(request.method()).toBe("POST");
+        const payload = request.postDataJSON();
+        writes.push(payload);
+        if (writes.length === 1) return route.fulfill({ status: 503, json: { message: "Synthetic comment write failed" } });
+        comments.push({ ...payload, id: "fictional-comment-retry", created_at: today });
+        return route.fulfill({ status: 201 });
+      });
+      const path = "/approvals";
+      const action = recordWorkflow("overnight-approval-comment-" + role + "-" + device + "-" + info.project.name, role, device, path);
+      await page.goto(path);
+      const card = (title: string) => page.getByRole("button", { name: new RegExp("^" + title) });
+      await card(firstTitle).click();
+      const retry = page.getByRole("button", { name: "Comments couldn’t load. Try again", exact: true });
+      await expect(retry).toBeVisible({ timeout: 18_000 });
+      await action(retry, "Retry loading the scoped comments without changing the selected approval", async () => {
+        readable = true;
+        await retry.click();
+      }, async () => {
+        await expect(page.getByText(existing, { exact: true })).toBeVisible();
+        await expect(page.getByRole("heading", { name: firstTitle, exact: true })).toBeVisible();
+      }, resource);
+      const input = page.getByRole("textbox", { name: "Add a comment", exact: true });
+      const post = page.getByRole("button", { name: "Post", exact: true });
+      await input.fill("   ");
+      await expect(post).toBeDisabled();
+      await action(input, "Keep the typed comment after the first isolated write fails", async () => {
+        await input.fill(" " + draft + " ");
+        await input.press("Enter");
+      }, async () => {
+        await expect(page.getByText("The comment couldn’t be posted. Try again.", { exact: true })).toBeVisible();
+        await expect(input).toHaveValue(" " + draft + " ");
+        await expect(post).toBeEnabled();
+        expect(comments).toHaveLength(1);
+      }, resource);
+      await action(post, "Save one trimmed comment on the original approval and clear its input", () => post.click(), async () => {
+        await expect(page.getByText(draft, { exact: true })).toBeVisible();
+        await expect(input).toHaveValue("");
+        await expect(post).toBeDisabled();
+        expect(writes).toEqual(Array(2).fill({ content_item_id: contentId, workspace_id: workspaceId, author_id: userId, body: draft }));
+        expect(comments).toHaveLength(2);
+      }, resource);
+      const back = page.getByRole("button", { name: "Back to approvals", exact: true });
+      if (device === "phone") await back.click();
+      await card(secondTitle).click();
+      await expect(page.getByText("No comments yet.", { exact: true })).toBeVisible();
+      await expect(page.getByText(draft, { exact: true })).toHaveCount(0);
+      await page.reload();
+      await card(firstTitle).click();
+      await expect(page.getByText(draft, { exact: true })).toHaveCount(1);
+    });
+  }
 }
