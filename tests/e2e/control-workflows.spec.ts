@@ -9837,3 +9837,102 @@ for (const device of ["desktop", "phone"] as const) {
     }, hook);
   });
 }
+
+for (const surface of ["client-profile", "settings"] as const) {
+  for (const device of ["desktop", "phone"] as const) {
+    test("Owner " + device + " retries " + surface + " branding without uploading the same logo again", async ({ page, baseURL }, info) => {
+      test.setTimeout(62_000);
+      page.setDefaultTimeout(12_000);
+      await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+      await isolate(page, baseURL!);
+      await useFixture(page, "owner", { controlAuditRecords: true });
+      const resource = "/rest/v1/workspace_branding";
+      const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPqEAAAAASUVORK5CYII=", "base64");
+      const original = "#4DB8FF";
+      const proposed = "#E8B86D";
+      let row = { workspace_id: workspaceId, logo_path: null, accent_color: original };
+      const writes: Record<string, unknown>[] = [];
+      const uploaded: string[] = [];
+      const signed: string[] = [];
+      await page.route(origin + resource + "**", async (route) => {
+        const request = route.request();
+        if (request.method() === "GET") {
+          expect(new URL(request.url()).searchParams.get("workspace_id")).toBe("eq." + workspaceId);
+          return route.fulfill({ json: row });
+        }
+        expect(request.method()).toBe("POST");
+        const body = request.postDataJSON();
+        writes.push(body);
+        if (writes.length === 1) return route.fulfill({ status: 503, json: { message: "Synthetic brand metadata unavailable" } });
+        row = body;
+        return route.fulfill({ status: 201 });
+      });
+      const storage = "/storage/v1/object";
+      await page.route(origin + storage + "/**", async (route) => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname;
+        const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "POST, GET, OPTIONS" };
+        if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+        if (path.startsWith(storage + "/sign/workspace-branding/")) {
+          if (request.method() === "GET") return route.fulfill({ headers, contentType: "image/png", body: image });
+          const key = path.slice((storage + "/sign/workspace-branding/").length);
+          expect(key).toBe(row.logo_path);
+          expect(request.postDataJSON()).toEqual({ expiresIn: 3600 });
+          signed.push(key);
+          return route.fulfill({ headers, json: { signedURL: path.slice("/storage/v1".length) + "?token=fixture-only" } });
+        }
+        expect(request.method()).toBe("POST");
+        const key = path.slice((storage + "/workspace-branding/").length);
+        expect(key).toMatch(new RegExp("^" + workspaceId + "/logo-.*\\.png$"));
+        expect(request.headers()["x-upsert"]).toBe("false");
+        uploaded.push(key);
+        return route.fulfill({ headers, json: { Key: "workspace-branding/" + key } });
+      });
+      const path = surface === "settings" ? "/settings" : "/clients?client=" + workspaceId;
+      const action = recordWorkflow("overnight-logo-retry-" + surface + "-" + device + "-" + info.project.name, "owner", device, path);
+      await page.goto(path);
+      const enter = async () => {
+        if (surface === "client-profile") {
+          await page.getByRole("button", { name: /^branding$/i }).click();
+        }
+      };
+      await enter();
+      const field = page.getByRole("textbox", { name: "Brand accent hex value", exact: true });
+      const logo = page.getByRole("img", { name: "Fixture client logo preview", exact: true });
+      const section = surface === "settings" ? page.locator("section").filter({ has: field }) : page.getByRole("dialog");
+      const file = section.locator('input[type="file"][accept="image/png,image/jpeg,image/webp"]');
+      const save = page.getByRole("button", { name: surface === "settings" ? "Save workspace style" : "Save client branding", exact: true });
+      await expect(field).toHaveValue(original);
+      await expect(save).toBeEnabled();
+      const swatch = page.getByRole("button", { name: "Use " + proposed, exact: true });
+      await action(swatch, "Set the selected water glow and leave storage untouched", () => swatch.click(), async () => {
+        await expect(field).toHaveValue(proposed);
+        expect(writes).toHaveLength(0);
+      });
+      await action(file, "Preview a synthetic PNG logo locally", () =>
+        file.setInputFiles({ name: "fictional-logo.png", mimeType: "image/png", buffer: image }), async () => {
+        await expect(logo).toHaveAttribute("src", /^blob:/);
+        expect(uploaded).toHaveLength(0);
+      });
+      await action(save, "Show the private brand preview and preserve its upload after a metadata failure", () => save.click(), async () => {
+        await expect(page.getByText("Synthetic brand metadata unavailable", { exact: true })).toBeVisible();
+        await expect(logo).toHaveAttribute("src", /^blob:/);
+        await expect(field).toHaveValue(proposed);
+        expect(uploaded).toHaveLength(1);
+        expect(row).toEqual({ workspace_id: workspaceId, logo_path: null, accent_color: original });
+      }, resource);
+      await action(save, "Retry branding with the first uploaded file and keep a signed preview", () => save.click(), async () => {
+        await expect(logo).toHaveAttribute("src", /token=fixture-only$/);
+        expect(uploaded).toHaveLength(1);
+        expect(writes).toEqual(Array(2).fill({ workspace_id: workspaceId, accent_color: proposed, logo_path: uploaded[0] }));
+        expect(signed).toContain(uploaded[0]);
+      }, resource);
+      await page.reload();
+      await enter();
+      await expect(field).toHaveValue(proposed);
+      await expect(logo).toHaveAttribute("src", /token=fixture-only$/);
+      await expect.poll(() => logo.evaluate((node: HTMLImageElement) => node.complete && node.naturalWidth > 0)).toBe(true);
+      expect(uploaded).toHaveLength(1);
+    });
+  }
+}

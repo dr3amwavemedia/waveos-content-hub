@@ -1,59 +1,10 @@
-import { useEffect, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Image, Loader2, Palette, Upload } from "lucide-react";
-import { toast } from "sonner";
-
-import { supabase } from "@/integrations/supabase/client";
-import { DEFAULT_WORKSPACE_ACCENT, useWorkspaceBranding, workspaceBrandingError, workspacePalette } from "@/hooks/use-workspace-branding";
-
-const db = supabase as unknown as {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  from: (table: string) => any;
-};
+import { useWorkspaceBrandingEditor } from "@/hooks/use-workspace-branding";
 
 export function ClientBrandingEditor({ workspaceId, workspaceName }: { workspaceId: string; workspaceName: string }) {
-  const qc = useQueryClient();
-  const branding = useWorkspaceBranding(workspaceId);
-  const [accentColor, setAccentColor] = useState(DEFAULT_WORKSPACE_ACCENT);
-  const [pendingLogo, setPendingLogo] = useState<File | null>(null);
+  const { branding, accentColor, setAccentColor, pendingLogo, setPendingLogo, save, previewUrl, palette } =
+    useWorkspaceBrandingEditor(workspaceId, `${workspaceName} branding updated.`);
 
-  useEffect(() => {
-    setAccentColor(branding.data?.accentColor ?? DEFAULT_WORKSPACE_ACCENT);
-    setPendingLogo(null);
-  }, [branding.data?.accentColor, workspaceId]);
-
-  const save = useMutation({
-    mutationFn: async () => {
-      if (!/^#[0-9a-f]{6}$/i.test(accentColor)) throw new Error("Choose a valid brand color.");
-      let logoPath = branding.data?.logoPath ?? null;
-      if (pendingLogo) {
-        if (!/^image\/(png|jpeg|webp)$/.test(pendingLogo.type)) throw new Error("Use a PNG, JPG, or WebP logo.");
-        if (pendingLogo.size > 5 * 1024 * 1024) throw new Error("Logo must be smaller than 5 MB.");
-        const extension = pendingLogo.name.split(".").pop()?.toLowerCase() || "png";
-        logoPath = `${workspaceId}/logo-${crypto.randomUUID()}.${extension}`;
-        const { error } = await supabase.storage.from("workspace-branding").upload(logoPath, pendingLogo, {
-          contentType: pendingLogo.type,
-          upsert: false,
-        });
-        if (error) throw error;
-      }
-      const { error } = await db.from("workspace_branding").upsert({
-        workspace_id: workspaceId,
-        logo_path: logoPath,
-        accent_color: accentColor.toUpperCase(),
-      });
-      if (error) throw error;
-    },
-    onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ["workspace-branding", workspaceId] });
-      setPendingLogo(null);
-      toast.success(`${workspaceName} branding updated.`);
-    },
-    onError: (error) => toast.error(workspaceBrandingError(error)),
-  });
-
-  const previewUrl = pendingLogo ? URL.createObjectURL(pendingLogo) : branding.data?.logoUrl;
-  const palette = workspacePalette(accentColor);
   return (
     <div className="space-y-5">
       <div className="rounded-xl border border-primary/20 bg-primary/5 p-4">
@@ -75,7 +26,7 @@ export function ClientBrandingEditor({ workspaceId, workspaceName }: { workspace
             <span className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-border bg-elevated px-4 py-3 text-sm font-medium text-foreground hover:border-primary/40">
               <Upload className="h-4 w-4 text-primary" /> {pendingLogo ? pendingLogo.name : branding.data?.logoPath ? "Replace logo" : "Upload logo"}
             </span>
-            <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" onChange={(event) => setPendingLogo(event.target.files?.[0] ?? null)} />
+            <input type="file" disabled={save.isPending} accept="image/png,image/jpeg,image/webp" className="sr-only" onChange={(event) => setPendingLogo(event.target.files?.[0] ?? null)} />
           </label>
           <label className="space-y-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Water glow color</span>

@@ -1,5 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
-import type { CSSProperties } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { toast } from "sonner";
 
 import { supabase } from "@/integrations/supabase/client";
 
@@ -114,6 +115,74 @@ export function useWorkspaceBranding(workspaceId: string | undefined) {
       };
     },
   });
+}
+
+export function useWorkspaceBrandingEditor(workspaceId: string, successMessage: string) {
+  const qc = useQueryClient();
+  const branding = useWorkspaceBranding(workspaceId);
+  const [accentColor, setAccentColor] = useState(DEFAULT_WORKSPACE_ACCENT);
+  const [pendingLogo, setPendingLogo] = useState<File | null>(null);
+  const [localPreview, setLocalPreview] = useState<string | null>(null);
+  const uploadedLogo = useRef<{ workspaceId: string; file: File; path: string } | null>(null);
+
+  useEffect(() => {
+    setAccentColor(branding.data?.accentColor ?? DEFAULT_WORKSPACE_ACCENT);
+    setPendingLogo(null);
+  }, [branding.data?.accentColor, workspaceId]);
+
+  useEffect(() => {
+    if (!pendingLogo) {
+      setLocalPreview(null);
+      return;
+    }
+    const preview = URL.createObjectURL(pendingLogo);
+    setLocalPreview(preview);
+    return () => URL.revokeObjectURL(preview);
+  }, [pendingLogo]);
+
+  const save = useMutation({
+    mutationFn: async () => {
+      if (!/^#[0-9a-f]{6}$/i.test(accentColor)) throw new Error("Choose a valid brand color.");
+      let logoPath = branding.data?.logoPath ?? null;
+      if (pendingLogo) {
+        if (!/^image\/(png|jpeg|webp)$/.test(pendingLogo.type))
+          throw new Error("Use a PNG, JPG, or WebP logo.");
+        if (pendingLogo.size > 5 * 1024 * 1024) throw new Error("Logo must be smaller than 5 MB.");
+
+        const previous = uploadedLogo.current;
+        if (previous?.workspaceId === workspaceId && previous.file === pendingLogo) {
+          logoPath = previous.path;
+        } else {
+          const extension = pendingLogo.name.split(".").pop()?.toLowerCase() || "png";
+          logoPath = `${workspaceId}/logo-${crypto.randomUUID()}.${extension}`;
+          const { error } = await supabase.storage
+            .from("workspace-branding")
+            .upload(logoPath, pendingLogo, { contentType: pendingLogo.type, upsert: false });
+          if (error) throw error;
+          uploadedLogo.current = { workspaceId, file: pendingLogo, path: logoPath };
+        }
+      }
+      const { error } = await db.from("workspace_branding").upsert({
+        workspace_id: workspaceId,
+        logo_path: logoPath,
+        accent_color: accentColor.toUpperCase(),
+      });
+      if (error) throw error;
+    },
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["workspace-branding", workspaceId] });
+      uploadedLogo.current = null;
+      setPendingLogo(null);
+      toast.success(successMessage);
+    },
+    onError: (error) => toast.error(workspaceBrandingError(error)),
+  });
+
+  return {
+    branding, accentColor, setAccentColor, pendingLogo, setPendingLogo, save,
+    previewUrl: localPreview ?? branding.data?.logoUrl,
+    palette: workspacePalette(accentColor),
+  };
 }
 
 export function workspaceThemeStyle(accentColor: string | undefined) {

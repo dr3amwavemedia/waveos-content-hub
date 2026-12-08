@@ -28,12 +28,7 @@ import {
   startGoogleDriveFullConnection,
   type ExternalMediaProvider,
 } from "@/hooks/use-external-media";
-import {
-  DEFAULT_WORKSPACE_ACCENT,
-  useWorkspaceBranding,
-  workspaceBrandingError,
-  workspacePalette,
-} from "@/hooks/use-workspace-branding";
+import { useWorkspaceBrandingEditor } from "@/hooks/use-workspace-branding";
 import {
   disconnectFrameioService,
   getFrameioServiceStatus,
@@ -1030,48 +1025,8 @@ function WorkspaceBrandingEditor({
   workspaceId: string;
   workspaceName: string;
 }) {
-  const qc = useQueryClient();
-  const branding = useWorkspaceBranding(workspaceId);
-  const [accentColor, setAccentColor] = useState(DEFAULT_WORKSPACE_ACCENT);
-  const [pendingLogo, setPendingLogo] = useState<File | null>(null);
-
-  useEffect(() => {
-    setAccentColor(branding.data?.accentColor ?? DEFAULT_WORKSPACE_ACCENT);
-    setPendingLogo(null);
-  }, [branding.data?.accentColor, workspaceId]);
-
-  const save = useMutation({
-    mutationFn: async () => {
-      if (!/^#[0-9a-f]{6}$/i.test(accentColor)) throw new Error("Choose a valid brand color.");
-      let logoPath = branding.data?.logoPath ?? null;
-      if (pendingLogo) {
-        if (!/^image\/(png|jpeg|webp)$/.test(pendingLogo.type))
-          throw new Error("Use a PNG, JPG, or WebP logo.");
-        if (pendingLogo.size > 5 * 1024 * 1024) throw new Error("Logo must be smaller than 5 MB.");
-        const extension = pendingLogo.name.split(".").pop()?.toLowerCase() || "png";
-        logoPath = `${workspaceId}/logo-${crypto.randomUUID()}.${extension}`;
-        const { error: uploadError } = await supabase.storage
-          .from("workspace-branding")
-          .upload(logoPath, pendingLogo, { contentType: pendingLogo.type, upsert: false });
-        if (uploadError) throw uploadError;
-      }
-      const { error } = await db.from("workspace_branding").upsert({
-        workspace_id: workspaceId,
-        logo_path: logoPath,
-        accent_color: accentColor.toUpperCase(),
-      });
-      if (error) throw error;
-    },
-    onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ["workspace-branding", workspaceId] });
-      setPendingLogo(null);
-      toast.success("Workspace branding updated.");
-    },
-    onError: (error) => toast.error(workspaceBrandingError(error)),
-  });
-
-  const previewUrl = pendingLogo ? URL.createObjectURL(pendingLogo) : branding.data?.logoUrl;
-  const palette = workspacePalette(accentColor);
+  const { branding, accentColor, setAccentColor, pendingLogo, setPendingLogo, save, previewUrl, palette } =
+    useWorkspaceBrandingEditor(workspaceId, "Workspace branding updated.");
 
   return (
     <section className="surface-card overflow-hidden">
@@ -1115,6 +1070,7 @@ function WorkspaceBrandingEditor({
             </span>
             <input
               type="file"
+              disabled={save.isPending}
               accept="image/png,image/jpeg,image/webp"
               className="sr-only"
               onChange={(event) => setPendingLogo(event.target.files?.[0] ?? null)}
