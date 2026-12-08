@@ -5647,3 +5647,387 @@ for (const device of ["desktop", "phone"] as const) {
     await expect(page.getByRole("textbox", { name: "Instagram caption", exact: true })).toHaveValue(manual);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  for (const role of ["owner", "staff-media", "client"] as const) {
+    test(role + " " + device + " follows the role-scoped My Agent shortcuts", async ({ page, baseURL }, info) => {
+      test.setTimeout(95_000);
+      await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+      await isolate(page, baseURL!, async (route) => {
+        const raw = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+        const handler = Buffer.from(raw, "base64url").toString("utf8");
+        if (!["getAgentConversation", "syncAgentConversation"].some((name) => handler.includes(name + "_createServerFn_handler"))) return false;
+        await route.fulfill({ json: { result: { threadId: null, cloudAvailable: false, messages: [] } } });
+        return true;
+      });
+      await useFixture(page, role, { controlAuditRecords: true });
+      const home = "/my-agent";
+      const action = recordWorkflow("overnight-agent-shortcuts-" + role + "-" + device + "-" + info.project.name, role, device, home);
+      const composer = page.getByPlaceholder("Message My Agent…");
+      const send = page.getByRole("button", { name: "Send message", exact: true });
+      const operation = "Open client projects";
+      const byIntent = new Map([
+        [operation, "Workspace Operations"],
+        ["Open the posting calendar", "Schedule & Publish Review"],
+        ["Browse media files", "Media"],
+      ]);
+      async function panelFor(intent: string) {
+        await page.goto(home);
+        const title = byIntent.get(intent)!;
+        const panel = page.locator("section").filter({ has: page.getByText(title, { exact: true }) }).last();
+        await expect(composer).toBeVisible();
+        await composer.fill(intent);
+        await expect(send).toBeEnabled();
+        await action(send, "Open the " + title + " panel through the conversation composer", () => send.click(), async () => {
+          await expect(panel).toBeVisible();
+          await expect(composer).toHaveValue("");
+          await expect(page.getByRole("article").getByText(intent, { exact: true }).last()).toBeVisible();
+        });
+        return panel;
+      }
+      async function follow(intent: string, label: string, expected: string) {
+        const panel = await panelFor(intent);
+        const shortcut = panel.getByRole("button", { name: label, exact: true });
+        await expect(shortcut).toBeEnabled();
+        const headings: Record<string, string> = {
+          "/clients": "Clients", "/projects": "Projects", "/my-projects": "Your Projects", "/deliveries": "Your Content",
+          "/content": "Content library", "/creative-studio": "Creative Studio", "/video-maker": "Video Maker",
+          "/calendar": "Calendar & strategy", "/approvals": "Approvals",
+        };
+        await action(shortcut, "Open the " + label + " destination for " + role, () => shortcut.click(), async () => {
+          await expect(page).toHaveURL((url) => url.pathname === expected);
+          await expect(page.getByRole("heading", { name: headings[expected], exact: true, level: 1 })).toBeVisible();
+        });
+      }
+      if (role === "owner") {
+        await follow(operation, "Clients, invoices & contracts", "/clients");
+        await follow(operation, "Projects", "/projects");
+      } else if (role === "client") {
+        const panel = await panelFor(operation);
+        await expect(panel.getByRole("button", { name: "Clients, invoices & contracts", exact: true })).toHaveCount(0);
+        await follow(operation, "Projects", "/my-projects");
+        await follow(operation, "Deliveries & Frame.io", "/deliveries");
+      } else {
+        await follow("Browse media files", "Browse library", "/content");
+        await follow("Browse media files", "Graphic", "/creative-studio");
+        await follow("Browse media files", "Video", "/video-maker");
+        await follow("Open the posting calendar", "Review drafts", "/content");
+        await follow("Open the posting calendar", "Open calendar", "/calendar");
+        await follow("Open the posting calendar", "Approvals", "/approvals");
+        const panel = await panelFor("Open the posting calendar");
+        const create = panel.getByRole("button", { name: "Create next post", exact: true });
+        await action(create, "Start a draft without scheduling or publishing", () => create.click(), () =>
+          expect(page.getByPlaceholder(/Example: Announce our new service/)).toBeVisible());
+      }
+    });
+  }
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " edits the linked posts for the selected synthetic campaign", async ({ page, baseURL }, info) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1440, height: 852 });
+    const selectedId = "00000000-0000-4000-8000-000000000043";
+    const secondaryId = "00000000-0000-4000-8000-000000000044";
+    const selectedName = "Synthetic campaign with two posts";
+    const secondaryName = "Other synthetic campaign";
+    const secondPost = "Synthetic story post";
+    const firstPost = "Synthetic lead post";
+    const manual = "Synthetic manual edit stays with this story.";
+    const generated = "Generated fixture caption for the lead post.";
+    const platformGenerated = "Generated fixture caption tailored to Instagram.";
+    const today = "2026-12-08T12:00:00Z";
+    const campaign = { id: selectedId, workspace_id: workspaceId, name: selectedName, goal: "leads", start_date: "2026-12-01", end_date: "2026-12-21",
+      platforms: ["instagram", "facebook"], max_posts: 2, posting_hours: ["09:00", "15:00"], excluded_days: [],
+      approval_required: true, optimization_mode: "approval_required", status: "draft", created_at: today };
+    const knownContent = [
+      { id: auditDraftId, title: firstPost, status: "draft", primary_caption: "", metadata: { source: "campaign_manager", campaignPlanId: selectedId, platform: "instagram", contentFormat: "feed", campaignBrief: "Fixture feed brief" } },
+      { id: contentId, title: secondPost, status: "draft", primary_caption: "Previously saved story caption", metadata: { source: "campaign_manager", campaignPlanId: selectedId, platform: "facebook", contentFormat: "story", campaignBrief: "Fixture Story brief" } },
+    ].map((value) => ({ ...value, workspace_id: workspaceId, media_asset_ids: [], scheduled_at: null, created_at: today, updated_at: today }));
+    const calls: Record<string, unknown>[] = [];
+    const variants: Record<string, unknown>[] = [];
+    await isolate(page, baseURL!, async (route) => {
+      const raw = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+      if (!Buffer.from(raw, "base64url").toString("utf8").includes("waveAssist_createServerFn_handler")) return false;
+      const { data } = fromJSON(route.request().postDataJSON());
+      calls.push(data);
+      await route.fulfill({ json: { result: { primaryCaption: generated, variants: [{ platform: "instagram", caption: platformGenerated }] } } });
+      return true;
+    });
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    await page.route(origin + "/rest/v1/campaign_plans**", async (route) => {
+      expect(route.request().method()).toBe("GET");
+      expect(new URL(route.request().url()).searchParams.get("workspace_id")).toBe("eq." + workspaceId);
+      return route.fulfill({ json: [campaign, { ...campaign, id: secondaryId, name: secondaryName }] });
+    });
+    await page.route(origin + "/rest/v1/content_items**", async (route) => {
+      const request = route.request();
+      const params = new URL(request.url()).searchParams;
+      if (request.method() === "PATCH") {
+        const item = knownContent.find((row) => params.get("id") === "eq." + row.id);
+        expect(item).toBeDefined();
+        expect(params.get("workspace_id")).toBe("eq." + workspaceId);
+        Object.assign(item!, request.postDataJSON());
+        return route.fulfill({ status: 204 });
+      }
+      const id = params.get("id");
+      if (id) return route.fulfill({ json: knownContent.find((row) => id === "eq." + row.id) ?? null });
+      return route.fulfill({ json: knownContent });
+    });
+    await page.route(origin + "/rest/v1/post_variants**", async (route) => {
+      const request = route.request();
+      const params = new URL(request.url()).searchParams;
+      if (request.method() === "POST") {
+        const data = request.postDataJSON();
+        variants.push({ ...data, id: "fixture-campaign-variant-" + data.platform });
+        return route.fulfill({ status: 201, json: [] });
+      }
+      if (request.method() === "PATCH") {
+        const variant = variants.find((row) => params.get("id") === "eq." + row.id);
+        expect(variant).toBeDefined();
+        Object.assign(variant!, request.postDataJSON());
+        return route.fulfill({ status: 204 });
+      }
+      return route.fulfill({ json: variants.filter((row) => params.get("content_item_id") === "eq." + row.content_item_id) });
+    });
+    const path = "/campaigns";
+    const action = recordWorkflow("overnight-campaign-command-" + device + "-" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    const command = page.locator("#campaign-command-detail").filter({ visible: true });
+    const card = (title: string) => command.locator("article").filter({ hasText: title });
+    const area = (title: string) => card(title).getByPlaceholder("Generate a Brand Voice caption or write one here…");
+    const bulk = command.getByRole("button", { name: "Generate missing captions", exact: true });
+    const second = page.getByRole("button", { name: /^Other synthetic campaign\b/ }).filter({ visible: true });
+    await expect(area(firstPost)).toBeVisible();
+    await action(second, "Select a different fictional campaign without showing the previous campaign posts", () => second.click(), async () => {
+      await expect(command.getByText(secondaryName, { exact: true })).toBeVisible();
+      await expect(area(firstPost)).toHaveCount(0);
+      await expect(bulk).toBeDisabled();
+    });
+    const select = page.getByRole("button", { name: /^Synthetic campaign with two posts\b/ }).filter({ visible: true });
+    await action(select, "Return to the selected campaign and display only its two linked drafts", () => select.click(), async () => {
+      await expect(area(firstPost)).toHaveValue("");
+      await expect(area(secondPost)).toHaveValue("Previously saved story caption");
+    });
+    await action(bulk, "Generate a caption only for the missing linked draft", () => bulk.click(), async () => {
+      await expect(area(firstPost)).toHaveValue(generated);
+      await expect(area(secondPost)).toHaveValue("Previously saved story caption");
+      await expect(bulk).toBeDisabled();
+      expect(calls).toEqual([expect.objectContaining({ workspaceId, platforms: ["instagram"], mode: "caption_suite" })]);
+      expect(variants).toEqual([expect.objectContaining({ workspace_id: workspaceId, content_item_id: auditDraftId,
+        platform: "instagram", enabled: true, caption: platformGenerated })]);
+    }, "waveAssist");
+    const storyCaption = area(secondPost);
+    await action(storyCaption, "Edit only the second post’s caption", () => storyCaption.fill(manual), () => expect(storyCaption).toHaveValue(manual));
+    const save = card(secondPost).getByRole("button", { name: "Save caption", exact: true });
+    await action(save, "Save the manual caption and recover its planned Story variant", () => save.click(), async () => {
+      await expect(page.getByText("Campaign caption saved.", { exact: true })).toBeVisible();
+      await expect(save).toBeDisabled();
+      expect(knownContent[0]).toMatchObject({ status: "draft", primary_caption: generated });
+      expect(knownContent[1]).toMatchObject({ status: "draft", primary_caption: manual, metadata: { captionState: "ready_for_review" } });
+      expect(variants[1]).toMatchObject({ platform: "facebook", caption: manual, platform_options: { contentType: "story" }, content_item_id: contentId });
+    }, "post_variants");
+    const open = card(secondPost).getByRole("link", { name: "Open full post", exact: true });
+    await action(open, "Open only the linked Story draft in the full editor", () => open.click(), async () => {
+      await expect(page).toHaveURL((url) => url.pathname === "/create" && url.searchParams.get("id") === contentId);
+      await expect(page.getByRole("textbox", { name: "Caption", exact: true })).toHaveValue(manual);
+    });
+    await page.goto(path);
+    await expect(area(secondPost)).toHaveValue(manual);
+    const resume = command.getByRole("button", { name: "Continue building", exact: true });
+    await action(resume, "Resume the stored campaign as a manual plan", () => resume.click(), async () => {
+      if (device === "phone") await expect(page.getByText(/Continuing from “Synthetic campaign with two posts”/)).toBeVisible();
+      else await expect(page.getByLabel("Campaign name", { exact: true })).toHaveValue(selectedName);
+    });
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Subscriber " + device + " confirms and reverses synthetic billing cancellation", async ({ page, baseURL }, info) => {
+    test.setTimeout(70_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const portal = "https://example.invalid/fixture-billing-portal";
+    const invoice = "https://example.invalid/fixture-subscription-invoice";
+    const changes: Record<string, unknown>[] = [];
+    const billingRequests: Record<string, unknown>[] = [];
+    let scheduled = false;
+    await isolate(page, baseURL!, async (route) => {
+      const raw = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+      const handler = Buffer.from(raw, "base64url").toString("utf8");
+      if (handler.includes("getSocialSubscription_createServerFn_handler")) {
+        await route.fulfill({ json: { result: {
+          subscription: { plan: "full", status: "active", account_limit: 6, stripe_customer_id: "synthetic-stripe-customer",
+            entitlement_source: "stripe", internal_test_access: false, cancel_at_period_end: scheduled, current_period_end: "2027-12-31T12:00:00Z" },
+          plans: { full: { name: "Current" } }, connectedAccounts: 2, invoices: [
+            { stripe_invoice_id: "synthetic-stripe-invoice", invoice_number: "SYNTHETIC-2026-12", amount_paid_cents: 6999,
+              currency: "usd", created_at: "2026-12-01T12:00:00Z", status: "paid", hosted_invoice_url: invoice },
+          ],
+        } } });
+        return true;
+      }
+      if (handler.includes("createSocialBillingPortal_createServerFn_handler")) {
+        const { data } = fromJSON(route.request().postDataJSON());
+        billingRequests.push(data);
+        await route.fulfill({ json: { result: { url: portal } } });
+        return true;
+      }
+      if (!handler.includes("updateSocialSubscriptionCancellation_createServerFn_handler")) return false;
+      const { data } = fromJSON(route.request().postDataJSON());
+      changes.push(data);
+      if (changes.length === 1) {
+        await route.fulfill({ status: 503, body: "Synthetic cancellation update unavailable" });
+        return true;
+      }
+      scheduled = data.cancelAtPeriodEnd;
+      await route.fulfill({ json: { result: { cancelAtPeriodEnd: scheduled } } });
+      return true;
+    });
+    await useFixture(page, "subscriber", { controlAuditRecords: true });
+    await page.context().route(invoice, (route) => route.fulfill({ contentType: "text/html", body: "<h1>Isolated subscription invoice</h1>" }));
+    await page.context().route(portal, (route) => route.fulfill({ contentType: "text/html", body: "<h1>Isolated billing portal</h1>" }));
+    const path = "/settings";
+    const action = recordWorkflow("overnight-billing-lifecycle-" + device + "-" + info.project.name, "subscriber", device, path);
+    await page.goto(path);
+    const billing = page.locator("section").filter({ has: page.getByRole("heading", { name: "Plan and billing", exact: true }) });
+    const button = (name: string) => billing.getByRole("button", { name, exact: true });
+    const cancel = button("Cancel at period end");
+    const keep = button("Keep subscription");
+    const confirm = button("Schedule cancellation");
+    const resume = button("Keep subscription active");
+    const refresh = async (expected: boolean) => {
+      await expect(expected ? resume : cancel).toBeVisible();
+      expect(scheduled).toBe(expected);
+    };
+    await expect(billing.getByText("Current · 2/6 accounts", { exact: true })).toBeVisible();
+    await action(cancel, "Review a future cancellation without queuing a request", () => cancel.click(), async () => {
+      await expect(confirm).toBeVisible();
+      expect(changes).toHaveLength(0);
+    });
+    await action(keep, "Close confirmation with the synthetic subscription active", () => keep.click(), async () => {
+      await expect(confirm).toHaveCount(0);
+      expect(changes).toHaveLength(0);
+      await refresh(false);
+    });
+    await cancel.click();
+    await action(confirm, "Keep confirmation available after the mock billing service rejects the update", () => confirm.click(), async () => {
+      await expect.poll(() => changes.length).toBe(1);
+      await expect(confirm).toBeEnabled();
+      await refresh(false);
+    }, "updateSocialSubscriptionCancellation");
+    await action(confirm, "Schedule cancellation on the isolated active subscription only", () => confirm.click(), async () => {
+      await refresh(true);
+      expect(changes).toEqual(Array(2).fill({ workspaceId, cancelAtPeriodEnd: true }));
+    }, "updateSocialSubscriptionCancellation");
+    await page.reload();
+    await refresh(true);
+    await action(resume, "Reverse the scheduled cancellation and retain access", () => resume.click(), async () => {
+      await refresh(false);
+      expect(changes[2]).toEqual({ workspaceId, cancelAtPeriodEnd: false });
+    }, "updateSocialSubscriptionCancellation");
+    await page.reload();
+    await refresh(false);
+    const history = billing.locator("summary").filter({ hasText: "Billing history" });
+    const view = billing.getByRole("link", { name: "View invoice", exact: true });
+    await action(history, "Open only the synthetic subscription billing history", () => history.click(), () => expect(view).toHaveAttribute("href", invoice));
+    await action(view, "Open the fictional provider invoice destination in an isolated tab", async () => {
+      const [popup] = await Promise.all([page.waitForEvent("popup"), view.click()]);
+      await expect(popup.getByRole("heading", { name: "Isolated subscription invoice", exact: true })).toBeVisible();
+      await popup.close();
+    }, () => expect(view).toBeVisible());
+    const manage = button("Manage payment method in Stripe");
+    await action(manage, "Follow only the isolated billing portal location", () => manage.click(), async () => {
+      await expect(page).toHaveURL(portal);
+      await expect(page.getByRole("heading", { name: "Isolated billing portal", exact: true })).toBeVisible();
+      expect(billingRequests).toEqual([{ workspaceId }]);
+    }, "createSocialBillingPortal");
+  });
+}
+
+test.describe("isolated HTTPS Drive handoff", () => {
+  test.use({ ignoreHTTPSErrors: true });
+  for (const mode of ["standalone", "browser"] as const) {
+    test("Media Manager phone preserves the same draft through the " + mode + " Drive handoff", async ({ page, baseURL }, info) => {
+      test.skip(process.env.WAVEOS_DRIVE_HTTPS !== "1", "requires the isolated HTTPS loopback fixture");
+      test.setTimeout(60_000);
+      expect(new URL(baseURL!).protocol).toBe("https:");
+      await page.setViewportSize({ width: 393, height: 852 });
+      await isolate(page, baseURL!);
+      await useFixture(page, "staff-media", { controlAuditRecords: true, mediaDraft: true });
+      await page.addInitScript(({ standalone }) => {
+        Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1" });
+        Object.defineProperty(navigator, "standalone", { configurable: true, value: standalone });
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+          writeText: async (value: string) => { document.documentElement.dataset.auditDriveClipboard = value; },
+        } });
+      }, { standalone: mode === "standalone" });
+      const newCaption = "Synthetic saved work before opening Drive";
+      const path = "/create?id=" + auditDraftId;
+      let saved = { id: auditDraftId, workspace_id: workspaceId, status: "draft", title: "Synthetic Drive draft",
+        primary_caption: "Old synthetic caption", media_asset_ids: [], metadata: {}, scheduled_at: null,
+        created_at: "2026-12-08T12:00:00Z", updated_at: "2026-12-08T12:00:00Z" };
+      const writes: Record<string, unknown>[] = [];
+      const driveRequests: Record<string, unknown>[] = [];
+      await page.route(origin + "/rest/v1/content_items**", async (route) => {
+        const req = route.request();
+        if (req.method() === "PATCH") {
+          expect(new URL(req.url()).searchParams.get("id")).toBe("eq." + auditDraftId);
+          const payload = req.postDataJSON();
+          writes.push(payload);
+          saved = { ...saved, ...payload };
+        }
+        return route.fulfill({ json: saved });
+      });
+      await page.route(new URL("/api/external-media/google_drive", baseURL).href, async (route) => {
+        const payload = route.request().postDataJSON();
+        driveRequests.push(payload);
+        if (payload.action === "mobile_picker") {
+          expect(payload).toEqual({ workspaceId, action: "mobile_picker", returnPath: path });
+          return route.fulfill({ status: 503, json: { error: "oauth_state_failed" } });
+        }
+        return route.fulfill({ json: { configured: true, connected: true, reconnectRequired: false,
+          accessMode: "selected_files", account: null } });
+      });
+      const action = recordWorkflow("overnight-drive-" + mode + "-" + info.project.name, "staff-media", "phone", path);
+      await page.goto(path);
+      const caption = page.getByRole("textbox", { name: "Caption", exact: true });
+      await expect(caption).toHaveValue(saved.primary_caption);
+      await action(caption, "Enter the fictional caption that must survive Drive handoff", () => caption.fill(newCaption), () => expect(caption).toHaveValue(newCaption));
+      const picker = page.getByRole("dialog", { name: "Pick from library", exact: true });
+      const add = page.getByRole("button", { name: "Add media", exact: true });
+      await action(add, "Open the media picker with the same editable draft", () => add.click(), () => expect(picker).toBeVisible());
+      const drive = picker.getByRole("button", { name: "Google Drive", exact: true });
+      const openInSafari = picker.getByRole("button", { name: "Open in Safari", exact: true });
+      const continueSafari = picker.getByRole("button", { name: "Continue in Safari", exact: true });
+      await action(drive, "Offer the correct Drive path for the simulated browser mode", () => drive.click(), () =>
+        expect(mode === "standalone" ? continueSafari : openInSafari).toBeVisible());
+      if (mode === "standalone") {
+        await action(continueSafari, "Save the same post before a failed synthetic Safari handoff", () => continueSafari.click(), async () => {
+          await expect(picker.getByRole("alert")).toHaveText("Google Drive could not start. Please try again.");
+          await expect(continueSafari).toBeEnabled();
+          expect(writes.at(-1)).toMatchObject({ primary_caption: newCaption });
+          expect(driveRequests).toContainEqual({ workspaceId, action: "mobile_picker", returnPath: path });
+        }, "google_drive mobile_picker");
+      } else {
+        const save = picker.getByRole("button", { name: "Save draft for Safari", exact: true });
+        await action(openInSafari, "Show the browser’s manual Safari handoff option", () => openInSafari.click(), () => expect(save).toBeVisible());
+        const field = picker.getByRole("textbox", { name: "Saved-draft Safari link", exact: true });
+        const link = new URL(path, baseURL).href;
+        await action(save, "Save the same draft before showing its secure link", () => save.click(), async () => {
+          await expect(field).toHaveValue(link);
+          await expect(picker.getByRole("link", { name: "Open saved draft in Safari", exact: true })).toHaveAttribute("href", "x-safari-" + link);
+          expect(writes.at(-1)).toMatchObject({ primary_caption: newCaption });
+          expect(driveRequests.filter((request) => request.action === "mobile_picker")).toHaveLength(0);
+        }, "client draft storage");
+        const copy = picker.getByRole("button", { name: "Copy saved-draft link", exact: true });
+        await action(copy, "Copy a link containing the saved draft ID and no caption", () => copy.click(), () =>
+          expect(page.locator("html")).toHaveAttribute("data-audit-drive-clipboard", link));
+      }
+      await page.goto(path + "&drive_error=google_account_mismatch");
+      await expect(caption).toHaveValue(newCaption);
+      await expect(page.getByText("Google Drive used a different account than the one connected to this workspace. No files were added.", { exact: false })).toBeVisible();
+      const again = page.getByRole("button", { name: "Choose media again", exact: true });
+      await action(again, "Return to the library from the rejected synthetic account callback", () => again.click(), () => expect(picker).toBeVisible());
+      expect(saved.status).toBe("draft");
+    });
+  }
+});

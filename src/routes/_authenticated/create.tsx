@@ -1070,7 +1070,7 @@ function CreatePost() {
       className={cn(
         "space-y-4 lg:space-y-6 lg:pb-0",
         // Room for the phone action bar, which also shows the destinations.
-        "pb-24",
+        "pb-36 lg:pb-24",
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1314,6 +1314,20 @@ function CreatePost() {
                 <ImagePlus className="h-4 w-4" /> Add media
               </Button>
             </div>
+            {driveReturnNotice && (
+              <div role="status" className="border border-border bg-elevated p-3 text-sm text-foreground">
+                {driveReturnNotice}{" "}
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setDriveReturnNotice(null);
+                    setShowLibrary(true);
+                  }}
+                >
+                  Choose media again
+                </Button>
+              </div>
+            )}
             <MediaPreviewRow
               workspaceId={workspaceId}
               picked={pickedMedia}
@@ -1679,20 +1693,6 @@ function CreatePost() {
             setShowLibrary(false);
           }}
         />
-      )}
-      {driveReturnNotice && (
-        <div role="status" className="border border-border bg-elevated p-3 text-sm text-foreground">
-          {driveReturnNotice}{" "}
-          <Button
-            variant="outline"
-            onClick={() => {
-              setDriveReturnNotice(null);
-              setShowLibrary(true);
-            }}
-          >
-            Choose media again
-          </Button>
-        </div>
       )}
     </div>
   );

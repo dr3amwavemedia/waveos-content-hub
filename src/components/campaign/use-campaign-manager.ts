@@ -1087,6 +1087,11 @@ export function useCampaignManager(draftId?: string, leaveDraft?: () => void) {
             });
             if (error) throw error;
           }
+          setCampaignCaptionDrafts((current) => {
+            const editing = current[item.id];
+            if (editing !== undefined && editing !== (item.primary_caption ?? "")) return current;
+            return { ...current, [item.id]: primaryCaption };
+          });
           generatedCaptions.push(primaryCaption);
           completed += 1;
         } catch {
