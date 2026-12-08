@@ -1,6 +1,7 @@
 import { appendFileSync, readdirSync } from "node:fs";
 import { test, type FileChooser, type Page, type Route } from "@playwright/test";
 import { contentId, origin, useFixture, visionBoardId, type FixtureRole } from "./support/waveos-fixture";
+import { liveLibraryFixture } from "./support/control-records";
 
 const active = process.env.WAVEOS_FIXTURE === "1" && process.env.WAVEOS_CONTROL_AUDIT === "1";
 const output = process.env.WAVEOS_CONTROL_LOG || "/tmp/waveos-control-traversal.jsonl";
@@ -90,10 +91,9 @@ async function readState(page: Page): Promise<State> {
       const selection = node.getAttribute("aria-expanded") ?? node.getAttribute("aria-current") ?? node.getAttribute("aria-pressed") ??
         node.getAttribute("aria-selected") ?? (node instanceof HTMLInputElement && ["checkbox", "radio"].includes(type) ? String(node.checked) : "");
       const parent = node.closest("[role=dialog],dialog,[role=menu],[role=listbox],nav,main");
-      const scope = parent?.matches("nav") || node.closest("nav") ? "navigation"
-        : parent?.matches("[role=dialog],dialog,[role=menu],[role=listbox]")
+      const scope = parent?.matches("[role=dialog],dialog,[role=menu],[role=listbox]")
           ? clean(parent.getAttribute("aria-label") || parent.querySelector("h1,h2,h3")?.textContent || parent.getAttribute("role") || "dialog")
-          : node.closest("main") ? "content" : "shell";
+          : node.closest("main") ? "content" : node.closest("nav") ? "navigation" : "shell";
       const link = node instanceof HTMLAnchorElement ? new URL(node.href) : null;
       if (link) {
         link.username = "";
@@ -180,6 +180,12 @@ async function openFixtureRoute(page: Page, path: string) {
   await page.goto(path, { waitUntil: "domcontentloaded", timeout: 15000 });
   await page.locator(".waveos-app-shell, input[type=email], main h1").first().waitFor({ state: "visible", timeout: 15000 });
   await settle(page);
+  if (process.env.WAVEOS_CONTROL_BY_ROUTE === "1") {
+    // The shell can mount before a lazy screen or its first query finishes.
+    await page.locator("main :is(h1,h2,[role=heading],button,canvas), input[type=email]")
+      .filter({ visible: true }).first().waitFor({ state: "visible", timeout: 5500 }).catch(() => {});
+    await settle(page);
+  }
 }
 
 function sameLocalDocument(before: State, after: State) {
@@ -209,6 +215,7 @@ const networkFixtures: Record<string, unknown> = {
     externalMedia: { available: true, connections: 0, unhealthy: 0 },
   },
   getZernioCommentInbox: { comments: [], coverage: [] },
+  listLivePosts: liveLibraryFixture(),
 };
 
 const focusedSeeds: Partial<Record<FixtureRole, string[]>> = {
@@ -224,7 +231,7 @@ const focusedSeeds: Partial<Record<FixtureRole, string[]>> = {
   inactive: ["/settings", "/home", "/calendar", "/create"],
 };
 
-async function traverse(page: Page, role: FixtureRole, device: keyof typeof sizes, name: string) {
+async function traverse(page: Page, role: FixtureRole, device: keyof typeof sizes, paths: string[], name: string) {
   const base = new URL(process.env.E2E_BASE_URL || "http://127.0.0.1:8081");
   if (!["localhost", "127.0.0.1", "[::1]"].includes(base.hostname)) throw new Error("Audit requires a loopback URL.");
   const network: Network[] = [];
@@ -237,7 +244,7 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
     const url = new URL(req.url());
     if (url.origin === base.origin && /^\/_serverFn\//i.test(url.pathname)) {
       const handler = functionLabel(url.pathname);
-      const exportName = handler.split("#").at(-1) || "";
+      const exportName = handler.split("#").at(-1)?.replace(/_createServerFn_handler$/, "") || "";
       if (Object.hasOwn(networkFixtures, exportName)) {
         network.push({ type: "synthetic response", resource: handler, method: req.method() });
         return route.fulfill({ json: { result: networkFixtures[exportName] } });
@@ -270,21 +277,28 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
   page.on("filechooser", (chooser) => attachSample(chooser).catch((error: unknown) => {
     fileErrors.push(String(error).slice(0, 160));
   }));
-  await useFixture(page, role);
+  await useFixture(page, role, {
+    controlAuditRecords: process.env.WAVEOS_CONTROL_RICH_FIXTURE === "1", currentCalendar: true,
+  });
   const completed = new Map<string, string>();
   const observation = new Set<string>();
   const equivalences = new Set<string>();
   const replayFailures = new Set<string>();
   const visitedRoutes = new Set<string>();
   const inventoryOnly = process.env.WAVEOS_CONTROL_INVENTORY_ONLY === "1";
-  const paths = (process.env.WAVEOS_CONTROL_ROUTES?.split(",").filter(Boolean) || focusedSeeds[role] || seeds);
-  const auditId = role + ":" + device + ":" + (process.env.WAVEOS_CONTROL_RUN || name);
+  const auditId = role + ":" + device + ":" + (process.env.WAVEOS_CONTROL_RUN || "default fixtures") + name;
+  const nestedDepth = Number(process.env.WAVEOS_CONTROL_DEPTH ?? Infinity);
+  const routeBudget = Number(process.env.WAVEOS_CONTROL_ROUTE_BUDGET_MS ?? Infinity);
+  const routeControlsOnly = process.env.WAVEOS_CONTROL_ROUTE_ONLY === "1";
+  const entrySteps: string[] = JSON.parse(process.env.WAVEOS_CONTROL_ENTRY_STEPS ?? "[]");
+  const controlMatch = process.env.WAVEOS_CONTROL_MATCH ? new RegExp(process.env.WAVEOS_CONTROL_MATCH, "i") : null;
   let attempts = 0;
+  const unfinished = new Set<string>();
 
   const record = (row: Record<string, unknown>) => addResult({ auditId, role, device, ...row });
   record({ kind: "run", outcome: "started", reason: paths.length + " route seeds" });
   try {
-    await openFixtureRoute(page, role === "staff-crew" ? "/videographer" : "/home");
+    await openFixtureRoute(page, paths[0]);
   } catch (error) {
     throw new Error(JSON.stringify({ fixture: role, error: String(error), bootstrapErrors, blocked: network }));
   }
@@ -307,6 +321,10 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
     } else {
       await openFixtureRoute(page, seed);
     }
+    for (const label of entrySteps) {
+      await page.getByRole("button", { name: new RegExp(label, "i") }).filter({ visible: true }).first().click({ timeout: 6500 });
+      await settle(page);
+    }
     let current = await readState(page);
     for (const step of trace) {
       const item = current.controls.find((candidate) => identity(candidate) === identity(step.control) &&
@@ -320,11 +338,14 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
   }
 
   for (const seed of paths) {
+    const deadline = Date.now() + routeBudget;
     let start: State;
     try {
-      start = await restore(seed, []);
+      start = paths[0] === seed && !entrySteps.length ? await readState(page) : await restore(seed, []);
     } catch (error) {
       record({ kind: "route", seed, outcome: "fixture route did not render", reason: String(error).slice(0, 360) });
+      unfinished.add(seed);
+      if (page.isClosed()) break;
       continue;
     }
     record({ kind: "route", seed, route: start.route, title: start.title, outcome: start.route === seed ? "rendered" : "redirected or normalized" });
@@ -341,8 +362,16 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
     const queue: { state: State; trace: Trace }[] = [{ state: start, trace: [] }];
     const seenStates = new Set([firstKey]);
     let live = start;
-    for (const { state, trace } of queue) {
+    let budgetReached = false;
+    stateLoop: for (const { state, trace } of queue) {
       for (const control of state.controls) {
+        if (Date.now() >= deadline || page.isClosed()) {
+          budgetReached = true;
+          unfinished.add(seed);
+          record({ kind: "checkpoint", seed, route: state.route, panels: state.panels, control,
+            outcome: "route budget reached", reason: "Resume this route and nested state in a smaller shard." });
+          break stateLoop;
+        }
         const itemKey = identity(control);
         const inventoryKey = [state.route, state.panels, itemKey, control.selected, control.disabled].join("|");
         if (!observation.has(inventoryKey)) {
@@ -351,6 +380,9 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
             outcome: control.disabled ? "disabled in observed state" : "rendered" });
         }
         for (const action of actions(control)) {
+          if (controlMatch && !controlMatch.test([control.name, control.marker, state.panels].join("\n"))) continue;
+          if (routeControlsOnly && ["navigation", "shell"].includes(control.scope) &&
+            !control.marker.includes("/routes/")) continue;
           const family = actionFamily(control, state.route) + "|" + action;
           const replayKey = inventoryKey + "|" + action;
           if (replayFailures.has(replayKey)) continue;
@@ -413,7 +445,7 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
           record({ kind: "action", id, seed, route: state.route, panels: state.panels, control, action, outcome, reason,
             destination: after.route, title: after.title, nextPanels: after.panels, alerts: after.alerts, network: attemptedNetwork,
             prompts: attemptedPrompts, errors });
-          if (reason || !sameLocalDocument(state, after)) continue;
+          if (reason || trace.length >= nestedDepth || !sameLocalDocument(state, after)) continue;
           const candidate = stateKey(after);
           if (seenStates.has(candidate)) continue;
           seenStates.add(candidate);
@@ -425,8 +457,11 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
         }
       }
     }
+    if (!budgetReached) record({ kind: "checkpoint", seed, route: start.route, outcome: "selected states attempted" });
   }
-  record({ kind: "run", outcome: "completed", reason: "All selected seeds were attempted." });
+  record(unfinished.size
+    ? { kind: "run", outcome: "partial", reason: [...unfinished].join(", ") }
+    : { kind: "run", outcome: "completed", reason: "All selected seeds were attempted." });
 }
 
 function beforeAfterChange(before: State, after: State) {
@@ -438,12 +473,18 @@ test.use({ serviceWorkers: "block", acceptDownloads: false, reducedMotion: "redu
 test.skip(!active, "explicit isolated-control traversal only");
 const selected = process.env.WAVEOS_CONTROL_ROLES?.split(",");
 const devices = process.env.WAVEOS_CONTROL_DEVICES?.split(",");
+const routeOverride = process.env.WAVEOS_CONTROL_ROUTES?.split(",").filter(Boolean);
+const byRoute = process.env.WAVEOS_CONTROL_BY_ROUTE === "1";
 for (const role of roles.filter((entry) => !selected || selected.includes(entry))) {
   for (const device of (["desktop", "phone"] as const).filter((entry) => !devices || devices.includes(entry))) {
-    test(role + " " + device + " interaction traversal", async ({ page }) => {
-      test.setTimeout(20 * 60 * 1000);
-      await page.setViewportSize(sizes[device]);
-      await traverse(page, role, device, "default fixtures");
-    });
+    const paths = routeOverride || focusedSeeds[role] || seeds;
+    for (const shard of byRoute ? [...new Set(paths)].map((path) => [path]) : [paths]) {
+      const name = byRoute ? " " + shard[0] : "";
+      test(role + " " + device + " interaction traversal" + name, async ({ page }) => {
+        test.setTimeout(Number(process.env.WAVEOS_CONTROL_TEST_TIMEOUT_MS ?? 20 * 60 * 1000));
+        await page.setViewportSize(sizes[device]);
+        await traverse(page, role, device, shard, name);
+      });
+    }
   }
 }

@@ -84,7 +84,7 @@ if (actionsByRef.size !== actions.length) {
 }
 function attach(row, reference = row) {
   for (const key of (row.control?.marker || "").split(";").filter(Boolean)) {
-    if ((excluded[row.evidenceFile] || []).some((file) => key.startsWith(file + ":"))) continue;
+    if ((excluded[row.evidenceFile] || []).some((file) => key.startsWith(file.endsWith("/") ? file : file + ":"))) continue;
     const list = byId.get(key) || [];
     list.push({ ...reference, occurrence: row });
     byId.set(key, list);
@@ -98,7 +98,7 @@ for (const row of run) {
 function classify(row) {
   const snapshots = byId.get(row.id) || [];
   const exercised = snapshots.filter((entry) => entry.kind === "action" &&
-    ["observed effect", "input action completed", "already at linked destination"].includes(entry.outcome) &&
+    ["observed effect", "input action completed", "already at linked destination", "asserted workflow outcome"].includes(entry.outcome) &&
     !entry.network?.some((request) => request.type === "synthetic response"));
   const simulated = snapshots.filter((entry) => entry.kind === "action" && entry.network?.some((request) => request.type === "synthetic response"));
   const blocked = snapshots.filter((entry) =>
@@ -127,13 +127,34 @@ for (const row of controlsAt(baseline)) if (!released.has(row.key)) released.set
 const candidate = controlsAt();
 const matched = new Set(candidate.map((row) => row.key));
 const totals = {};
+const boundaries = {};
 const reconciliation = candidate.map((row) => {
   const [state, reason, evidence] = classify(row);
   totals[state] = (totals[state] || 0) + 1;
+  let boundary = "";
+  if (state === "Source-only" || state === "Blocked") {
+    const outcomes = evidence.map((entry) => entry.outcome);
+    const requests = evidence.flatMap((entry) => entry.network ?? []);
+    if (outcomes.some((outcome) => /interaction unavailable|prerequisite changed/.test(outcome))) {
+      boundary = "Local replay or timing";
+    } else if (outcomes.includes("confirmation boundary")) {
+      boundary = "Confirmation intentionally dismissed";
+    } else if (requests.some((request) => request.type === "unmocked server action")) {
+      boundary = "Server action needs an isolated response";
+    } else if (requests.some((request) => request.type === "outside local browser fixture") ||
+      reason.startsWith("This entry depends on a provider handoff")) {
+      boundary = "External navigation or provider";
+    } else if (outcomes.includes("disabled in observed state") || outcomes.includes("synthetic file was rejected")) {
+      boundary = "Fixture prerequisites";
+    } else {
+      boundary = evidence.length ? "Rendered without a verified outcome" : "Branch or source marker absent";
+    }
+    boundaries[boundary] = (boundaries[boundary] || 0) + 1;
+  }
   const contexts = [...new Set(evidence.map((entry) => entry.occurrence.role + "/" + entry.occurrence.device + "/" + entry.occurrence.route))].slice(0, 24);
   const evidenceRefs = [...new Set(evidence.map((entry) => entry.id).filter(Boolean))].slice(0, 12);
   return [revision, released.get(row.key)?.id, row.id, row.route, row.owner, row.tag, row.label, row.destination,
-    row.handler, row.guard, state, reason, contexts.join(" | "), evidenceRefs.join(" | ")];
+    row.handler, row.guard, state, reason, contexts.join(" | "), evidenceRefs.join(" | "), boundary];
 });
 for (const [key, entry] of released) {
   if (!matched.has(key)) reconciliation.push([baseline, entry.id, "", entry.route, entry.owner, entry.tag,
@@ -143,7 +164,7 @@ for (const [key, entry] of released) {
 
 csv(prefix + "-source.csv", ["Revision", "Released source", "Candidate source", "Route", "Component",
   "Element", "Label", "Target", "Handler", "Condition", "Evidence class", "Reason or outcome",
-  "Observed role/device/route", "Action IDs"], reconciliation);
+  "Observed role/device/route", "Action IDs", "Remaining boundary"], reconciliation);
 const fields = ["kind", "auditId", "role", "device", "seed", "route", "panels", "id", "reference", "action", "outcome",
   "reason", "destination", "title", "nextPanels", "alerts"];
 csv(prefix + "-browser.csv", [...fields, "Source markers", "Control", "Link target", "Disabled", "Control state", "Network", "Prompts"],
@@ -151,7 +172,7 @@ csv(prefix + "-browser.csv", [...fields, "Source markers", "Control", "Link targ
     row.control?.disabled, row.control?.selected,
     row.network?.map((entry) => entry.type + ": " + entry.method + " " + entry.resource).join(" | "), row.prompts?.join(" | ")]));
 const summary = {
-  revision, baseline, candidateDeclarations: candidate.length, candidateEvidence: totals,
+  revision, baseline, candidateDeclarations: candidate.length, candidateEvidence: totals, remainingBoundaries: boundaries,
   baselineOnlySignatures: reconciliation.length - candidate.length,
   skippedStaleSourceAnnotations: excluded,
   observedRoles: [...new Set(run.map((row) => row.role))].sort(),
@@ -160,6 +181,8 @@ const summary = {
   routeOutcomes: Object.fromEntries([...new Set(run.filter((row) => row.kind === "route").map((row) => row.outcome))]
     .sort().map((outcome) => [outcome, run.filter((row) => row.kind === "route" && row.outcome === outcome).length])),
   completedRuns: run.filter((row) => row.kind === "run" && row.outcome === "completed").map((row) => row.auditId).sort(),
+  checkpoints: Object.fromEntries([...new Set(run.filter((row) => row.kind === "checkpoint").map((row) => row.outcome))]
+    .sort().map((outcome) => [outcome, run.filter((row) => row.kind === "checkpoint" && row.outcome === outcome).length])),
   renderedControlOccurrences: run.filter((row) => row.kind === "control").length,
   actionAttempts: actions.length,
   actionOutcomes: Object.fromEntries([...new Set(actions.map((row) => row.outcome))]

@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { controlRecords } from "./control-records";
 
 export const origin = "https://waveos-fixture.invalid";
 export const userId = "00000000-0000-4000-8000-000000000001";
@@ -27,7 +28,7 @@ export type FixtureRole =
 export async function useFixture(
   page: Page,
   role: FixtureRole = "owner",
-  options: { missingFrameIo?: boolean; currentCalendar?: boolean } = {},
+  options: { missingFrameIo?: boolean; currentCalendar?: boolean; controlAuditRecords?: boolean; mediaDraft?: boolean; videoSource?: string } = {},
 ) {
   let approved = false;
   let active = true;
@@ -35,6 +36,9 @@ export async function useFixture(
   let projectNotes: { id: string; body: string; visibility: string }[] = [];
   const workflowDrafts = new Map<string, Record<string, unknown>>();
   const user = { id: userId, email: "fixture@example.invalid", aud: "authenticated" };
+  const auditRecords = options.controlAuditRecords
+    ? controlRecords(workspaceId, userId, projectId, options.mediaDraft, options.videoSource)
+    : undefined;
   let activeUser = user;
   const staffType = role === "staff-sales" ? "sales" : role === "staff-media" ? "media_manager" : role === "staff-crew" ? "crew" : null;
   const accessTier = role === "client-project" ? "project_client" : role === "client-wedding" ? "wedding_client" : "retainer_full";
@@ -93,6 +97,8 @@ export async function useFixture(
     const one = request.headers().accept?.includes("vnd.pgrst.object");
     const path = url.pathname;
     let body: unknown = one ? null : [];
+    const recordResult = auditRecords?.(request, url, path.slice("/rest/v1/".length), Boolean(one));
+    if (recordResult !== undefined) return route.fulfill({ status: 200, headers, json: recordResult });
     if (path === "/auth/v1/user") body = activeUser;
     if (path === "/rest/v1/profiles")
       body = { first_name: "Fixture", account_source: workspace.data_source };
