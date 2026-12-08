@@ -7567,3 +7567,106 @@ test("Owner phone navigates the invoice steps with Back and Continue without iss
     expect(writes).toHaveLength(0);
   });
 });
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " trims a playable synthetic clip and persists one manual caption", async ({ page, baseURL }, info) => {
+    test.setTimeout(85_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const canDecode = await page.evaluate(() => Boolean(document.createElement("video").canPlayType('video/mp4; codecs="avc1.42E01E"')));
+    test.skip(!canDecode, "This browser build does not include an H.264 decoder.");
+    await isolate(page, baseURL!);
+    const clip = readFileSync(new URL("./fixtures/control-audit-clip.mp4", import.meta.url));
+    await useFixture(page, "staff-media", { controlAuditRecords: true, mediaDraft: true,
+      videoSource: "data:video/mp4;base64," + clip.toString("base64") });
+    const patches: Record<string, unknown>[] = [];
+    page.on("request", (request) => {
+      if (request.method() !== "PATCH" || !request.url().startsWith(origin + "/rest/v1/media_assets?")) return;
+      const query = new URL(request.url()).searchParams;
+      expect(query.get("id")).toBe("eq." + auditVideoId);
+      expect(query.get("workspace_id")).toBe("eq." + workspaceId);
+      patches.push(request.postDataJSON().source_metadata.video_maker_edit);
+    });
+    const path = "/video-maker";
+    const action = recordWorkflow("overnight-video-trim-captions-" + device + "-" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    const tools = page.getByRole("region", { name: "Video Maker tools" }).filter({ visible: true });
+    const preview = page.getByRole("region", { name: "Video preview" }).filter({ visible: true });
+    const library = page.getByRole("region", { name: device === "phone" ? "Choose a clip" : "Video library" });
+    const asset = library.getByRole("button", { name: /Fixture playable clip/ });
+    await asset.click();
+    const video = preview.locator("video");
+    await expect(video).toBeVisible();
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.readyState)).toBeGreaterThan(0);
+    const start = page.getByRole("slider", { name: device === "phone" ? "Trim start" : "Start", exact: true }).filter({ visible: true });
+    const end = page.getByRole("slider", { name: device === "phone" ? "Trim end" : "End", exact: true }).filter({ visible: true });
+    const tab = (name: string) => tools.getByRole(device === "phone" ? "tab" : "button", { name, exact: true });
+    const saved = tools.getByRole("button", { name: "Save changes", exact: true });
+    await action(start, "Increase trim start via the native keyboard control", async () => {
+      for (let press = 0; press < 3; press += 1) await start.press("ArrowRight");
+    }, () => expect(start).toHaveValue("0.3"));
+    await action(end, "Shorten only the trim endpoint", async () => {
+      for (let press = 0; press < 5; press += 1) await end.press("ArrowLeft");
+    }, () => expect(end).toHaveValue("2.5"));
+    if (device === "phone") {
+      const revertPosition = tools.getByRole("button", { name: /^Start here/ });
+      const moveEnd = tools.getByRole("button", { name: /^End here/ });
+      const adjustPlayhead = async (time: number) => {
+        await video.evaluate((element: HTMLVideoElement, value) => { element.currentTime = value; }, time);
+        await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeCloseTo(time, 1);
+        const displayedTime = time === 0.5 ? /^0:00[.]5 \/.* selected$/ : /^0:02[.]0 \/.* selected$/;
+        await expect(preview.getByText(displayedTime)).toBeVisible();
+      };
+      await adjustPlayhead(0.5);
+      await action(revertPosition, "Use the current playhead to set trim start", () => revertPosition.click(), () => expect(start).toHaveValue("0.5"));
+      await adjustPlayhead(2);
+      await action(moveEnd, "Use the current playhead to set trim end", () => moveEnd.click(), () => expect(end).toHaveValue("2"));
+    }
+    const overlayText = "Synthetic timed edit";
+    await tab("Text").click();
+    await tools.getByRole("textbox", { name: "On-screen text", exact: true }).fill(overlayText);
+    const overlay = preview.getByText(overlayText, { exact: true });
+    const overlayPosition = (word: string) => tools.getByRole("button", { name: word, exact: true });
+    for (const [label, className] of [["top", "items-start"], ["center", "items-center"], ["bottom", "items-end"]] as const) {
+      const position = overlayPosition(label);
+      await action(position, "Move the preview text to the " + label, () => position.click(), () =>
+        expect(overlay.locator("..")).toHaveClass(new RegExp(className)));
+    }
+    await video.evaluate((element: HTMLVideoElement) => { element.currentTime = 1; });
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeCloseTo(1);
+    const add = tools.getByRole("button", { name: device === "phone" ? "Add" : "Add caption", exact: true });
+    const captions = device === "phone" ? tools.getByPlaceholder("Caption text") : tools.getByRole("textbox", { name: /Caption at/ });
+    await action(tab("Captions"), "Open manual timed captions", () => tab("Captions").click(), () => expect(add).toBeEnabled());
+    await action(add, "Add one manual caption inside the selected clip", () => add.click(), () => expect(captions).toHaveCount(1));
+    const cue = "Fictional voice-free caption";
+    await action(captions, "Retain the authored manual caption", () => captions.fill(cue), () => expect(captions).toHaveValue(cue));
+    const seekCue = tools.getByRole("button", { name: / → / }).filter({ visible: true });
+    await video.evaluate((element: HTMLVideoElement) => { element.currentTime = 1.5; });
+    await action(seekCue, "Seek to the start of the single existing caption", () => seekCue.click(), () =>
+      expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeCloseTo(1, 1));
+    await action(saved, "Persist trim bounds, headline position, and one timed caption together", () => saved.click(), async () => {
+      await expect(page.locator("[data-sonner-toast]").getByText("Edit setup saved with this clip.", { exact: true })).toBeVisible();
+      expect(patches).toEqual([expect.objectContaining({
+        trimStart: device === "phone" ? 0.5 : 0.3, trimEnd: device === "phone" ? 2 : 2.5,
+        text: overlayText, textPosition: "bottom", captions: [expect.objectContaining({ text: cue, start: 1 })],
+      })]);
+    }, "/rest/v1/media_assets");
+    await page.reload();
+    await asset.click();
+    await tab("Captions").click();
+    await expect(captions).toHaveValue(cue);
+    const remove = tools.getByRole("button", { name: device === "phone" ? "Delete caption" : "Remove caption", exact: true });
+    await action(remove, "Remove only the manual caption after reopening the saved clip", () => remove.click(), () => expect(captions).toHaveCount(0));
+    if (device === "phone") {
+      const play = preview.getByRole("button", { name: "Play preview", exact: true }).first();
+      const pause = preview.getByRole("button", { name: "Pause preview", exact: true });
+      await action(play, "Play the reopened synthetic clip using the app control", () => play.click(), async () => {
+        await expect(pause).toBeVisible();
+        expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+      });
+      await action(pause, "Pause actual media playback from the app control", () => pause.click(), async () => {
+        await expect(play).toBeVisible();
+        expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
+      });
+    }
+  });
+}
