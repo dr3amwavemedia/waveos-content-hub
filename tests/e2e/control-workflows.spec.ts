@@ -3795,3 +3795,169 @@ for (const device of ["desktop", "phone"] as const) {
     await expect(page).toHaveURL(/\/deliveries$/);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " retries a workspace water accent save while preserving the palette", async ({ page, baseURL }, info) => {
+    test.setTimeout(58_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const resource = "/rest/v1/workspace_branding";
+    const previous = "#4DB8FF";
+    const proposed = "#F43F5E";
+    let row = { workspace_id: workspaceId, logo_path: null, accent_color: previous };
+    const writes: unknown[] = [];
+    await page.route(origin + resource + "**", async (route) => {
+      const request = route.request();
+      if (request.method() === "GET") return route.fulfill({ json: row });
+      if (request.method() !== "POST") return route.abort("blockedbyclient");
+      writes.push(request.postDataJSON());
+      if (writes.length === 1) return route.fulfill({ status: 503, json: { message: "Fixture workspace save unavailable" } });
+      row = request.postDataJSON();
+      await route.fulfill({ status: 201 });
+    });
+    const path = "/settings";
+    const action = recordWorkflow("overnight-workspace-accent-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const field = page.getByRole("textbox", { name: "Brand accent hex value", exact: true });
+    const swatch = page.getByRole("button", { name: "Use " + proposed, exact: true });
+    const preview = page.getByRole("img", { name: "Water glow preview", exact: true });
+    const save = page.getByRole("button", { name: "Save workspace style", exact: true });
+    const shell = page.locator(".waveos-app-shell");
+    const colors = () => shell.evaluate((node) => {
+      const computed = getComputedStyle(node);
+      return { base: computed.backgroundColor, primary: computed.getPropertyValue("--primary").trim(),
+        foreground: computed.color, water: computed.getPropertyValue("--waveos-water-flow").trim() };
+    });
+    await expect(field).toHaveValue(previous);
+    await expect.poll(colors).toMatchObject({ water: previous });
+    const original = await colors();
+    const previousPreview = await preview.getAttribute("style");
+    await action(swatch, "Preview the requested accent locally before saving", () => swatch.click(), async () => {
+      await expect(field).toHaveValue(proposed);
+      expect(await preview.getAttribute("style")).not.toBe(previousPreview);
+      expect(await colors()).toEqual(original);
+      expect(writes).toHaveLength(0);
+    });
+    await action(save, "Keep the selected preview after a synthetic save failure", () => save.click(), async () => {
+      await expect(page.getByText("Fixture workspace save unavailable", { exact: true })).toBeVisible();
+      await expect(field).toHaveValue(proposed);
+      expect(await colors()).toEqual(original);
+    }, resource);
+    await action(save, "Save the exact workspace accent without changing the dashboard palette", () => save.click(), async () => {
+      await expect(page.getByText("Workspace branding updated.", { exact: true })).toBeVisible();
+      await expect.poll(colors).toEqual({ ...original, water: proposed });
+      expect(writes).toEqual([row, row]);
+      expect(row).toEqual({ workspace_id: workspaceId, logo_path: null, accent_color: proposed });
+    }, resource);
+    await page.reload();
+    await expect(field).toHaveValue(proposed);
+    await expect.poll(colors).toEqual({ ...original, water: proposed });
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " keeps independent competitor evidence separate from brand research", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const urlA = "https://example.com/waveos-fixture-a";
+    const urlB = "https://example.org/waveos-fixture-b";
+    const story = "Film a short production timeline";
+    const methodology = "Fixture evidence uses only the supplied public sources.";
+    const limits = "Comparative private account metrics are unavailable.";
+    const date = "2026-12-08T10:30:00Z";
+    const reports = [
+      { company: "Fixture North Studio", industry: "Video production", market: "New York", website: urlA, channels: [],
+        sections: [{ title: "Public portfolio", findings: [{ text: "Fixture public portfolio example", sources: [urlA] }] }],
+        ideas: [{ text: story, sources: [urlA] }], limitations: [limits] },
+      { company: "Fixture South Studio", industry: "Video production", market: "New York", website: urlB, channels: [],
+        sections: [], ideas: [], limitations: [limits] },
+    ];
+    const calls: Array<{ kind: "brand" | "independent"; body: unknown }> = [];
+    await isolate(page, baseURL!, async (route) => {
+      const encoded = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+      const handler = Buffer.from(encoded, "base64url").toString("utf8");
+      if (handler.includes("compareBusinessesIndependent_createServerFn_handler")) {
+        calls.push({ kind: "independent", body: fromJSON(route.request().postDataJSON()) });
+        await route.fulfill({ json: { result: { inputUrlA: urlA, inputUrlB: urlB, researchedAt: date, methodology,
+          comparison: { businessA: reports[0], businessB: reports[1], comparison: [], opportunities: [], limitations: [limits] },
+        } } });
+        return true;
+      }
+      if (!handler.includes("researchCompetitor_createServerFn_handler")) return false;
+      calls.push({ kind: "brand", body: fromJSON(route.request().postDataJSON()) });
+      if (calls.length === 1) {
+        await route.fulfill({ status: 503, body: "Fixture research provider unavailable" });
+        return true;
+      }
+      await route.fulfill({ json: { result: { report: reports[0], inputUrl: urlA, portfolioUrls: [urlA], researchedAt: date, methodology } } });
+      return true;
+    });
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    const draftResource = "/rest/v1/workflow_drafts";
+    const drafts: unknown[] = [];
+    page.on("request", (request) => {
+      if (request.url().startsWith(origin + draftResource) && ["POST", "PATCH"].includes(request.method())) drafts.push(request.postDataJSON());
+    });
+    const path = "/competitive-intelligence";
+    const action = recordWorkflow("overnight-competitive-research-" + device + "-" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    const button = (name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" });
+    const overview = button("Competitive overview");
+    const entry = button("Add first competitor");
+    await action(overview, "Open Competitive Intelligence overview before starting a comparison", () => overview.click(), () => expect(entry).toBeVisible());
+    const competitor = page.getByRole("textbox", { name: "Competitor website, Google listing or social profile", exact: true });
+    await action(entry, "Open brand-aware competitor research", () => entry.click(), () => expect(competitor).toBeVisible());
+    const analyze = button("Analyze Competitor");
+    await expect(analyze).toBeDisabled();
+    await action(competitor, "Enter the first reserved synthetic public URL", () => competitor.fill(urlA), () => expect(analyze).toBeEnabled());
+    const error = page.getByRole("main").locator("p[role=alert]");
+    await action(analyze, "Keep the source after a research provider failure", () => analyze.click(), async () => {
+      await expect(error).toBeVisible();
+      await expect(competitor).toHaveValue(urlA);
+    }, "researchCompetitor");
+    const brandHeading = page.getByRole("heading", { name: reports[0].company, exact: true }).first();
+    await action(analyze, "Show the sourced company report after retry", () => analyze.click(), async () => {
+      await expect(brandHeading).toBeVisible();
+      await expect(error).toHaveCount(0);
+      expect(calls[1]).toMatchObject({ kind: "brand", body: { data: { url: urlA, workspaceId } } });
+    }, "researchCompetitor");
+    const method = page.locator("summary").filter({ hasText: /^Methodology and coverage$/ });
+    await action(method, "Show brand research evidence limitations beside the result", () => method.click(), () => expect(page.getByText(methodology, { exact: true })).toBeVisible());
+    const neutral = button(/^Compare Two Businesses/);
+    const firstUrl = page.getByRole("textbox", { name: "Business A", exact: true });
+    const secondUrl = page.getByRole("textbox", { name: "Business B", exact: true });
+    await action(neutral, "Switch to an independent comparison without removing the brand report", () => neutral.click(), async () => {
+      await expect(firstUrl).toBeVisible();
+      await expect(brandHeading).toHaveCount(0);
+    });
+    await action(firstUrl, "Enter independent source A", () => firstUrl.fill(urlA), () => expect(firstUrl).toHaveValue(urlA));
+    await action(secondUrl, "Enter independent source B", () => secondUrl.fill(urlB), () => expect(secondUrl).toHaveValue(urlB));
+    const compare = button("Compare Businesses");
+    const comparison = page.getByRole("heading", { name: `${reports[0].company} vs ${reports[1].company}`, exact: true });
+    await action(compare, "Render both independent sources with workspace Brand Voice excluded", () => compare.click(), async () => {
+      await expect(comparison).toBeVisible();
+      await expect(page.getByText(/Workspace Brand Voice excluded/)).toBeVisible();
+      const request = calls.at(-1) as { kind: string; body: { data: object } };
+      expect(request.kind).toBe("independent");
+      expect(request.body.data).toEqual({ urlA, urlB, workspaceId });
+      expect(drafts).toHaveLength(0);
+    }, "compareBusinessesIndependent");
+    const save = button("Save draft");
+    await action(save, "Save only the explicit private draft with both research modes", () => save.click(), async () => {
+      await expect(page.getByText("Private server draft saved.", { exact: true })).toBeVisible();
+      expect(drafts.at(-1)).toMatchObject({ payload: { researchMode: "independent", independentUrlA: urlA, independentUrlB: urlB,
+        independentResult: { methodology }, researchResults: [{ inputUrl: urlA }],
+      } });
+    }, draftResource);
+    const brand = button(/^My Brand vs Competitor/);
+    await action(brand, "Return to the existing brand report", () => brand.click(), () => expect(brandHeading).toBeVisible());
+    const make = button("Create this content");
+    await action(make, "Send the exact cited content idea into the matching workspace composer", () => make.click(), async () => {
+      await expect(page).toHaveURL(/\/create\?/);
+      const params = new URL(page.url()).searchParams;
+      expect(params.get("briefWorkspace")).toBe(workspaceId);
+      expect(params.get("brief")).toBe(story);
+    });
+  });
+}
