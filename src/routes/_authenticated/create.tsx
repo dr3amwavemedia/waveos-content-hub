@@ -1953,7 +1953,10 @@ function VariantEditor({
   onUpdate: (id: string, patch: Partial<PostVariant>) => Promise<void>;
 }) {
   const variant = variants.find((v) => v.platform === platform);
-  const [text, setText] = useState(variant?.caption ?? "");
+  const variantId = variant?.id;
+  const savedCaption = variant?.caption ?? "";
+  const previousCaption = useRef({ variantId, text: savedCaption });
+  const [text, setText] = useState(savedCaption);
   const options = (variant?.platform_options ?? {}) as {
     contentType?: string;
     accountIds?: string[];
@@ -1964,8 +1967,13 @@ function VariantEditor({
   );
 
   useEffect(() => {
-    setText(variant?.caption ?? "");
-  }, [variant?.id]);
+    const previous = previousCaption.current;
+    previousCaption.current = { variantId, text: savedCaption };
+    // Follow saved changes on the same platform without replacing a local edit.
+    setText((current) =>
+      previous.variantId !== variantId || current === previous.text ? savedCaption : current,
+    );
+  }, [variantId, savedCaption]);
 
   if (!contentId) {
     return (
@@ -2058,6 +2066,7 @@ function VariantEditor({
         />
       )}
       <textarea
+        aria-label={`${PLATFORM_LABEL[platform]} caption`}
         value={text}
         onChange={(e) => setText(e.target.value)}
         autoCapitalize="sentences"

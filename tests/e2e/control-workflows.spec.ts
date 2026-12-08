@@ -3314,3 +3314,245 @@ for (const device of ["desktop", "phone"] as const) {
     }, recovery);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Sales " + device + " enables and revokes only a synthetic Vision Studio prospect link", async ({ page, baseURL, browser }, info) => {
+    test.setTimeout(75_000);
+    const viewport = { width: device === "phone" ? 393 : 1380, height: 852 };
+    await page.setViewportSize(viewport);
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-sales", { controlAuditRecords: true });
+    const table = "/rest/v1/vision_decks";
+    const publicResource = "/rest/v1/rpc/get_public_vision_deck";
+    const eventResource = "/rest/v1/rpc/record_vision_deck_event";
+    const shareToken = "c".repeat(64);
+    const shareUrl = new URL("/vision/" + shareToken, baseURL!).href;
+    const email = "private-prospect@example.invalid";
+    const headline = "Fixture vision proposal";
+    let row: Record<string, unknown> | undefined;
+    const publicEvents: unknown[] = [];
+    const patches: Record<string, unknown>[] = [];
+    await page.route(origin + table + "**", async (route) => {
+      const request = route.request();
+      if (request.method() === "POST") {
+        row = { ...request.postDataJSON(), id: "fixture-vision-link", status: "draft", share_enabled: false, share_token: shareToken,
+          accent_color: "#14c8f2", updated_at: "2026-12-08T10:30:00Z" };
+        return route.fulfill({ status: 201, json: row });
+      }
+      if (request.method() === "PATCH" && row && new URL(request.url()).searchParams.get("id") === "eq.fixture-vision-link") {
+        const patch = request.postDataJSON();
+        patches.push(patch);
+        row = { ...row, ...patch };
+        return route.fulfill({ status: 204 });
+      }
+      return route.fulfill({ json: row ? [row] : [] });
+    });
+    async function protectPublicView(check: Page) {
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "POST, OPTIONS" };
+      await check.context().route(origin + publicResource, async (route) => {
+        if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+        const requested = route.request().postDataJSON()._share_token;
+        if (requested !== shareToken || !row?.share_enabled || row.status !== "ready") return route.fulfill({ headers, json: [] });
+        const { id, title, company_name, prospect_name, accent_color, content, published_at } = row;
+        return route.fulfill({ headers, json: [{ id, title, company_name, prospect_name, accent_color, content, published_at }] });
+      });
+      await check.context().route(origin + eventResource, async (route) => {
+        if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+        publicEvents.push(route.request().postDataJSON());
+        await route.fulfill({ headers, json: null });
+      });
+    }
+    await protectPublicView(page);
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+        writeText: async (value: string) => { document.body.dataset.auditVisionClipboard = value; },
+      } });
+    });
+    const path = "/vision-studio";
+    const action = recordWorkflow("overnight-vision-sharing-" + device + "-" + info.project.name, "staff-sales", device, path);
+    await page.goto(path);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("New vision deck").click();
+    await page.getByRole("textbox", { name: "Headline", exact: true }).fill(headline);
+    await page.getByRole("textbox", { name: /^Prospect email/ }).fill(email);
+    const publish = button("Publish link");
+    const copy = button("Copy");
+    const disable = button("Disable");
+    await expect(copy).toHaveCount(0);
+    await action(publish, "Enable only the fictional prospect link and record its published status", () => publish.click(), async () => {
+      await expect(copy).toBeVisible();
+      await expect(page.getByText(shareUrl, { exact: true })).toBeVisible();
+      expect(patches[0]).toMatchObject({ share_enabled: true, status: "ready", published_at: expect.any(String), prospect_email: email });
+    }, table);
+    await action(copy, "Put the exact isolated prospect URL on the simulated clipboard", () => copy.click(), () =>
+      expect(page.locator("body")).toHaveAttribute("data-audit-vision-clipboard", shareUrl));
+    const external = page.getByRole("link", { name: "Open", exact: true }).filter({ visible: true }).last();
+    await action(external, "Open the prospect URL from the staff controls", async () => {
+      const [popup] = await Promise.all([page.waitForEvent("popup"), external.click()]);
+      await expect(popup).toHaveURL(shareUrl);
+      await popup.close();
+    }, () => expect(copy).toBeVisible());
+    const guest = await browser.newPage({ viewport, serviceWorkers: "block" });
+    try {
+      await isolate(guest, baseURL!);
+      await protectPublicView(guest);
+      await guest.goto(shareUrl);
+      await expect(guest.getByText(headline, { exact: true })).toBeVisible();
+      await expect(guest.getByText(email, { exact: true })).toHaveCount(0);
+      const next = guest.getByRole("button", { name: "Next slide", exact: true });
+      const prospectAction = recordWorkflow("overnight-vision-prospect-" + device + "-" + info.project.name, "signed-out", device, new URL(shareUrl).pathname);
+      await prospectAction(next, "Advance the prospect presentation and send only a synthetic slide event", () => next.click(), async () => {
+        await expect(guest.getByRole("button", { name: "Previous slide", exact: true })).toBeEnabled();
+        await expect.poll(() => publicEvents).toEqual(expect.arrayContaining([
+          expect.objectContaining({ _share_token: shareToken, _event_type: "opened" }),
+          expect.objectContaining({ _share_token: shareToken, _event_type: "slide_viewed" }),
+        ]));
+      }, eventResource);
+      await action(disable, "Disable only the synthetic share link and remove the staff share controls", () => disable.click(), async () => {
+        await expect(copy).toHaveCount(0);
+        await expect(publish).toBeVisible();
+        expect(patches.at(-1)).toEqual({ share_enabled: false });
+      }, table);
+      await guest.reload();
+      await expect(guest.getByRole("heading", { name: "This vision is not available.", exact: true })).toBeVisible();
+      await expect(guest.getByText(headline, { exact: true })).toHaveCount(0);
+    } finally {
+      await guest.close();
+    }
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " sees Wave Assist update an already open platform caption", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const promptCaption = "Show the autumn box products";
+    const primary = "Fixture primary caption from Wave Assist";
+    const adapted = "Fixture Instagram adaptation";
+    const secondAdapted = "Second fixture Instagram adaptation";
+    let requests = 0;
+    await isolate(page, baseURL!, async (route) => {
+      const encoded = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+      if (!Buffer.from(encoded, "base64url").toString("utf8").includes("waveAssist_createServerFn_handler")) return false;
+      requests++;
+      await route.fulfill({ json: { result: { suggestion: primary, primaryCaption: primary, variants: [{ platform: "instagram", caption: requests === 1 ? adapted : secondAdapted }] } } });
+      return true;
+    });
+    await useFixture(page, "staff-media", { controlAuditRecords: true, mediaDraft: true });
+    const resource = "/rest/v1/post_variants";
+    const variantWrites: { id: string | null, caption?: string }[] = [];
+    const statusWrites: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.origin !== origin || request.method() !== "PATCH") return;
+      const body = request.postDataJSON();
+      if (url.pathname === resource) variantWrites.push({ id: url.searchParams.get("id"), caption: body.caption });
+      if (url.pathname === "/rest/v1/content_items" && body.status) statusWrites.push(body.status);
+    });
+    const path = "/create?id=" + auditDraftId;
+    const action = recordWorkflow("overnight-caption-assist-" + device + "-" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    const caption = page.getByRole("textbox", { name: "Caption", exact: true });
+    const assist = page.getByRole("button", { name: "Draft with Wave Assist", exact: true });
+    const accounts = page.locator("summary").filter({ hasText: /^Accounts and captions/ });
+    const variant = page.getByRole("textbox", { name: "Instagram caption", exact: true });
+    await action(accounts, "Expose the already-saved Instagram variant", () => accounts.click(), () => expect(variant).toHaveValue("Synthetic caption"));
+    await action(caption, "Enter a fictional brief for the profile’s caption generator", () => caption.fill(promptCaption), () => expect(caption).toHaveValue(promptCaption));
+    await action(assist, "Draft platform copy for review and update the visible editor without reloading", () => assist.click(), async () => {
+      await expect(page.getByText("Wave Assist prepared a Brand Voice draft and platform adaptations for review.", { exact: true })).toBeVisible();
+      expect(requests).toBe(1);
+      expect(variantWrites).toContainEqual({ id: "eq.fixture-variant", caption: adapted });
+      await expect(caption).toHaveValue(primary);
+      await expect(variant).toHaveValue(adapted);
+    }, "waveAssist");
+    const custom = "Fixture human-edited Instagram caption";
+    await action(variant, "Edit just the platform-specific copy", () => variant.fill(custom), () => expect(variant).toHaveValue(custom));
+    await action(assist, "Preserve unsaved text when a second generated variant arrives", () => assist.click(), async () => {
+      await expect.poll(() => variantWrites.some((write) => write.caption === secondAdapted)).toBe(true);
+      await expect(assist).toBeEnabled();
+      await expect(variant).toHaveValue(custom);
+    }, "waveAssist");
+    const save = page.getByRole("button", { name: "Save caption", exact: true });
+    await action(save, "Save the exact edited caption on the same Instagram variant", () => save.click(), async () => {
+      await expect(save).toBeDisabled();
+      expect(variantWrites).toContainEqual({ id: "eq.fixture-variant", caption: custom });
+      await expect(caption).toHaveValue(primary);
+    }, resource);
+    await page.reload();
+    await accounts.click();
+    await expect(caption).toHaveValue(primary);
+    await expect(variant).toHaveValue(custom);
+    expect(statusWrites).toEqual([]);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Sales " + device + " stores Vision deliverable detail and reordered roadmap phases", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-sales", { controlAuditRecords: true });
+    const table = "/rest/v1/vision_decks";
+    const updates: unknown[] = [];
+    page.on("request", (request) => {
+      if (request.url().startsWith(origin + table + "?") && request.method() === "PATCH") updates.push(request.postDataJSON());
+    });
+    const path = "/vision-studio";
+    const action = recordWorkflow("overnight-vision-roadmap-" + device + "-" + info.project.name, "staff-sales", device, path);
+    await page.goto(path);
+    await page.getByRole("button", { name: "New vision deck", exact: true }).click();
+    const experience = page.getByRole("tab", { name: "Experience", exact: true });
+    const addDeliverable = page.getByRole("button", { name: "Add deliverable", exact: true });
+    await action(experience, "Open the prospective content system and production roadmap", () => experience.click(), () => expect(addDeliverable).toBeVisible());
+    const originalDeliverables = await page.getByPlaceholder("Deliverable", { exact: true }).count();
+    const title = page.getByPlaceholder("Deliverable", { exact: true }).last();
+    const category = page.getByPlaceholder("Platform", { exact: true }).last();
+    const details = page.getByPlaceholder("What this deliverable does…", { exact: true }).last();
+    await action(addDeliverable, "Add a single new deliverable", () => addDeliverable.click(), () => expect(title).toHaveValue("New deliverable"));
+    const fill = (element: Locator, name: string, value: string) => action(element, name,
+      () => element.fill(value), () => expect(element).toHaveValue(value));
+    const quantity = page.getByRole("spinbutton", { name: `Deliverable ${originalDeliverables + 1} quantity`, exact: true });
+    const deliverableTitle = "Fixture portrait series";
+    await fill(quantity, "Set the synthetic deliverable quantity", "3");
+    await fill(title, "Name the added deliverable", deliverableTitle);
+    await fill(category, "Assign the new deliverable to a channel", "Instagram");
+    await fill(details, "Describe the expected format and coverage", "Three examples for the fixture shoot");
+    const roadmap = page.getByRole("button", { name: /^Roadmap/ });
+    const addPhase = page.getByRole("button", { name: "Add phase", exact: true });
+    await action(roadmap, "Expand the production phases", () => roadmap.click(), () => expect(addPhase).toBeVisible());
+    const phaseInputs = page.getByRole("textbox", { name: /^Phase \d+ name$/ });
+    const originalPhases = await phaseInputs.count();
+    await action(addPhase, "Add a fictional post-production phase", () => addPhase.click(), () => expect(phaseInputs).toHaveCount(originalPhases + 1));
+    const todo = "Fixture color review";
+    await fill(phaseInputs.last(), "Name the new phase", todo);
+    const timing = page.getByRole("textbox", { name: `Phase ${originalPhases + 1} timing`, exact: true });
+    const phaseDetails = page.getByRole("textbox", { name: `Phase ${originalPhases + 1} details`, exact: true });
+    await fill(timing, "Set the fictional stage timing", "Week 4");
+    await fill(phaseDetails, "Describe the editorial review", "Review the fixture grade and exports");
+    const up = page.getByRole("button", { name: "Move phase up", exact: true }).last();
+    await action(up, "Move the phase up one slot without changing its contents", () => up.click(), async () => {
+      await expect(phaseInputs.nth(originalPhases - 1)).toHaveValue(todo);
+      await expect(page.getByRole("textbox", { name: `Phase ${originalPhases} timing`, exact: true })).toHaveValue("Week 4");
+    });
+    await action(addPhase, "Add a second temporary phase to remove", () => addPhase.click(), () => expect(phaseInputs.last()).toHaveValue("New phase"));
+    const remove = page.getByRole("button", { name: "Remove phase", exact: true }).last();
+    await action(remove, "Remove only the temporary phase", () => remove.click(), async () => {
+      await expect(phaseInputs).toHaveCount(originalPhases + 1);
+      await expect(phaseInputs.nth(originalPhases - 1)).toHaveValue(todo);
+    });
+    const save = page.getByRole("button", { name: "Save", exact: true });
+    await action(save, "Persist the deliverable and exact roadmap order as a private deck", () => save.click(), async () => {
+      await expect(page.getByText("Vision deck saved.", { exact: true })).toBeVisible();
+      expect(updates).toHaveLength(1);
+      const payload = updates[0] as { content: { timeline: unknown[]; plan: { deliverables: unknown[] } } };
+      expect(payload.content.timeline).toHaveLength(originalPhases + 1);
+      expect(payload.content.timeline[originalPhases - 1]).toMatchObject({ phase: todo, timing: "Week 4", detail: "Review the fixture grade and exports" });
+      expect(payload.content.plan.deliverables.at(-1)).toMatchObject({ title: deliverableTitle, quantity: 3, platform: "Instagram", description: "Three examples for the fixture shoot" });
+    }, table);
+    await page.reload();
+    await experience.click();
+    await expect(title).toHaveValue(deliverableTitle);
+    await roadmap.click();
+    await expect(phaseInputs.nth(originalPhases - 1)).toHaveValue(todo);
+  });
+}
