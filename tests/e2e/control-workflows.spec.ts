@@ -1183,6 +1183,12 @@ for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
     await page.setViewportSize({ width, height: 852 });
     await isolate(page, baseURL!);
     await useFixture(page, "staff-sales", { controlAuditRecords: true });
+    const primaryRpc = "/rest/v1/rpc/set_crm_primary_contact";
+    let calls = 0;
+    await page.route(origin + primaryRpc, (route) => {
+      if (route.request().method() !== "POST" || ++calls > 1) return route.fallback();
+      return route.fulfill({ status: 400, json: { message: "Synthetic primary contact change rejected" } });
+    });
     const path = "/crm";
     const action = recordWorkflow("sales:" + device + ":crm-records:" + info.project.name, "staff-sales", device, path);
     await page.goto(path);
@@ -1209,10 +1215,21 @@ for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
       await expect(contact.getByText("+12025550119")).toBeVisible();
     }, "/rest/v1/crm_contacts");
     const makePrimary = contact.getByRole("button", { name: "Make primary", exact: true });
-    await action(makePrimary, "Choose the new primary contact", () => makePrimary.click(), async () => {
+    const originalPrimary = drawer.getByRole("listitem").filter({ hasText: "Sample Lead" }).getByText("Primary", { exact: true });
+    await action(makePrimary, "Keep the original primary after a rejected switch", () => makePrimary.click(), async () => {
+      await expect(page.getByText("Couldn't confirm the primary contact change. Try again.", { exact: true })).toBeVisible();
+      await expect(originalPrimary).toBeVisible();
+      await expect(drawer.getByText("Primary", { exact: true })).toHaveCount(1);
+    }, primaryRpc);
+    await page.reload();
+    await account.click();
+    await tab("Contacts").click();
+    await expect(originalPrimary).toBeVisible();
+    await action(makePrimary, "Retry and persist the new primary contact", () => makePrimary.click(), async () => {
       await expect(primary).toBeVisible();
       await expect(drawer.getByText("Primary", { exact: true })).toHaveCount(1);
-    }, "/rest/v1/crm_contacts");
+    }, primaryRpc);
+    expect(calls).toBe(2);
 
     const note = drawer.getByPlaceholder("Add a private staff note…");
     await action(tab("Notes"), "Open the private CRM notes tab", () => tab("Notes").click(), () => expect(note).toBeVisible());

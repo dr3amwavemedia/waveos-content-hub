@@ -1603,19 +1603,17 @@ function ContactsTab({ accountId, onRefresh }: { accountId: string; onRefresh: (
   });
   const primaryMutation = useMutation({
     mutationFn: async (id: string) => {
-      const { error: clearError } = await db
-        .from("crm_contacts")
-        .update({ is_primary: false })
-        .eq("account_id", accountId)
-        .eq("is_primary", true);
-      if (clearError) throw clearError;
-      const { error } = await db.from("crm_contacts").update({ is_primary: true }).eq("id", id);
+      const { error } = await db.rpc("set_crm_primary_contact", {
+        _account_id: accountId,
+        _contact_id: id,
+      });
       if (error) throw error;
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["crm", "contacts", accountId] });
+    onSuccess: () => toast.success("Primary contact updated."),
+    onError: () => toast.error("Couldn't confirm the primary contact change. Try again."),
+    onSettled: () => {
       onRefresh();
-      toast.success("Primary contact updated.");
+      return qc.invalidateQueries({ queryKey: ["crm", "contacts", accountId] });
     },
   });
 
@@ -1710,7 +1708,8 @@ function ContactsTab({ accountId, onRefresh }: { accountId: string; onRefresh: (
                 ) : (
                   <button
                     onClick={() => primaryMutation.mutate(item.id)}
-                    className="text-xs text-primary hover:underline"
+                    disabled={primaryMutation.isPending}
+                    className="text-xs text-primary hover:underline disabled:opacity-50"
                   >
                     Make primary
                   </button>

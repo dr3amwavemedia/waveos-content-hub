@@ -87,6 +87,14 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
     }];
   }
   return (request: Request, url: URL, table: string, single: boolean) => {
+    if (table === "rpc/set_crm_primary_contact" && request.method() === "POST") {
+      const { _account_id, _contact_id } = request.postDataJSON();
+      const accountContacts = tables.crm_contacts.filter((row) => row.account_id === _account_id);
+      const target = accountContacts.find((row) => row.id === _contact_id);
+      if (!target) throw new Error("Unexpected primary contact target in the audit fixture");
+      for (const row of accountContacts) row.is_primary = row === target;
+      return null;
+    }
     if (!Object.hasOwn(tables, table)) return undefined;
     const predicate = (row: Record<string, unknown>) => [...url.searchParams].every(([key, value]) => {
       if (value.startsWith("eq.")) return String(row[key]) === value.slice(3);
