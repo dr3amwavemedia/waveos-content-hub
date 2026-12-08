@@ -190,6 +190,11 @@
 /* Preserve the established purple, quick-action-first phone identity while
    tablet and desktop retain the Ocean Intelligence visual system. */
 @media (max-width: 639px) {
+  /* Passive confirmations should let taps reach the workflow beneath them. */
+  [data-sonner-toast][data-type="success"]:not(:has(button, a[href], [role="button"], [tabindex])) {
+    pointer-events: none;
+  }
+
   .waveos-app-shell:not([data-workspace-color-customized="true"]) {
     --primary: oklch(0.69 0.2 295) !important;
     --primary-glow: oklch(0.78 0.18 310) !important;

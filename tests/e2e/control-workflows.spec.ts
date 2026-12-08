@@ -414,7 +414,24 @@ for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
     "/rest/v1/rpc/admin_update_workspace_name");
     const deliveries = client.getByRole("button", { name: "Deliverables", exact: true });
     const delivery = client.getByRole("listitem").filter({ hasText: "Sample approved media" });
-    await action(deliveries, "Open the client's deliveries", () => deliveries.click(), () => expect(delivery).toBeVisible());
+    await action(deliveries, "Open the client's deliveries", async () => {
+      if (device === "phone") {
+        const notice = page.locator('[data-sonner-toast][data-type="success"]').filter({ hasText: "Client information updated." });
+        await expect(notice).toBeVisible();
+        await deliveries.evaluate((button) => button.closest(".overflow-y-auto")?.scrollTo(0, 0));
+        await expect(notice).toHaveCSS("opacity", "1");
+        const button = (await deliveries.boundingBox())!;
+        const toast = (await notice.boundingBox())!;
+        const top = Math.max(button.y, toast.y);
+        const bottom = Math.min(button.y + button.height, toast.y + toast.height);
+        expect(bottom).toBeGreaterThan(top);
+        await page.mouse.click(button.x + button.width / 2, (top + bottom) / 2);
+        await expect(deliveries).toHaveAttribute("aria-pressed", "true", { timeout: 800 });
+        await expect(notice).toBeVisible();
+        return;
+      }
+      await deliveries.click();
+    }, () => expect(delivery).toBeVisible());
     await expect(delivery.getByRole("link", { name: "Open link" })).toHaveAttribute("href", "https://example.invalid/media");
     const remove = delivery.getByRole("button", { name: "Remove delivery Sample approved media" });
     page.once("dialog", (dialog) => dialog.dismiss());
