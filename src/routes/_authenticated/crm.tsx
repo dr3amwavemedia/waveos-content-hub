@@ -1140,7 +1140,7 @@ function AccountDrawer({
   return (
     <div className="fixed inset-0 z-50">
       <button
-        className="absolute inset-0 bg-background/70 backdrop-blur-sm"
+        className="absolute inset-0 hidden bg-background/70 backdrop-blur-sm sm:block"
         onClick={onClose}
         aria-label="Close"
       />
@@ -1153,7 +1153,7 @@ function AccountDrawer({
               {account.industry || "Industry not set"}
             </p>
           </div>
-          <button onClick={onClose}>
+          <button type="button" aria-label="Close CRM record" onClick={onClose}>
             <X className="h-5 w-5" />
           </button>
         </div>

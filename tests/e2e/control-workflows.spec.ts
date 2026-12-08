@@ -2608,3 +2608,343 @@ for (const device of ["desktop", "phone"] as const) {
     await expect(page).toHaveURL(/\/videographer$/);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " keeps a discounted synthetic invoice private through a failed save", async ({ page, baseURL }, info) => {
+    test.setTimeout(75_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const resource = "/rest/v1/client_invoices";
+    const numberResource = "/rest/v1/rpc/next_invoice_number";
+    const draftNumber = "INV-AUDIT-DRAFT";
+    const writes: Record<string, unknown>[] = [];
+    const numberCalls: unknown[] = [];
+    let saved: Record<string, unknown> | null = null;
+    await page.route(origin + numberResource + "**", async (route) => {
+      numberCalls.push(route.request().postDataJSON());
+      await route.fulfill({ json: draftNumber });
+    });
+    await page.route(origin + resource + "**", async (route) => {
+      const request = route.request();
+      if (request.method() === "POST") {
+        const body = request.postDataJSON();
+        writes.push(body);
+        if (writes.length === 1) {
+          await route.fulfill({ status: 503, json: { message: "Synthetic invoice unavailable" } });
+          return;
+        }
+        saved = { ...body, id: routedInvoiceId };
+        await route.fulfill({ status: 201, json: { id: routedInvoiceId } });
+        return;
+      }
+      const params = new URL(request.url()).searchParams;
+      if (params.get("workspace_id") === "eq." + workspaceId && params.get("select")?.includes("line_items")) {
+        await route.fulfill({ json: saved ? [saved] : [] });
+        return;
+      }
+      await route.fallback();
+    });
+    const path = "/clients?client=" + workspaceId;
+    const action = recordWorkflow("overnight-invoice-draft-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const dialog = page.getByRole("dialog");
+    const invoices = dialog.getByRole("button", { name: "Invoices", exact: true });
+    const open = dialog.getByRole("button", { name: device === "phone" ? "Create Invoice" : "Add invoice", exact: true });
+    const form = dialog.locator("form").filter({ hasText: "What is the client paying for?" });
+    await action(invoices, "Open the selected client's invoices", () => invoices.click(), () => expect(open).toBeVisible());
+    await action(open, "Open a private invoice editor", () => open.click(), () => expect(form).toBeVisible());
+    const label = "Fixture autumn photography";
+    const fill = (field: Locator, description: string, value: string) => action(field, description,
+      () => field.fill(value), () => expect(field).toHaveValue(value));
+    const select = (field: Locator, description: string, value: string) => action(field, description,
+      () => field.selectOption(value), () => expect(field).toHaveValue(value));
+    const step = async (name: string, after: Locator) => {
+      if (device !== "phone") return;
+      const button = form.getByRole("button", { name, exact: true });
+      await action(button, "Open " + name + " in the phone invoice workflow", () => button.click(), async () => {
+        await expect(button).toHaveAttribute("aria-current", "step");
+        await expect(after).toBeVisible();
+      });
+    };
+    await fill(form.getByLabel("Description", { exact: true }), "Enter the synthetic invoice description", label);
+    await fill(form.getByLabel("Invoice amount", { exact: true }), "Enter the agreed invoice subtotal", "240");
+    await fill(form.getByLabel("Currency", { exact: true }), "Set the invoice currency", "USD");
+    const discount = form.getByLabel("Discount", { exact: true });
+    await step("2. Pricing", discount);
+    const fee = form.getByRole("switch", { name: "Add 2.9% service fee" });
+    await action(fee, "Disable the optional processing fee", () => fee.click(), () => expect(fee).toHaveAttribute("aria-checked", "false"));
+    await select(discount, "Use a percentage discount", "percentage");
+    await fill(form.getByRole("spinbutton", { name: "Discount percent", exact: true }), "Discount the subtotal by 12.5 percent", "12.5");
+    await expect(form.getByText("USD 210.00", { exact: true })).toBeVisible();
+    const deposit = form.getByRole("switch", { name: "Deposit", exact: true });
+    await step("3. Payment", deposit);
+    const depositAmount = form.getByRole("spinbutton", { name: "Deposit amount", exact: true });
+    await action(deposit, "Offer a deposit with half the adjusted balance", () => deposit.click(), async () => {
+      await expect(deposit).toHaveAttribute("aria-checked", "true");
+      await expect(depositAmount).toHaveValue("105.00");
+    });
+    const installments = form.getByRole("switch", { name: "Installment payments", exact: true });
+    await action(installments, "Switch to fixed installments without combining two payment plans", () => installments.click(), async () => {
+      await expect(installments).toHaveAttribute("aria-checked", "true");
+      await expect(deposit).toHaveAttribute("aria-checked", "false");
+    });
+    const monthly = form.getByRole("switch", { name: "Monthly retainer", exact: true });
+    await action(monthly, "Switch to a monthly retainer with a billing month", () => monthly.click(), async () => {
+      await expect(monthly).toHaveAttribute("aria-checked", "true");
+      await expect(form.getByLabel("Billing month", { exact: true })).toBeVisible();
+    });
+    await action(deposit, "Return to the deposit payment plan", () => deposit.click(), () => expect(depositAmount).toHaveValue("105.00"));
+    await fill(depositAmount, "Enter the desired fixed deposit", "90");
+    const received = form.getByRole("spinbutton", { name: "Total received so far", exact: true });
+    const half = form.getByRole("button", { name: "Set 50% received", exact: true });
+    await action(half, "Calculate half the adjusted total without initiating payment", () => half.click(), () => expect(received).toHaveValue("105.00"));
+    await fill(received, "Leave the private draft with no received payment", "");
+    const preview = form.getByLabel("Invoice preview");
+    await step("4. Preview", preview);
+    if (device === "phone") {
+      await expect(preview).toContainText(label);
+      await expect(preview).toContainText("USD 210.00");
+    }
+    const status = form.getByLabel("Status", { exact: true });
+    await step("5. Save", status);
+    await select(status, "Keep the invoice unpublished", "draft");
+    await fill(form.getByLabel("Due", { exact: true }), "Enter a due date", "2027-01-27");
+    const hosted = form.getByRole("group", { name: "Hosted URL", exact: true }).locator('input[type="url"]');
+    const submit = form.getByRole("button", { name: device === "phone" ? "Save invoice" : "Add invoice", exact: true });
+    await action(hosted, "Reject an insecure hosted invoice URL locally", () => hosted.fill("http://invoice.fixture.invalid"), async () => {
+      await expect(submit).toBeDisabled();
+      expect(writes).toHaveLength(0);
+    });
+    await fill(hosted, "Clear the optional invoice link", "");
+    await action(submit, "Keep the priced draft and payment terms after the fixture rejects the insert", () => submit.click(), async () => {
+      await expect(page.getByText("Synthetic invoice unavailable", { exact: true }).first()).toBeVisible();
+      await expect(status).toHaveValue("draft");
+      await expect(submit).toBeEnabled();
+      expect(writes).toHaveLength(1);
+    }, resource);
+    await action(submit, "Retry the exact private draft with no publishing or charge", () => submit.click(), async () => {
+      await expect(dialog.getByText(draftNumber, { exact: true })).toBeVisible();
+      expect(writes).toHaveLength(2);
+      expect(writes[1]).toEqual(writes[0]);
+      expect(writes[1]).toMatchObject({
+        workspace_id: workspaceId, number: draftNumber, description: label, amount_cents: 21000,
+        subtotal_cents: 24000, discount_type: "percentage", discount_value: 1250, service_fee_cents: 0,
+        status: "draft", published_at: null, paid_at: null, amount_paid_cents: 0, payment_plan: "deposit_balance",
+        checkout_payment_type: "deposit", checkout_payment_cents: 9000, hosted_url: null,
+      });
+      expect(numberCalls).toEqual([{ _workspace_id: workspaceId }, { _workspace_id: workspaceId }]);
+    }, resource);
+    await page.reload();
+    await invoices.click();
+    await expect(dialog.getByText(draftNumber, { exact: true })).toBeVisible();
+    expect(writes).toHaveLength(2);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Sales " + device + " filters and exports CRM CSV and confirms a synthetic Bloom import", async ({ page, baseURL }, info) => {
+    test.setTimeout(70_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-sales", { controlAuditRecords: true });
+    // Capture browser-generated export bytes even where the download UI is unavailable.
+    await page.addInitScript(() => {
+      const csvByUrl = new Map<string, Blob>();
+      const create = URL.createObjectURL;
+      URL.createObjectURL = (object) => {
+        const url = create(object);
+        if (object instanceof Blob && object.type.startsWith("text/csv")) csvByUrl.set(url, object);
+        return url;
+      };
+      const click = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        const blob = csvByUrl.get(this.href);
+        if (blob && this.download) {
+          csvByUrl.delete(this.href);
+          const file = this.download;
+          void blob.text().then((csv) => {
+            document.body.dataset.waveosAuditCsvFile = file;
+            document.body.dataset.waveosAuditCsv = csv;
+          });
+        }
+        click.call(this);
+      };
+    });
+    const calls: unknown[] = [];
+    let accountQueries = 0;
+    const resource = "/rest/v1/rpc/crm_import_bloom_leads";
+    page.on("request", (request) => {
+      if (request.url().startsWith(origin + "/rest/v1/crm_accounts?") && request.method() === "GET") accountQueries++;
+    });
+    await page.route(origin + resource, async (route) => {
+      calls.push(route.request().postDataJSON());
+      if (calls.length === 1) {
+        await route.fulfill({ status: 503, json: { message: "Fixture import failed" } });
+        return;
+      }
+      await route.fulfill({ json: { imported: 1, skipped: 1 } });
+    });
+    const path = "/crm";
+    const action = recordWorkflow("overnight-crm-csv-" + device + "-" + info.project.name, "staff-sales", device, path);
+    await page.goto(path);
+    const search = page.getByPlaceholder("Search business, contact, email or phone");
+    const exportList = page.getByRole("button", { name: /^Export \d+ CSV$/ });
+    await expect(exportList).toHaveText(/Export 1 CSV/);
+    await action(search, "Exclude nonmatching accounts from the export", () => search.fill("Absent audit client"), async () => {
+      await expect(exportList).toHaveText(/Export 0 CSV/);
+      await expect(exportList).toBeDisabled();
+    });
+    await action(search, "Find the synthetic account by primary contact email", () => search.fill("lead@example.invalid"),
+      () => expect(exportList).toBeEnabled());
+    const body = page.locator("body");
+    await action(exportList, "Generate the filtered CSV with only the matching account and primary contact", () => exportList.click(), async () => {
+      await expect(body).toHaveAttribute("data-waveos-audit-csv-file", /^wavecrm-\d{4}-\d{2}-\d{2}\.csv$/);
+      const csv = await body.getAttribute("data-waveos-audit-csv");
+      expect(csv?.trim().split("\r\n")).toHaveLength(2);
+      expect(csv).toContain('"Fixture design agency","Qualified","high","Sample Lead","lead@example.invalid"');
+      expect(csv).not.toContain("coordinator@example.invalid");
+    });
+    const account = page.getByRole("button", { name: new RegExp(auditAccountName, "i") }).filter({ visible: true }).first();
+    const exportOne = page.getByRole("button", { name: "Export individual CSV" });
+    await action(account, "Open the matched CRM account", () => account.click(), () => expect(exportOne).toBeVisible());
+    await action(exportOne, "Generate the named individual account CSV", () => exportOne.click(), async () => {
+      await expect(body).toHaveAttribute("data-waveos-audit-csv-file", "fixture-design-agency-crm.csv");
+      await expect(body).toHaveAttribute("data-waveos-audit-csv", /"Sample Lead","lead@example\.invalid"/);
+    });
+    const close = page.getByRole("button", { name: "Close CRM record", exact: true });
+    await action(close, "Close the CRM record from its header", () => close.click(), () => expect(exportOne).toHaveCount(0));
+    const importButton = page.getByRole("button", { name: "Import Bloom CSV" });
+    const input = page.locator('input[type="file"][accept*="text/csv"]');
+    const file = { name: "synthetic-bloom.csv", mimeType: "text/csv", buffer: Buffer.from(
+      "Business Name,Contact Name,Email,Services,Budget\r\n" +
+      '"Fixture, Import",Alex Sample,ALEX@EXAMPLE.INVALID,"Design; Video",123.45\r\n' +
+      "Fixture Duplicate,Sample Lead,lead@example.invalid,Design,100\r\n",
+    ) };
+    await action(importButton, "Open the Bloom CSV chooser", async () => {
+      const [chooser] = await Promise.all([page.waitForEvent("filechooser"), importButton.click()]);
+      expect(await chooser.element().getAttribute("accept")).toContain("text/csv");
+    }, () => expect(importButton).toBeEnabled());
+    const confirmation: string[] = [];
+    page.once("dialog", async (dialog) => { confirmation.push(dialog.message()); await dialog.dismiss(); });
+    await action(input, "Parse two draft leads and cancel before sending them", () => input.setInputFiles(file), async () => {
+      await expect.poll(() => confirmation[0]).toBe("Import 2 Bloom leads into WaveCRM?");
+      await expect(importButton).toBeEnabled();
+      expect(calls).toHaveLength(0);
+    });
+    page.once("dialog", (dialog) => dialog.accept());
+    await action(input, "Show a recoverable error from the synthetic Bloom import", () => input.setInputFiles(file), async () => {
+      await expect(page.getByText("Could not import the Bloom CSV.", { exact: true })).toBeVisible();
+      expect(calls).toHaveLength(1);
+    }, resource);
+    const previousQueries = accountQueries;
+    page.once("dialog", (dialog) => dialog.accept());
+    await action(input, "Retry the same normalized leads and refresh the account list", () => input.setInputFiles(file), async () => {
+      await expect(page.getByText("Imported 1 leads. Skipped 1 duplicate emails.", { exact: true })).toBeVisible();
+      expect(calls).toHaveLength(2);
+      expect(calls[0]).toEqual(calls[1]);
+      expect(calls[1]).toMatchObject({ _leads: [
+        { businessName: "Fixture, Import", firstName: "Alex", lastName: "Sample", email: "alex@example.invalid",
+          interestedServices: ["Design", "Video"], estimatedValueCents: 12345 },
+        { email: "lead@example.invalid" },
+      ] });
+      await expect.poll(() => accountQueries).toBeGreaterThan(previousQueries);
+    }, resource);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " opens sourced Agent metrics and retries unavailable Analytics", async ({ page, baseURL }, info) => {
+    test.setTimeout(70_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const range = { requestedRangeStart: "2026-11-08", requestedRangeEnd: "2026-12-08" };
+    const profileMessage = "Fixture profile exists and coverage is limited by its provider.";
+    let providerRequests = 0;
+    let agentRequests = 0;
+    await isolate(page, baseURL!, async (route) => {
+      const encoded = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+      const handler = Buffer.from(encoded, "base64url").toString("utf8");
+      if (handler.includes("getAgentPerformanceSnapshot_createServerFn_handler")) {
+        agentRequests++;
+        await route.fulfill({ json: { result: {
+          asOf: "2026-12-08", rangeStart: range.requestedRangeStart, rangeEnd: range.requestedRangeEnd,
+          capturedAt: "2026-12-08T10:00:00Z", message: null,
+          metrics: [{ key: "reach", label: "Reach", value: 1234, unit: "accounts", previousValue: null,
+            changePercent: null, coverage: "partial", sourceReference: "Fixture Instagram" }],
+        } } });
+        return true;
+      }
+      if (handler.includes("getSocialIntelligenceProfile_createServerFn_handler")) {
+        await route.fulfill({ json: { result: {
+          schemaAvailable: true, profile: { sync_state: "available", record_count: 24,
+            available_range_start: "2026-01-01", available_range_end: "2026-12-06", last_success_at: "2026-12-07T10:00:00Z" },
+          snapshots: [], safeMessage: profileMessage,
+        } } });
+        return true;
+      }
+      if (!handler.includes("getZernioAnalytics_createServerFn_handler")) return false;
+      providerRequests++;
+      if (providerRequests === 1) {
+        await route.fulfill({ status: 503, body: "Fixture provider temporarily unavailable" });
+        return true;
+      }
+      await route.fulfill({ json: { result: {
+        ...range, sources: (["organic", "external", "paid"] as const).map((key) => unavailableAnalyticsSource({
+          key, ...range, availability: "not_synced", safeMessage: "No fixture period metrics are available.",
+        })), sync: { state: "available", lastSuccessAt: "2026-12-07T10:00:00Z", accounts: 1 },
+      } } });
+      return true;
+    });
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    const agent = recordWorkflow("overnight-agent-performance-" + device + "-" + info.project.name, "staff-media", device, "/my-agent");
+    const analytics = recordWorkflow("overnight-analytics-recovery-" + device + "-" + info.project.name, "staff-media", device, "/analytics");
+    await page.goto("/my-agent");
+    const shortcut = page.getByRole("button", { name: /^Performance See a live snapshot$/i });
+    const openAnalytics = page.getByRole("button", { name: "Open Analytics", exact: true });
+    await agent(shortcut, "Open the Agent snapshot with scoped coverage and no invented comparison", () => shortcut.click(), async () => {
+      await expect(page.getByText("1,234", { exact: true })).toBeVisible();
+      await expect(page.getByText("partial coverage · Fixture Instagram", { exact: true })).toBeVisible();
+      await expect(page.getByText("No equal prior period", { exact: true })).toBeVisible();
+      await expect(page.getByText("Show me my performance", { exact: true })).toBeVisible();
+      expect(agentRequests).toBe(1);
+    }, "getAgentPerformanceSnapshot");
+    const collapse = page.getByRole("button", { name: "Collapse", exact: true });
+    await agent(collapse, "Collapse the snapshot without losing the conversation", () => collapse.click(), async () => {
+      await expect(openAnalytics).toHaveCount(0);
+      await expect(page.getByText("Show me my performance", { exact: true })).toBeVisible();
+    });
+    const reopen = page.getByRole("button", { name: /Performance snapshot Show/i });
+    await agent(reopen, "Reopen the cached snapshot from the same transcript", () => reopen.click(), async () => {
+      await expect(openAnalytics).toBeVisible();
+      expect(agentRequests).toBe(1);
+    });
+    const providerError = page.getByRole("alert").filter({ hasText: "Metrics are unavailable. No values were substituted." });
+    const retry = providerError.getByRole("button", { name: "Retry", exact: true });
+    const fullAnalytics = page.getByRole("button", { name: "View full analytics", exact: true });
+    await agent(openAnalytics, "Follow the staff Analytics shortcut", () => openAnalytics.click(), async () => {
+      await expect(page).toHaveURL(/\/analytics$/);
+      await expect(fullAnalytics).toBeVisible();
+    });
+    await analytics(fullAnalytics, "Open full Analytics and surface the provider failure", () => fullAnalytics.click(), async () => {
+      await expect(retry).toBeVisible();
+      await expect(page.getByRole("button", { name: "Hide full analytics", exact: true })).toHaveAttribute("aria-expanded", "true");
+    });
+    await analytics(retry, "Recover the fixture provider request without substituting values", () => retry.click(), async () => {
+      await expect(providerError).toHaveCount(0);
+      await expect(page.getByText(/Last provider sync:\s*Dec/)).toBeVisible();
+      expect(providerRequests).toBe(2);
+    }, "getZernioAnalytics");
+    const summary = page.locator("summary").filter({ hasText: /^Historical performance$/ });
+    await analytics(summary, "Expand recorded provider history and show coverage separately", () => summary.click(), async () => {
+      await expect(summary.locator("..")).toHaveAttribute("open", "");
+      await expect(page.getByText(profileMessage, { exact: true })).toBeVisible();
+      await expect(page.getByText("Records analyzed", { exact: true })).toBeVisible();
+    }, "getSocialIntelligenceProfile");
+    const refresh = page.getByRole("button", { name: "Refresh analytics", exact: true });
+    await analytics(refresh, "Refresh the isolated provider snapshot and preserve the visible history", () => refresh.click(), async () => {
+      await expect.poll(() => providerRequests).toBe(3);
+      await expect(refresh).toBeEnabled();
+      await expect(page.getByText(profileMessage, { exact: true })).toBeVisible();
+    }, "getZernioAnalytics");
+  });
+}

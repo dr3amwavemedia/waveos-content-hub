@@ -4425,7 +4425,7 @@ function InvoiceForm({
         {discountType !== "none" && (
           <Field label={discountType === "fixed" ? "Discount amount" : "Discount percent"}>
             <input
-              type="number"
+              type="number" aria-label={discountType === "fixed" ? "Discount amount" : "Discount percent"}
               min="0"
               max={discountType === "percentage" ? "100" : subtotalAmount || undefined}
               step="0.01"
@@ -4520,7 +4520,7 @@ function InvoiceForm({
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Total received so far">
           <input
-            type="number"
+            type="number" aria-label="Total received so far"
             min="0"
             max={effectiveAmount || undefined}
             step="0.01"
@@ -4551,7 +4551,7 @@ function InvoiceForm({
             label={checkoutPaymentType === "deposit" ? "Deposit amount" : "Fixed payment amount"}
           >
             <input
-              type="number"
+              type="number" aria-label={checkoutPaymentType === "deposit" ? "Deposit amount" : "Fixed payment amount"}
               min="0.01"
               max={effectiveAmount || undefined}
               step="0.01"
@@ -5871,7 +5871,7 @@ function PaymentOptionSwitch({
       </div>
       <button
         type="button"
-        role="switch"
+        role="switch" aria-label={label}
         aria-checked={enabled}
         onClick={onToggle}
         className={cn(
