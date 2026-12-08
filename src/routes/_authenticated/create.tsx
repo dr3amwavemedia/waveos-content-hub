@@ -262,7 +262,10 @@ function CreatePost() {
     search.media,
   ]);
 
-  const draftStorageKey = workspaceId ? `waveos-create-draft-${workspaceId}` : null;
+  const mediaHandoff = !search.studio && !search.id && search.media && search.destination;
+  const draftStorageKey = workspaceId
+    ? `waveos-create-draft-${workspaceId}${mediaHandoff ? `-${search.destination}-${search.media}` : ""}`
+    : null;
 
   useEffect(() => {
     if (

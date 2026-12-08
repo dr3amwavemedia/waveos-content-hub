@@ -9410,3 +9410,162 @@ for (const role of ["owner", "staff-sales"] as const) {
     });
   }
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " adds a freshly uploaded artwork layer and hands it off to Feed and Story drafts", async ({ page, baseURL }, info) => {
+    test.setTimeout(95_000);
+    page.setDefaultTimeout(12_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1440, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    const filename = "fictional-studio-photo.png";
+    const image = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPqEAAAAASUVORK5CYII=", "base64");
+    const fileId = "00000000-0000-4000-8000-000000000207";
+    const outputIds = ["00000000-0000-4000-8000-000000000208", "00000000-0000-4000-8000-000000000209"];
+    const localPreview = new URL("/fixture-artwork-preview.png", baseURL).href;
+    await page.route(localPreview, (route) => route.fulfill({ contentType: "image/png", body: image }));
+    const metadata: Record<string, unknown>[] = [];
+    const uploads: string[] = [];
+    await page.route(origin + "/storage/v1/object/**", async (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "POST, GET, OPTIONS" };
+      if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      if (path.startsWith("/storage/v1/object/sign/media/")) {
+        return route.fulfill({ status: 503, headers, json: { message: "Synthetic signer offline, use the isolated fallback image" } });
+      }
+      const prefix = "/storage/v1/object/media/" + workspaceId + "/";
+      expect(path.startsWith(prefix)).toBe(true);
+      expect(request.method()).toBe("POST");
+      expect(request.headers()["x-upsert"]).toBe("false");
+      uploads.push(path.slice(prefix.length));
+      return route.fulfill({ headers, json: { Key: path.slice("/storage/v1/object/".length) } });
+    });
+    const mediaResource = "/rest/v1/media_assets";
+    await page.route(origin + mediaResource + "**", async (route) => {
+      const request = route.request();
+      const params = new URL(request.url()).searchParams;
+      if (request.method() === "GET") {
+        const idFilter = params.get("id");
+        return route.fulfill({ json: idFilter ? metadata.filter((item) => idFilter.includes(String(item.id))) : metadata });
+      }
+      expect(request.method()).toBe("POST");
+      const data = request.postDataJSON();
+      expect(data.workspace_id).toBe(workspaceId);
+      const id = data.name === filename ? fileId : outputIds[metadata.length - 1];
+      expect(id).toBeTruthy();
+      const row = { ...data, id, source_provider: "waveos", source_web_url: localPreview,
+        created_at: "2026-12-08T15:00:00Z", archived_at: null };
+      metadata.push(row);
+      return route.fulfill({ status: 201, json: row });
+    });
+    const saves: Record<string, unknown>[] = [];
+    await page.route(origin + "/rest/v1/workflow_drafts**", async (route) => {
+      if (["POST", "PATCH"].includes(route.request().method())) saves.push(route.request().postDataJSON());
+      await route.fallback();
+    });
+    const forbidden: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "GET") return;
+      const url = new URL(request.url());
+      const handler = Buffer.from(url.pathname.split("/").at(-1) ?? "", "base64url").toString("utf8");
+      if (url.pathname === "/rest/v1/content_items" || /publishContent|publishPost/.test(handler)) forbidden.push(url.pathname);
+    });
+    const path = "/creative-studio";
+    const action = recordWorkflow("overnight-studio-upload-handoff-" + device + "-" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    const scratchKey = "waveos-create-draft-" + workspaceId;
+    const scratchTitle = "Fictional standalone composer draft";
+    await page.evaluate(([key, title]) => {
+      localStorage.setItem(key, JSON.stringify({ title, platforms: ["instagram"], pickedMedia: [] }));
+    }, [scratchKey, scratchTitle]);
+    const button = (label: string) => page.getByRole("button", { name: label, exact: true }).filter({ visible: true });
+    const close = async (title: string) => {
+      if (device === "phone") await page.getByRole("dialog", { name: title, exact: true }).getByRole("button", { name: "Close", exact: true }).click();
+    };
+    if (device === "phone") {
+      await button("Graphic Design").click();
+      await close("Templates");
+      await button("Add").click();
+    }
+    const circle = button("Circle");
+    await action(circle, "Add a circle to the open graphic without invoking external generation", () => circle.click(), async () => {
+      await close("Add");
+      await expect(button("Undo")).toBeEnabled();
+    });
+    if (device === "phone") {
+      await button("Tools").click();
+      await button("Add").click();
+    }
+    const logo = button("Workspace logo");
+    await action(logo, "Show a usable settings hint when the synthetic workspace has no logo", () => logo.click(), () =>
+      expect(page.getByText("Add a workspace logo in Settings before placing it here.", { exact: true })).toBeVisible());
+    const brand = button("Apply my brand");
+    const brandDialog = page.getByRole("dialog", { name: "Apply My Brand", exact: true });
+    await action(brand, "Open the available Brand Assist choices", () => brand.click(), () => expect(brandDialog).toBeVisible());
+    const choose = (label: string) => brandDialog.getByRole("button", { name: label, exact: true });
+    const apply = choose("Apply");
+    await choose("Replace existing logo").click();
+    await expect(apply).toBeDisabled();
+    await action(choose("Colors only"), "Select colors without changing the canvas format or requiring a logo", () => choose("Colors only").click(), () =>
+      expect(choose("Colors only")).toHaveAttribute("aria-pressed", "true"));
+    await action(apply, "Apply the workspace color mode and return to the same canvas", () => apply.click(), () =>
+      expect(brandDialog).toHaveCount(0));
+    if (device === "phone") await button("Add").click();
+    const upload = button("Upload image");
+    const layer = button("Design thumbnail " + filename);
+    await action(upload, "Choose an actual PNG and place the exact new media row on the canvas immediately", async () => {
+      const [chooser] = await Promise.all([page.waitForEvent("filechooser"), upload.click()]);
+      await chooser.setFiles({ name: filename, mimeType: "image/png", buffer: image });
+    }, async () => {
+      await expect.poll(() => metadata.length).toBe(1);
+      await expect(page.getByText("Image uploaded to the Media Library and added to this design.", { exact: true })).toBeVisible();
+      if (device === "phone") {
+        await button("More").click();
+        await button("Layers").click();
+      }
+      await expect(layer).toBeVisible();
+      expect(metadata[0]).toMatchObject({ id: fileId, name: filename, tags: ["creative-studio"], workspace_id: workspaceId, mime_type: "image/png" });
+      expect(uploads[0]).toContain(filename);
+    }, mediaResource);
+    await close("Layers");
+    if (device === "phone") await button("Done").click();
+    const save = button("Save draft");
+    await action(save, "Save the draft containing the circle and exact uploaded image", () => save.click(), async () => {
+      await expect(page.getByText("Private server draft saved.", { exact: true })).toBeVisible();
+      expect(saves.at(-1)?.payload).toMatchObject({ document: { elements: expect.arrayContaining([
+        expect.objectContaining({ type: "shape", shape: "circle" }),
+        expect.objectContaining({ type: "image", assetId: fileId, name: filename }),
+      ]) } });
+    }, "/rest/v1/workflow_drafts");
+    for (const [index, destination] of ["feed", "story"].entries()) {
+      if (index > 0) {
+        await page.goto(path);
+        await button("Restore").click();
+        if (device === "phone") await button("Done").click();
+      }
+      const proceed = button(destination === "story" ? "Post to story" : device === "phone" ? "Send to post" : "Post to feed");
+      await action(proceed, "Export the artwork and attach it to the " + destination + " composer without publishing", () => proceed.click(), async () => {
+        await expect(page).toHaveURL((url) => url.pathname === "/create" && url.searchParams.get("destination") === destination &&
+          url.searchParams.get("media") === outputIds[index]);
+        await expect(page.getByRole("img", { name: "untitled-graphic.png", exact: true })).toBeVisible();
+        await expect(page.getByRole("textbox", { name: "Post title", exact: true })).toHaveValue("");
+        if (destination === "story") {
+          await page.locator("summary").filter({ hasText: "Accounts and captions" }).click();
+          await expect(page.getByRole("radio", { name: "story", exact: true })).toBeChecked();
+        } else {
+          const feedTitle = "Fictional feed-only draft";
+          await page.getByRole("textbox", { name: "Post title", exact: true }).fill(feedTitle);
+          await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), scratchKey + "-feed-" + outputIds[index]))
+            .toContain(feedTitle);
+        }
+        expect(metadata[index + 1]).toMatchObject({ id: outputIds[index], tags: ["creative-studio", "export"], mime_type: "image/png", width: 1080, height: 1080 });
+        expect(forbidden).toHaveLength(0);
+      }, mediaResource);
+    }
+    expect(uploads).toHaveLength(3);
+    await page.goto("/create");
+    await expect(page.getByRole("textbox", { name: "Post title", exact: true })).toHaveValue(scratchTitle);
+    expect(forbidden).toHaveLength(0);
+  });
+}

@@ -442,10 +442,26 @@ for (const width of [320, 393]) {
 
 test.describe("mobile route shell audit", () => {
   const { defaultBrowserType: _browser, ...iphone } = devices["iPhone 15 Pro"];
-  test.use({ ...iphone, reducedMotion: "reduce" });
-  test.beforeEach(() =>
-    test.skip(process.env.WAVEOS_ROUTE_AUDIT !== "1", "run the extended fixture audit on demand"),
-  );
+  test.use({ ...iphone, reducedMotion: "reduce", serviceWorkers: "block" });
+  test.beforeEach(async ({ page, baseURL }) => {
+    test.skip(process.env.WAVEOS_ROUTE_AUDIT !== "1", "run the extended fixture audit on demand");
+    const base = new URL(baseURL!);
+    if (!["localhost", "127.0.0.1", "[::1]"].includes(base.hostname)) {
+      throw new Error("Use the loopback fixture server for the route audit.");
+    }
+    await page.context().route("**/*", (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const staticOrPage = !/^\/(api|mcp|_serverFn)(\/|$)/.test(url.pathname);
+      return url.origin === base.origin && staticOrPage && ["GET", "HEAD"].includes(request.method())
+        ? route.continue()
+        : route.abort("blockedbyclient");
+    });
+    await page.context().routeWebSocket("**/*", (socket) => {
+      if (new URL(socket.url()).host === base.host) socket.connectToServer();
+      else socket.close();
+    });
+  });
   for (const path of [
     "/admin",
     "/analytics",
