@@ -8335,3 +8335,225 @@ for (const device of ["desktop", "phone"] as const) {
     await expect(saved).toHaveCount(0);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " verifies isolated Settings storage OAuth handoffs and disconnects", async ({ page, baseURL }, info) => {
+    test.setTimeout(85_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const path = "/settings";
+    const fixtureBase = new URL(baseURL!).origin;
+    const action = recordWorkflow("overnight-storage-connections-" + device + "-" + info.project.name, "owner", device, path);
+    type Provider = "google_drive" | "dropbox";
+    const connected: Record<Provider, boolean> = { google_drive: false, dropbox: false };
+    const requests: Array<{ provider: Provider; action: string; workspaceId: string }> = [];
+    for (const provider of ["google_drive", "dropbox"] as const) {
+      const label = provider === "google_drive" ? "Google Drive" : "Dropbox";
+      const consentPath = "/waveos-fixture-consent-" + provider;
+      const callbackPath = "/waveos-fixture-return-" + provider;
+      const consentLink = new URL(consentPath, fixtureBase).href;
+      await page.context().route(consentLink, (route) => route.fulfill({ contentType: "text/html",
+        body: '<h1>Isolated ' + label + ' consent</h1><a href="' + callbackPath + '">Finish fixture consent</a>' }));
+      await page.context().route(new URL(callbackPath, fixtureBase).href, (route) => {
+        connected[provider] = true;
+        if (device === "phone") {
+          return route.fulfill({ contentType: "text/html",
+            body: '<script>location.replace("/settings?storage_connected=' + provider + '")</script>' });
+        }
+        return route.fulfill({ contentType: "text/html", body:
+          '<script>window.opener.postMessage({type:"waveos:external-media-oauth",connected:true,provider:' +
+          JSON.stringify(provider) + '},location.origin);window.close();</script>' });
+      });
+      await page.route(new URL("/api/external-media/" + provider, fixtureBase).href, async (route) => {
+        const data = route.request().postDataJSON();
+        expect(data.workspaceId).toBe(workspaceId);
+        requests.push({ provider, action: data.action, workspaceId: data.workspaceId });
+        switch (data.action) {
+          case "status":
+            return route.fulfill({ json: { configured: true, connected: connected[provider], reconnectRequired: false,
+              account: connected[provider] ? { email: "fixture-" + provider + "@example.invalid" } : null,
+              accessMode: provider === "google_drive" && connected[provider] ? "full_drive" : null } });
+          case "connect_full":
+          case "connect":
+            expect(data.action).toBe(provider === "google_drive" ? "connect_full" : "connect");
+            return route.fulfill({ json: { url: consentLink } });
+          case "disconnect":
+            connected[provider] = false;
+            return route.fulfill({ json: { connected: false, revoked: provider === "google_drive" } });
+          default:
+            return route.abort("blockedbyclient");
+        }
+      });
+    }
+    await page.goto(path);
+    for (const provider of ["google_drive", "dropbox"] as const) {
+      const label = provider === "google_drive" ? "Google Drive" : "Dropbox";
+      const card = page.locator(".surface-card").filter({ has: page.getByRole("heading", { name: label, exact: true }) });
+      const connect = card.getByRole("button", { name: provider === "google_drive" ? "Connect full Drive" : "Connect", exact: true });
+      const disconnect = card.getByRole("button", { name: "Disconnect", exact: true });
+      await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
+      await action(connect, "Follow the correct isolated " + label + " authorization path and return with the scoped account", async () => {
+        let consent = page;
+        if (device === "desktop") {
+          [consent] = await Promise.all([page.waitForEvent("popup"), connect.click()]);
+        } else {
+          await connect.click();
+        }
+        await expect(consent.getByRole("heading", { name: "Isolated " + label + " consent", exact: true })).toBeVisible();
+        await consent.getByRole("link", { name: "Finish fixture consent", exact: true }).click();
+      }, async () => {
+        await expect(page).toHaveURL(new URL(path, fixtureBase).href);
+        await expect(disconnect).toBeEnabled();
+        await expect(card.getByText("fixture-" + provider + "@example.invalid", { exact: true })).toBeVisible();
+        if (provider === "google_drive") await expect(card.getByText("Full Drive browsing enabled", { exact: true })).toBeVisible();
+        expect(requests.filter((row) => row.provider === provider && row.action.startsWith("connect"))).toEqual([
+          { provider, action: provider === "google_drive" ? "connect_full" : "connect", workspaceId },
+        ]);
+      }, "/api/external-media/" + provider);
+      await action(disconnect, "Disconnect only the isolated " + label + " workspace binding", () => disconnect.click(), async () => {
+        await expect(card.getByText("Not connected", { exact: true })).toBeVisible();
+        await expect(connect).toBeEnabled();
+        expect(requests.filter((row) => row.action === "disconnect" && row.provider === provider)).toHaveLength(1);
+      }, "/api/external-media/" + provider);
+    }
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " retries the isolated Frame.io service authorization from Settings", async ({ page, baseURL }, info) => {
+    test.setTimeout(55_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const path = "/settings";
+    const action = recordWorkflow("overnight-frameio-service-oauth-" + device + "-" + info.project.name, "owner", device, path);
+    const consentPath = "/waveos-fixture-frameio-consent";
+    const returnedPath = "/waveos-fixture-frameio-return";
+    const callback = new URL(returnedPath, baseURL).href;
+    const consent = new URL(consentPath, baseURL).href;
+    const requests: Array<Record<string, unknown>> = [];
+    let retested = false;
+    let connected = false;
+    await page.context().route(consent, (route) => route.fulfill({ contentType: "text/html",
+      body: '<h1>Isolated Frame.io consent</h1><a href="' + returnedPath + '">Finish fixture consent</a>' }));
+    await page.context().route(callback, (route) => {
+      connected = true;
+      return route.fulfill({ contentType: "text/html",
+        body: '<script>location.replace("/settings?frameio_connected=true")</script>' });
+    });
+    await page.route(new URL("/api/frameio", baseURL).href, async (route) => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      if (body.action === "status") return route.fulfill({ json: { configured: true, connected,
+        email: connected ? "fictional-frameio@example.invalid" : null } });
+      if (body.action === "connect") {
+        if (!retested) {
+          retested = true;
+          return route.fulfill({ status: 503, json: { error: "Synthetic service authorization unavailable" } });
+        }
+        return route.fulfill({ json: { url: consent } });
+      }
+      expect(body).toEqual({ action: "disconnect" });
+      connected = false;
+      return route.fulfill({ json: { connected: false } });
+    });
+    await page.goto(path + "?frameio_error=invalid_state");
+    const section = page.locator("section").filter({ has: page.getByRole("heading", { name: "Dream Wave Frame.io", exact: true }) });
+    const connect = section.getByRole("button", { name: "Connect Frame.io", exact: true });
+    const disconnect = section.getByRole("button", { name: "Disconnect", exact: true });
+    await expect(section.getByRole("alert")).toContainText("sign-in expired or was cancelled");
+    await expect(page).toHaveURL(/\/settings$/);
+    await action(connect, "Keep the existing Settings route usable after an isolated connection error", () => connect.click(), async () => {
+      await expect(page.getByText("Synthetic service authorization unavailable", { exact: true })).toBeVisible();
+      await expect(connect).toBeEnabled();
+      expect(connected).toBe(false);
+    }, "/api/frameio");
+    await action(connect, "Use only the synthetic provider URL and reconcile the completed callback", async () => {
+      await connect.click();
+      await expect(page.getByRole("heading", { name: "Isolated Frame.io consent", exact: true })).toBeVisible();
+      await page.getByRole("link", { name: "Finish fixture consent", exact: true }).click();
+    }, async () => {
+      await expect(page).toHaveURL(/\/settings$/);
+      await expect(section.getByRole("status")).toContainText("Frame.io connected successfully");
+      await expect(section.getByText("fictional-frameio@example.invalid", { exact: true })).toBeVisible();
+      expect(requests.filter((row) => row.action === "connect")).toEqual([{ action: "connect" }, { action: "connect" }]);
+    }, "/api/frameio");
+    await action(disconnect, "Disconnect only the fictional company service", () => disconnect.click(), async () => {
+      await expect(section.getByText("Not connected", { exact: true })).toBeVisible();
+      await expect(connect).toBeEnabled();
+      expect(requests.filter((row) => row.action === "disconnect")).toEqual([{ action: "disconnect" }]);
+    }, "/api/frameio");
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " assigns and removes the correct synthetic project staff member", async ({ page, baseURL }, info) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const crew = { user_id: "00000000-0000-4000-8000-000000000191", first_name: "Fictional", last_name: "Operator" };
+    const second = { user_id: "00000000-0000-4000-8000-000000000192", first_name: "Fictional", last_name: "Assistant" };
+    const assignmentId = "00000000-0000-4000-8000-000000000193";
+    const resource = "/rest/v1/project_staff_assignments";
+    const writes: Record<string, unknown>[] = [];
+    const deletions: string[] = [];
+    let assigned: Record<string, unknown> | null = null;
+    await page.route(origin + "/rest/v1/rpc/get_staff_directory", (route) => route.fulfill({ json: [crew, second] }));
+    await page.route(origin + resource + "**", async (route) => {
+      const request = route.request();
+      const query = new URL(request.url()).searchParams;
+      if (request.method() === "GET") {
+        expect(query.get("project_id")).toBe("eq." + projectId);
+        return route.fulfill({ json: assigned ? [assigned] : [] });
+      }
+      if (request.method() === "POST") {
+        const data = request.postDataJSON();
+        writes.push(data);
+        if (writes.length === 1) return route.fulfill({ status: 503, json: { message: "Synthetic assignment unavailable" } });
+        assigned = { ...data, id: assignmentId };
+        return route.fulfill({ status: 201, json: null });
+      }
+      expect(request.method()).toBe("DELETE");
+      deletions.push(query.get("id") || "");
+      assigned = null;
+      return route.fulfill({ status: 204 });
+    });
+    const path = "/projects";
+    const action = recordWorkflow("overnight-project-staff-assign-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const project = page.getByRole("button", { name: /Fixture project/ });
+    await project.click();
+    const team = page.locator("section").filter({ has: page.getByRole("heading", { name: "Staff assignments", exact: true }) });
+    const member = team.getByRole("combobox");
+    const position = team.getByPlaceholder("Position (e.g. Lead videographer)");
+    const assign = team.getByRole("button", { name: "Assign", exact: true });
+    const row = team.getByRole("listitem").filter({ hasText: "Fictional Operator" });
+    await expect(assign).toBeDisabled();
+    await member.selectOption(second.user_id);
+    await action(member, "Select the intended staff member rather than the other synthetic option", () => member.selectOption(crew.user_id), () =>
+      expect(member).toHaveValue(crew.user_id));
+    const task = "Fictional camera lead";
+    await action(position, "Set the specific project role", () => position.fill(task), () => expect(position).toHaveValue(task));
+    await action(assign, "Retain the chosen member and role after a rejected assignment", () => assign.click(), async () => {
+      await expect(page.getByText(/Could not assign staff|Synthetic assignment unavailable/)).toBeVisible();
+      await expect(position).toHaveValue(task);
+      await expect(member).toHaveValue(crew.user_id);
+      await expect(row).toHaveCount(0);
+    }, resource);
+    await action(assign, "Add only the requested fictional member and clear the entry form", () => assign.click(), async () => {
+      await expect(row).toContainText(task);
+      await expect(member).toHaveValue("");
+      expect(writes).toEqual(Array(2).fill({ project_id: projectId, user_id: crew.user_id, position: task }));
+    }, resource);
+    await page.reload();
+    await project.click();
+    await expect(row).toHaveCount(1);
+    const remove = row.getByRole("button", { name: "Remove assignment", exact: true });
+    await action(remove, "Remove only the exact synthetic assignment", () => remove.click(), async () => {
+      await expect(row).toHaveCount(0);
+      expect(deletions).toEqual(["eq." + assignmentId]);
+    }, resource);
+  });
+}
