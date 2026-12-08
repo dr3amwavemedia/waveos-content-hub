@@ -7123,3 +7123,447 @@ for (const device of ["desktop", "phone"] as const) {
     await expect(row).toHaveCount(1);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Crew " + device + " saves distinct project planning tools and links a published fixture board", async ({ page, baseURL }, info) => {
+    test.setTimeout(95_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-crew", { controlAuditRecords: true });
+    await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async (text: string) => { document.documentElement.dataset.auditBoardClipboard = text; },
+    } }));
+    const id = "00000000-0000-4000-8000-000000000149";
+    const boardId = "00000000-0000-4000-8000-000000000150";
+    const boardToken = "fixture-planning-board-link";
+    const title = "Fictional planning workbook";
+    const project = { id, title, status: "shooting", workspace_id: workspaceId,
+      client_snapshot: { businessName: "Fixture Production Planning" }, client_synced_at: "2026-12-08T12:00:00Z" };
+    const planning: Record<string, string | null> = { story: "Fictional opening thought", script: null, equipment: null,
+      shot_list: null, organization: null, vision_board_id: null, updated_at: "2026-12-08T12:00:00.000Z" };
+    const changes: Record<string, string | null>[] = [];
+    let blockPlanning = true;
+    let planningLoads = 0;
+    const resource = "/rest/v1/production_projects";
+    await page.route(origin + resource + "**", async (route) => {
+      const request = route.request();
+      const query = new URL(request.url()).searchParams;
+      if (request.method() === "GET") {
+        if (!query.get("select")?.startsWith("story,script")) return route.fulfill({ json: [project] });
+        expect(query.get("id")).toBe("eq." + id);
+        planningLoads += 1;
+        return blockPlanning ? route.fulfill({ status: 400, json: { message: "Synthetic planning read unavailable" } })
+          : route.fulfill({ json: planning });
+      }
+      expect(request.method()).toBe("PATCH");
+      expect(query.get("id")).toBe("eq." + id);
+      expect(query.get("updated_at")).toBe("eq." + planning.updated_at);
+      const change = request.postDataJSON();
+      changes.push(change);
+      Object.assign(planning, change, { updated_at: new Date(Date.UTC(2026, 11, 8, 12, 0, changes.length)).toISOString() });
+      return route.fulfill({ json: [{ updated_at: planning.updated_at }] });
+    });
+    await page.route(origin + "/rest/v1/production_vision_boards**", (route) => route.fulfill({ json: [{
+      id: boardId, project_name: "Synthetic published moodboard", status: "published", public_token: boardToken,
+    }] }));
+    const path = "/videographer";
+    const action = recordWorkflow("overnight-production-planning-" + device + "-" + info.project.name, "staff-crew", device, path);
+    await page.goto(path);
+    const open = page.getByRole("button", { name: new RegExp(title + " Open project") });
+    await open.click();
+    const tools = page.getByRole("region", { name: "Project planning", exact: true });
+    const button = (name: string) => tools.getByRole("button", { name, exact: true });
+    const retry = button("Try again");
+    const board = tools.getByRole("combobox", { name: "Project vision board", exact: true });
+    await expect(retry).toBeVisible({ timeout: 15_000 });
+    blockPlanning = false;
+    await action(retry, "Recover the same project's planning tools after an isolated read failure", () => retry.click(), async () => {
+      await expect(board).toBeEnabled();
+      expect(planningLoads).toBeGreaterThan(1);
+    }, resource);
+    const selectedBoard = tools.getByRole("link", { name: "Open board", exact: true });
+    const copyBoard = button("Copy freelance share link");
+    await action(board, "Link the selected existing board from this project only", () => board.selectOption(boardId), async () => {
+      await expect(selectedBoard).toHaveAttribute("href", "/vision-board/" + boardId);
+      await expect(copyBoard).toBeEnabled();
+      expect(changes[0]).toEqual({ vision_board_id: boardId });
+    }, resource);
+    await action(copyBoard, "Copy the exact existing published freelance link", () => copyBoard.click(), () =>
+      expect(page.locator("html")).toHaveAttribute("data-audit-board-clipboard", new URL("/storyboard/" + boardToken, baseURL).href));
+    const story = button("Story");
+    const script = button("Script");
+    const equipment = button("Equipment");
+    const shots = button("Shot list");
+    const crew = button("Organization map");
+    const storyField = tools.getByRole("textbox", { name: "Story", exact: true });
+    const scriptField = tools.getByRole("textbox", { name: "Script", exact: true });
+    const save = button("Save");
+    await action(story, "Open the current project story", () => story.click(), () => expect(storyField).toHaveValue("Fictional opening thought"));
+    await storyField.fill("Fictional story revision");
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await action(script, "Keep unsaved Story content when cancelling a tool change", () => script.click(), async () => {
+      await expect(story).toHaveAttribute("aria-pressed", "true");
+      await expect(storyField).toHaveValue("Fictional story revision");
+      expect(changes).toHaveLength(1);
+    });
+    await action(save, "Save the story with the current revision only", () => save.click(), async () => {
+      await expect(save).toBeDisabled();
+      expect(changes.at(-1)).toEqual({ story: "Fictional story revision" });
+    }, resource);
+    await action(script, "Open a separate empty script area", () => script.click(), () => expect(scriptField).toHaveValue(""));
+    await action(scriptField, "Keep the new script out of the story", () => scriptField.fill("Fictional script notes"), () =>
+      expect(scriptField).toHaveValue("Fictional script notes"));
+    await save.click();
+    await expect(save).toBeDisabled();
+    await action(equipment, "Open the project equipment checklist", () => equipment.click(), () =>
+      expect(tools.getByRole("textbox", { name: "New equipment item", exact: true })).toBeVisible());
+    const item = tools.getByRole("textbox", { name: "New equipment item", exact: true });
+    const add = button("Add");
+    const camera = "Fixture overhead camera";
+    await action(item, "Enable the add control for the fictional camera", () => item.fill(camera), () => expect(add).toBeEnabled());
+    const cameraItem = tools.getByRole("checkbox", { name: camera, exact: true });
+    await action(add, "Add exactly one checklist row to the unsaved project", () => add.click(), () => expect(cameraItem).not.toBeChecked());
+    await action(cameraItem, "Check off the equipment and update the count", () => cameraItem.check(), () => expect(tools.getByText("1 of 1 completed", { exact: true })).toBeVisible());
+    await save.click();
+    await expect(save).toBeDisabled();
+    await action(shots, "Open the separate shot list", () => shots.click(), () =>
+      expect(tools.getByRole("textbox", { name: "New shot item", exact: true })).toBeVisible());
+    const shot = tools.getByRole("textbox", { name: "New shot item", exact: true });
+    await shot.fill("Fictional wide shot");
+    await shot.press("Enter");
+    await expect(tools.getByRole("checkbox", { name: "Fictional wide shot", exact: true })).toBeVisible();
+    await save.click();
+    await expect(save).toBeDisabled();
+    await action(crew, "Open the dedicated crew organization tool", () => crew.click(), () =>
+      expect(tools.getByRole("heading", { name: "Crew organization", exact: true })).toBeVisible());
+    const original = tools.locator("summary").filter({ hasText: "Original notes and crew text" });
+    const responsibilities = tools.getByPlaceholder("Crew roles, responsibilities and project structure");
+    await action(original, "Expose the editable project organization notes", () => original.click(), () => expect(responsibilities).toBeVisible());
+    await responsibilities.fill("Fictional safety lead tracks setup.");
+    await save.click();
+    await expect(save).toBeDisabled();
+    expect(changes).toEqual([
+      { vision_board_id: boardId }, { story: "Fictional story revision" }, { script: "Fictional script notes" },
+      { equipment: expect.stringContaining("- [x] " + camera) }, { shot_list: expect.stringContaining("Fictional wide shot") },
+      { organization: "Fictional safety lead tracks setup." },
+    ]);
+
+    await page.reload();
+    await open.click();
+    await expect(board).toHaveValue(boardId);
+    await equipment.click();
+    await expect(cameraItem).toBeChecked();
+    await story.click();
+    await expect(storyField).toHaveValue("Fictional story revision");
+    await script.click();
+    await expect(scriptField).toHaveValue("Fictional script notes");
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("DWM client " + device + " restores and updates only the active profile contact preferences", async ({ page, baseURL }, info) => {
+    test.setTimeout(55_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    const { switchProfile } = await useFixture(page, "client", { controlAuditRecords: true });
+    const profileId = "00000000-0000-4000-8000-000000000001";
+    const otherProfile = "00000000-0000-4000-8000-000000000159";
+    const settings = new Map([
+      [profileId, { preferred_method: "phone", best_time: "Fictional weekday AM", contact_email: "caller@example.invalid", contact_phone: "212-555-0112" }],
+      [otherProfile, { preferred_method: "waveos", best_time: "Only the other profile", contact_email: "separate@example.invalid", contact_phone: "" }],
+    ]);
+    let activeProfile = profileId;
+    let failRead = true;
+    const writes: Record<string, unknown>[] = [];
+    const reads: string[] = [];
+    await page.route(origin + "/rest/v1/client_contact_preferences**", async (route) => {
+      expect(route.request().method()).toBe("GET");
+      const query = new URL(route.request().url()).searchParams;
+      expect(query.get("workspace_id")).toBe("eq." + workspaceId);
+      expect(query.get("user_id")).toBe("eq." + activeProfile);
+      reads.push(activeProfile);
+      return failRead ? route.fulfill({ status: 400, json: { message: "Synthetic preference store unavailable" } })
+        : route.fulfill({ json: settings.get(activeProfile) });
+    });
+    const resource = "/rest/v1/rpc/phase4_save_contact_preferences";
+    await page.route(origin + resource, async (route) => {
+      const request = route.request().postDataJSON();
+      writes.push(request);
+      expect(request._workspace_id).toBe(workspaceId);
+      if (writes.length === 1) return route.fulfill({ status: 503, json: { message: "Synthetic preference save unavailable" } });
+      settings.set(activeProfile, { preferred_method: request._preferred_method,
+        best_time: request._best_time, contact_email: request._contact_email, contact_phone: request._contact_phone });
+      return route.fulfill({ json: null });
+    });
+    const path = "/approvals";
+    const action = recordWorkflow("overnight-client-preferences-" + device + "-" + info.project.name, "client", device, path);
+    const enter = async () => {
+      await page.getByRole("button", { name: "Client center", exact: true }).click();
+      await page.getByRole("button", { name: "Contact preferences", exact: true }).click();
+    };
+    await page.goto(path);
+    await enter();
+    const save = page.getByRole("button", { name: "Save preferences", exact: true });
+    const retry = page.getByRole("button", { name: "Retry", exact: true }).filter({ visible: true });
+    const best = page.getByPlaceholder("Best time to reach you");
+    const method = page.getByRole("combobox", { name: "Preferred contact method", exact: true });
+    const email = page.getByPlaceholder("Contact email");
+    const phone = page.getByPlaceholder("Contact phone");
+    await expect(page.getByRole("alert").filter({ hasText: "Contact preferences could not be loaded" })).toBeVisible({ timeout: 14_000 });
+    await expect(save).toHaveCount(0);
+    failRead = false;
+    await action(retry, "Load the existing preferences for the signed-in synthetic profile", () => retry.click(), async () => {
+      await expect(method).toHaveValue("phone");
+      await expect(email).toHaveValue("caller@example.invalid");
+      await expect(best).toHaveValue("Fictional weekday AM");
+      await expect(phone).toHaveValue("212-555-0112");
+    }, "client_contact_preferences");
+    await action(method, "Choose the fictional profile's new contact method", () => method.selectOption("text"), () => expect(method).toHaveValue("text"));
+    await best.fill("Fictional evenings");
+    await action(save, "Retain entered preferences after an isolated update failure", () => save.click(), async () => {
+      await expect(page.getByText("Synthetic preference save unavailable", { exact: true })).toBeVisible();
+      await expect(save).toBeEnabled();
+      await expect(method).toHaveValue("text");
+      await expect(best).toHaveValue("Fictional evenings");
+    }, resource);
+    await action(save, "Save the same preference fields only for the current profile", () => save.click(), async () => {
+      await expect(page.getByText("Contact preferences saved.", { exact: true })).toBeVisible();
+      expect(writes).toEqual(Array(2).fill({ _workspace_id: workspaceId, _preferred_method: "text", _best_time: "Fictional evenings",
+        _contact_email: "caller@example.invalid", _contact_phone: "212-555-0112" }));
+      expect(settings.get(otherProfile)?.contact_email).toBe("separate@example.invalid");
+    }, resource);
+    await page.reload();
+    await enter();
+    await expect(method).toHaveValue("text");
+    await expect(best).toHaveValue("Fictional evenings");
+    activeProfile = otherProfile;
+    await switchProfile(otherProfile);
+    await enter();
+    await expect(email).toHaveValue("separate@example.invalid");
+    await expect(method).toHaveValue("waveos");
+    expect(new Set(reads)).toEqual(new Set([profileId, otherProfile]));
+    expect(writes).toHaveLength(2);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " manages synthetic request statuses and reopens a scoped checklist item", async ({ page, baseURL }, info) => {
+    test.setTimeout(85_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const id = "fixture-managed-request";
+    const title = "Synthetic service scheduling request";
+    const referenceUrl = "https://example.invalid/synthetic-request-reference";
+    const storagePath = workspaceId + "/fixture-approval/shot-list.pdf";
+    const signedUrl = "/object/sign/client-request-attachments/" + storagePath + "?token=fixture";
+    const uploadButton = "Open attachment";
+    let status = "submitted";
+    const statusUpdates: string[] = [];
+    const emails: Record<string, unknown>[] = [];
+    const checklist: Array<{ id: string; title: string; checklist_type: string; status: string }> = [];
+    const activity: Record<string, unknown>[] = [];
+    const checklistChanges: Record<string, unknown>[] = [];
+    await page.context().route(referenceUrl, (route) => route.fulfill({
+      contentType: "text/html", body: "<h1>Isolated approval reference</h1>",
+    }));
+    await page.addInitScript(() => {
+      const open = window.open.bind(window);
+      window.open = (url, ...args) => {
+        if (String(url).includes("/client-request-attachments/")) {
+          document.documentElement.dataset.auditClientAttachment = String(url);
+          return null;
+        }
+        return open(url, ...args);
+      };
+    });
+    await page.route(origin + "/rest/v1/client_requests**", async (route) => {
+      const request = route.request();
+      expect(request.method()).toBe("GET");
+      expect(new URL(request.url()).searchParams.get("workspace_id")).toBe("eq." + workspaceId);
+      await route.fulfill({ json: [{ id, title, status, request_type: "service", decision: "pending",
+        reference_url: referenceUrl, attachment_path: storagePath }] });
+    });
+    await page.route(origin + "/storage/v1/object/sign/client-request-attachments/**", async (route) => {
+      expect(route.request().method()).toBe("POST");
+      expect(new URL(route.request().url()).pathname).toBe("/storage/v1/object/sign/client-request-attachments/" + storagePath);
+      expect(route.request().postDataJSON()).toEqual({ expiresIn: 60 });
+      await route.fulfill({ json: { signedURL: signedUrl } });
+    });
+    await page.route(origin + "/rest/v1/rpc/update_client_service_request_status", async (route) => {
+      const { _request_id, _status } = route.request().postDataJSON();
+      statusUpdates.push(_status);
+      expect(_request_id).toBe(id);
+      status = _status;
+      await route.fulfill({ json: null });
+    });
+    await page.route(origin + "/functions/v1/transactional-email", async (route) => {
+      emails.push(route.request().postDataJSON());
+      await route.fulfill({ json: { sent: 0 } });
+    });
+    await page.route(origin + "/rest/v1/client_checklist_items**", async (route) => {
+      const request = route.request();
+      expect(request.method()).toBe("GET");
+      expect(new URL(request.url()).searchParams.get("workspace_id")).toBe("eq." + workspaceId);
+      await route.fulfill({ json: checklist });
+    });
+    const checklistTitle = "Fictional studio access checklist item";
+    await page.route(origin + "/rest/v1/rpc/phase4_add_standard_onboarding", async (route) => {
+      expect(route.request().postDataJSON()).toEqual({ _workspace_id: workspaceId });
+      if (!checklist.some((row) => row.id === "fixture-standard")) {
+        checklist.push({ id: "fixture-standard", title: "Synthetic standard onboarding", checklist_type: "onboarding", status: "open" });
+      }
+      await route.fulfill({ json: null });
+    });
+    await page.route(origin + "/rest/v1/rpc/phase4_add_checklist_item", async (route) => {
+      const { _title, _checklist_type, _workspace_id } = route.request().postDataJSON();
+      expect(_workspace_id).toBe(workspaceId);
+      checklist.push({ id: "fixture-custom", title: _title, checklist_type: _checklist_type, status: "open" });
+      await route.fulfill({ json: null });
+    });
+    await page.route(origin + "/rest/v1/rpc/phase4_set_checklist_status", async (route) => {
+      const data = route.request().postDataJSON();
+      checklistChanges.push(data);
+      const item = checklist.find((entry) => entry.id === data._item_id)!;
+      item.status = data._status;
+      activity.unshift({ id: "fixture-activity-" + checklistChanges.length, action: "checklist_status_changed",
+        safe_metadata: { title: item.title, status: item.status }, created_at: "2026-12-08T14:30:00Z" });
+      await route.fulfill({ json: null });
+    });
+    await page.route(origin + "/rest/v1/activity_logs**", async (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      if (query.get("select") !== "id,action,safe_metadata,created_at") return route.fallback();
+      expect(query.get("workspace_id")).toBe("eq." + workspaceId);
+      await route.fulfill({ json: activity });
+    });
+    const path = "/approvals";
+    const action = recordWorkflow("overnight-client-center-checklist-" + device + "-" + info.project.name, "owner", device, path);
+    const center = page.getByRole("button", { name: "Client center", exact: true });
+    await page.goto(path);
+    await center.click();
+    await expect(page.getByText(title, { exact: true })).toBeVisible();
+    const reference = page.getByRole("link", { name: "Open reference link", exact: true });
+    await action(reference, "Open the stored fictional request reference and remain in Approvals", async () => {
+      const [popup] = await Promise.all([page.waitForEvent("popup"), reference.click()]);
+      await expect(popup.getByRole("heading", { name: "Isolated approval reference", exact: true })).toBeVisible();
+      await popup.close();
+    }, () => expect(page).toHaveURL(/\/approvals$/));
+    const attachment = page.getByRole("button", { name: uploadButton, exact: true });
+    await action(attachment, "Authorize and open this request's synthetic attachment only", () => attachment.click(), () =>
+      expect(page.locator("html")).toHaveAttribute("data-audit-client-attachment", origin + "/storage/v1" + signedUrl));
+    const selectStatus = page.getByRole("combobox", { name: "Request status", exact: true });
+    for (const nextStatus of ["reviewing", "scheduled", "in_progress", "completed", "closed", "submitted"]) {
+      await action(selectStatus, "Record the chosen service request status " + nextStatus, () => selectStatus.selectOption(nextStatus), async () => {
+        const idea = page.getByText(nextStatus.replace("_", " "), { exact: true }).filter({ visible: true });
+        await expect(idea).toBeVisible();
+        await expect(selectStatus).toBeEnabled();
+        expect(emails.at(-1)).toMatchObject({ workspaceId, event: "request_updated", title, status: nextStatus });
+      }, "update_client_service_request_status");
+    }
+    expect(statusUpdates).toEqual(["reviewing", "scheduled", "in_progress", "completed", "closed", "submitted"]);
+    const checklistButton = page.getByRole("button", { name: "Checklist", exact: true });
+    const standard = page.getByRole("button", { name: "Add standard onboarding", exact: true });
+    await action(checklistButton, "Open the actual checklist and show its empty state", () => checklistButton.click(), () =>
+      expect(page.getByText("No checklist items yet.", { exact: true })).toBeVisible());
+    await action(standard, "Load an existing synthetic onboarding template", () => standard.click(), () =>
+      expect(page.getByText("Synthetic standard onboarding", { exact: true })).toHaveCount(1));
+    const type = page.getByRole("combobox", { name: "Checklist type", exact: true });
+    await action(type, "Switch the new item from Onboarding to Project", () => type.selectOption("project"), () => expect(type).toHaveValue("project"));
+    const field = page.getByPlaceholder("Add checklist item");
+    const add = page.getByRole("button", { name: "Add", exact: true });
+    await expect(add).toBeDisabled();
+    await field.fill(checklistTitle);
+    await action(add, "Add the project checklist record and clear only its entry field", () => add.click(), async () => {
+      await expect(page.getByText(checklistTitle, { exact: true })).toBeVisible();
+      await expect(field).toHaveValue("");
+      expect(checklist[1]).toMatchObject({ title: checklistTitle, checklist_type: "project", status: "open" });
+    }, "phase4_add_checklist_item");
+    const toggle = page.getByRole("button", { name: checklistTitle, exact: true });
+    await action(toggle, "Complete the specific project checklist record", () => toggle.click(), () => expect(toggle).toHaveAttribute("aria-pressed", "true"), "phase4_set_checklist_status");
+    await action(toggle, "Reopen the same project checklist record", () => toggle.click(), () => expect(toggle).toHaveAttribute("aria-pressed", "false"), "phase4_set_checklist_status");
+    expect(checklistChanges).toEqual([{ _item_id: "fixture-custom", _status: "completed" }, { _item_id: "fixture-custom", _status: "open" }]);
+    const timeline = page.getByRole("button", { name: "Timeline", exact: true });
+    await action(timeline, "Show the two resulting timeline entries for this checklist item", () => timeline.click(), () =>
+      expect(page.getByText("checklist status changed — " + checklistTitle, { exact: true })).toHaveCount(2));
+    await page.reload();
+    await center.click();
+    await checklistButton.click();
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  });
+}
+
+test("Owner phone navigates the invoice steps with Back and Continue without issuing an invoice", async ({ page, baseURL }, info) => {
+  test.setTimeout(52_000);
+  await page.setViewportSize({ width: 393, height: 852 });
+  await isolate(page, baseURL!);
+  await useFixture(page, "owner", { controlAuditRecords: true });
+  const path = "/clients?client=" + workspaceId;
+  const action = recordWorkflow("overnight-mobile-invoice-stepper-" + info.project.name, "owner", "phone", path);
+  const writes: string[] = [];
+  await page.route(origin + "/rest/v1/rpc/next_invoice_number", (route) => {
+    writes.push("allocate number");
+    return route.fulfill({ json: "SYNTHETIC-NEVER-ISSUED" });
+  });
+  await page.route(origin + "/rest/v1/client_invoices**", async (route) => {
+    if (route.request().method() === "GET") return route.fallback();
+    writes.push(route.request().method());
+    return route.abort("blockedbyclient");
+  });
+  await page.goto(path);
+  const drawer = page.getByRole("dialog");
+  await drawer.getByRole("button", { name: "Invoices", exact: true }).click();
+  await drawer.getByRole("button", { name: "Create Invoice", exact: true }).click();
+  const form = drawer.locator("form").filter({ hasText: "What is the client paying for?" });
+  const back = form.getByRole("button", { name: "Back", exact: true });
+  const next = form.getByRole("button", { name: "Continue", exact: true });
+  const amount = form.getByLabel("Invoice amount", { exact: true });
+  const description = form.getByLabel("Description", { exact: true });
+  const steps = form.getByRole("navigation", { name: "Workflow steps" });
+  const step = (label: string) => steps.getByRole("button", { name: label, exact: true });
+  await expect(back).toBeDisabled();
+  await expect(next).toBeDisabled();
+  await description.fill("Fictional invoice stepper draft");
+  await amount.fill("87.50");
+  await action(next, "Show pricing only after entering the fixture amount", () => next.click(), async () => {
+    await expect(step("2. Pricing")).toHaveAttribute("aria-current", "step");
+    await expect(form.getByText("Invoice total", { exact: true })).toBeVisible();
+  });
+  await action(back, "Return to the invoice with the amount and description retained", () => back.click(), async () => {
+    await expect(step("1. Invoice")).toHaveAttribute("aria-current", "step");
+    await expect(amount).toHaveValue("87.50");
+    await expect(description).toHaveValue("Fictional invoice stepper draft");
+  });
+  await next.click();
+  await next.click();
+  await expect(step("3. Payment")).toHaveAttribute("aria-current", "step");
+  await expect(form.getByText("Client payment options", { exact: true })).toBeVisible();
+  await next.click();
+  await expect(step("4. Preview")).toHaveAttribute("aria-current", "step");
+  await action(next, "Reach Save without submitting while switching from Preview", () => next.click(), async () => {
+    await expect(step("5. Save")).toHaveAttribute("aria-current", "step");
+    await expect(form.getByRole("button", { name: "Save invoice", exact: true })).toBeEnabled();
+    expect(writes).toHaveLength(0);
+  });
+  await back.click();
+  await expect(step("4. Preview")).toHaveAttribute("aria-current", "step");
+  await action(next, "Use the keyboard to reach Save without submitting", () => next.press("Enter"), async () => {
+    await expect(step("5. Save")).toHaveAttribute("aria-current", "step");
+    await expect(form.getByRole("button", { name: "Save invoice", exact: true })).toBeEnabled();
+    expect(writes).toHaveLength(0);
+  });
+  const cancels = form.getByRole("button", { name: "Cancel", exact: true });
+  await expect(cancels).toHaveCount(2);
+  const footer = cancels.last();
+  await action(footer, "Close from the footer without issuing the invoice", () => footer.click(), async () => {
+    await expect(form).toHaveCount(0);
+    expect(writes).toHaveLength(0);
+  });
+  await drawer.getByRole("button", { name: "Create Invoice", exact: true }).click();
+  await expect(description).toHaveValue("");
+  await expect(next).toBeDisabled();
+  const header = cancels.first();
+  await action(header, "Close from the header without issuing the invoice", () => header.click(), async () => {
+    await expect(form).toHaveCount(0);
+    expect(writes).toHaveLength(0);
+  });
+});
