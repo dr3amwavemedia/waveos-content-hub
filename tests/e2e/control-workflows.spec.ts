@@ -8140,3 +8140,107 @@ for (const device of ["desktop", "phone"] as const) {
     });
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " sees the saved synthetic Frame.io assignment after a sync failure and retries it", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const shareUrl = "https://f.io/waveos-fixture-only";
+    const label = "Fictional review collection";
+    const source = "/rest/v1/workspace_frameio_sources";
+    const endpoint = "/api/frameio/media";
+    let current: Record<string, unknown> | null = null;
+    let removals = 0;
+    const writes: Record<string, unknown>[] = [];
+    const syncs: Record<string, unknown>[] = [];
+    await page.context().route(shareUrl, (route) => route.fulfill({ contentType: "text/html", body: "<h1>Isolated shared gallery</h1>" }));
+    await page.route(origin + source + "**", async (route) => {
+      const request = route.request();
+      const query = new URL(request.url()).searchParams;
+      if (request.method() === "GET") {
+        expect(query.get("workspace_id")).toBe("eq." + workspaceId);
+        return route.fulfill({ json: current ? [current] : [] });
+      }
+      if (request.method() === "DELETE") {
+        expect(query.get("workspace_id")).toBe("eq." + workspaceId);
+        removals += 1;
+        current = null;
+        return route.fulfill({ status: 204 });
+      }
+      expect(request.method()).toBe("POST");
+      const data = request.postDataJSON();
+      expect(data.workspace_id).toBe(workspaceId);
+      writes.push(data);
+      current = { ...data, updated_at: "2026-12-08T12:00:00Z" };
+      return route.fulfill({ status: 201, json: null });
+    });
+    await page.route(new URL(endpoint, baseURL).href, async (route) => {
+      const data = route.request().postDataJSON();
+      syncs.push(data);
+      expect(data).toEqual({ action: "sync", workspaceId });
+      expect(current).toMatchObject({ share_url: shareUrl, label, sync_status: "pending" });
+      if (syncs.length === 1) {
+        current = { ...current, sync_status: "error", sync_error: "The fixture Share needs downloads enabled." };
+        return route.fulfill({ status: 502, json: { error: "frameio_share_downloads_required" } });
+      }
+      current = { ...current, sync_status: "ready", sync_error: null, frameio_share_id: "fixture-share" };
+      return route.fulfill({ json: { ready: true } });
+    });
+    const path = "/clients?client=" + workspaceId;
+    const action = recordWorkflow("overnight-frameio-assign-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const drawer = page.getByRole("dialog");
+    const media = drawer.getByRole("button", { name: /^media$/i });
+    await media.click();
+    const url = drawer.getByRole("textbox", { name: "Frame.io Share link", exact: true });
+    const title = drawer.getByRole("textbox", { name: "Gallery name", exact: true });
+    const assign = drawer.getByRole("button", { name: "Assign Frame.io Share", exact: true });
+    await expect(assign).toBeDisabled();
+    await url.fill("https://example.invalid/unrelated");
+    await action(assign, "Reject an unrelated origin without writing or reaching Frame.io", () => assign.click(), async () => {
+      await expect(page.getByText("Use an HTTPS link from Frame.io or f.io.", { exact: true })).toBeVisible();
+      expect(writes).toHaveLength(0);
+      expect(syncs).toHaveLength(0);
+    });
+    await action(title, "Set the fictional gallery label", () => title.fill(label), () => expect(title).toHaveValue(label));
+    await action(url, "Enter a harmless fixture Share with an ignored fragment", () => url.fill(shareUrl + "#synthetic"), () =>
+      expect(url).toHaveValue(shareUrl + "#synthetic"));
+    const openShare = drawer.getByRole("link", { name: "Open Share", exact: true });
+    await action(assign, "Reveal the saved source and its sync error without reloading", () => assign.click(), async () => {
+      await expect(page.getByText("Turn on Downloads for this Frame.io Share, then try again.", { exact: true })).toBeVisible();
+      await expect(drawer.getByText("The fixture Share needs downloads enabled.", { exact: true })).toBeVisible({ timeout: 6_000 });
+      await expect(openShare).toHaveAttribute("href", shareUrl);
+      await expect(url).toHaveValue(shareUrl);
+      expect(writes).toHaveLength(1);
+      expect(syncs).toHaveLength(1);
+    }, endpoint);
+    await action(assign, "Retry the same workspace source and show the confirmed ready state", () => assign.click(), async () => {
+      await expect(drawer.getByText("ready", { exact: true })).toBeVisible();
+      await expect(drawer.getByText("The fixture Share needs downloads enabled.", { exact: true })).toHaveCount(0);
+      expect(writes).toEqual(Array(2).fill(writes[0]));
+      expect(syncs).toEqual(Array(2).fill({ action: "sync", workspaceId }));
+    }, endpoint);
+    await action(openShare, "Open the exact fictional provider destination in a separate isolated tab", async () => {
+      const [popup] = await Promise.all([page.waitForEvent("popup"), openShare.click()]);
+      await expect(popup.getByRole("heading", { name: "Isolated shared gallery", exact: true })).toBeVisible();
+      await popup.close();
+    }, () => expect(openShare).toBeVisible());
+    await page.reload();
+    await media.click();
+    await expect(openShare).toHaveAttribute("href", shareUrl);
+    const remove = drawer.getByRole("button", { name: "Remove", exact: true });
+    page.once("dialog", (confirmation) => confirmation.dismiss());
+    await action(remove, "Cancel removal and keep the assigned source", () => remove.click(), async () => {
+      expect(removals).toBe(0);
+      await expect(openShare).toBeVisible();
+    });
+    page.once("dialog", (confirmation) => confirmation.accept());
+    await action(remove, "Remove only the fictional workspace source", () => remove.click(), async () => {
+      await expect(openShare).toHaveCount(0);
+      expect(removals).toBe(1);
+      await expect(assign).toBeDisabled();
+    }, source);
+  });
+}

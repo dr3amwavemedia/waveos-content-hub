@@ -1716,11 +1716,9 @@ function WorkspaceMediaSourcesTab({ workspaceId }: { workspaceId: string }) {
       if (error) throw error;
       await syncFrameioWorkspaceShare(workspaceId);
     },
-    onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ["workspace-frameio-source", workspaceId] });
-      toast.success("Frame.io Share assigned and ready for this client.");
-    },
+    onSuccess: () => toast.success("Frame.io Share assigned and ready for this client."),
     onError: (error) => toast.error(frameioAssignmentMessage(error)),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["workspace-frameio-source", workspaceId] }),
   });
 
   const remove = useMutation({
@@ -1754,6 +1752,7 @@ function WorkspaceMediaSourcesTab({ workspaceId }: { workspaceId: string }) {
         <Field label="Gallery name">
           <input
             value={label}
+            disabled={save.isPending}
             onChange={(event) => setLabel(event.target.value)}
             maxLength={120}
             className={inputCls}
@@ -1763,6 +1762,7 @@ function WorkspaceMediaSourcesTab({ workspaceId }: { workspaceId: string }) {
         <Field label="Frame.io Share link">
           <input
             value={shareUrl}
+            disabled={save.isPending}
             onChange={(event) => setShareUrl(event.target.value)}
             className={inputCls}
             placeholder="https://f.io/..."
