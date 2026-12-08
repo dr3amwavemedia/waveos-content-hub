@@ -1,6 +1,7 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import { fromJSON } from "seroval";
+import { unavailableAnalyticsSource } from "../../src/lib/analytics-transparency";
 import { auditAccountName, auditDraftId, auditLiveAccount, auditLiveKey, auditVideoId, liveLibraryFixture } from "./support/control-records";
 import { contentId, origin, postTitle, routedInvoiceId, workspaceId, useFixture } from "./support/waveos-fixture";
 
@@ -433,6 +434,12 @@ for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
       await deliveries.click();
     }, () => expect(delivery).toBeVisible());
     await expect(delivery.getByRole("link", { name: "Open link" })).toHaveAttribute("href", "https://example.invalid/media");
+    const invoices = client.getByRole("button", { name: "Invoices", exact: true });
+    await action(invoices, "Switch the same client to Invoices", () => invoices.click(), async () => {
+      await expect(invoices).toHaveAttribute("aria-pressed", "true");
+      await expect(delivery).toHaveCount(0);
+    });
+    await action(deliveries, "Return from Invoices to the same client's delivery", () => deliveries.click(), () => expect(delivery).toBeVisible());
     const remove = delivery.getByRole("button", { name: "Remove delivery Sample approved media" });
     page.once("dialog", (dialog) => dialog.dismiss());
     await action(remove, "Cancel removal and keep the sample delivery", () => remove.click(), () => expect(delivery).toBeVisible());
@@ -714,6 +721,17 @@ for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
     const appTotal = page.getByRole("region", { name: "WaveOS app revenue" }).getByText("$22.00", { exact: true }).first();
     await expect(clientTotal).toHaveText("$80.11");
     await expect(appTotal).toBeVisible();
+    const financialOverview = page.locator("section").filter({ has: page.getByRole("heading", { name: "Dream Wave client payments", exact: true }) });
+    for (const name of ["Year", "All time", "Day", "Last 3 months"]) {
+      const period = financialOverview.getByRole("button", { name: new RegExp("^" + name + "$", "i") });
+      await action(period, "Select the client payments period " + name, () => period.click(), async () => {
+        await expect(period).toHaveAttribute("aria-pressed", "true");
+        await expect(financialOverview.getByRole("button", { pressed: true })).toHaveCount(1);
+      });
+    }
+    const calculation = financialOverview.getByText("How these totals are calculated", { exact: true });
+    await action(calculation, "Open the explanation for client payment totals", () => calculation.click(), () =>
+      expect(financialOverview.getByText(/Net sales includes issued WaveOS invoices/)).toBeVisible());
     const refreshed = await summary.textContent();
     const refresh = page.getByRole("button", { name: "Refresh records" });
     ledgerState = "unavailable";
@@ -789,10 +807,18 @@ for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
     await page.goto(path);
     await expect(page.getByText("Teach WaveOS how your brand sounds.")).toBeVisible();
     await step(3, "Brand voice");
+    const professional = page.getByRole("group", { name: "Tone traits — pick as many as fit" })
+      .getByRole("button", { name: "Professional", exact: true });
+    await expect(professional).toHaveAttribute("aria-pressed", "true");
+    await action(professional, "Remove Professional from the saved tone choices", () => professional.click(), () =>
+      expect(professional).toHaveAttribute("aria-pressed", "false"));
     const tone = page.getByRole("group", { name: "Tone traits — pick as many as fit" })
       .getByRole("button", { name: "Friendly", exact: true });
     await action(tone, "Select Friendly tone", () => tone.click(), () => expect(tone).toHaveAttribute("aria-pressed", "true"));
     await step(4, "Content preferences");
+    const hashtags = page.getByLabel("Default hashtags", { exact: true });
+    await action(hashtags, "Set two default hashtags", () => hashtags.fill("#fixture #samplestudio"), () =>
+      expect(hashtags).toHaveValue("#fixture #samplestudio"));
     const emoji = page.getByRole("group", { name: "Emoji usage" })
       .getByRole("button", { name: "None", exact: true });
     await action(emoji, "Select no emojis", () => emoji.click(), () => expect(emoji).toHaveAttribute("aria-pressed", "true"));
@@ -808,12 +834,14 @@ for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
     await page.reload();
     await expect(page.getByText("Teach WaveOS how your brand sounds.")).toBeVisible();
     await step(4, "Content preferences");
+    await expect(hashtags).toHaveValue("#fixture #samplestudio");
     await expect(emoji).toHaveAttribute("aria-pressed", "true");
     await expect(length).toHaveValue("long");
     await expect(primary).toHaveValue("es");
     await expect(secondary).toHaveValue("en");
     await step(3, "Brand voice");
     await expect(tone).toHaveAttribute("aria-pressed", "true");
+    await expect(professional).toHaveAttribute("aria-pressed", "false");
   });
 
   for (const [role, result, destination] of [
@@ -1047,6 +1075,11 @@ for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
     });
     const crop = upload.getByRole("slider", { name: /Crop left or right/ });
     await action(crop, "Adjust the horizontal crop", () => crop.press("ArrowRight"), () => expect(crop).toHaveValue("51"));
+    const verticalCrop = upload.getByRole("slider", { name: /Crop up or down/ });
+    await action(verticalCrop, "Adjust the vertical crop in the image preview", () => verticalCrop.press("ArrowRight"), async () => {
+      await expect(verticalCrop).toHaveValue("51");
+      await expect(upload.getByRole("img", { name: "Cropped cover preview" })).toHaveCSS("object-position", "51% 51%");
+    });
     const useCrop = upload.getByRole("button", { name: "Use cropped cover", exact: true });
     await action(useCrop, "Attach the cropped cover to the sample draft", () => useCrop.click(), () =>
       expect(page.getByText("Custom cover attached", { exact: true })).toBeVisible(), "/rest/v1/media_assets");
@@ -1609,5 +1642,252 @@ for (const device of ["desktop", "phone"] as const) {
       await expect(business()).toBeVisible();
       await expect(page.getByText("Fixture design agency", { exact: true }).filter({ visible: true })).toHaveCount(0);
     });
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " creates a filtered draft project from the archive view", async ({ page, baseURL }, info) => {
+    test.setTimeout(55_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const path = "/projects?workspace=" + workspaceId;
+    const action = recordWorkflow("narrow-project-" + device + "-" + info.project.name, "owner", device, path);
+    const writes: Record<string, unknown>[] = [];
+    page.on("request", (request) => {
+      if (request.url().startsWith(origin + "/rest/v1/projects?") && request.method() === "POST") writes.push(request.postDataJSON());
+    });
+    await page.goto(path);
+    const archive = page.getByRole("button", { name: "Show archived" });
+    const showActive = page.getByRole("button", { name: "Show active" });
+    const start = page.getByRole("button", { name: "New project", exact: true });
+    const existing = page.getByRole("button", { name: /Fixture project/ });
+    await expect(existing).toBeVisible();
+    await action(archive, "Hide the existing active project in the archive view", () => archive.click(), async () => {
+      await expect(showActive).toBeVisible();
+      await expect(existing).toHaveCount(0);
+    });
+    const create = page.getByRole("button", { name: "Create project", exact: true });
+    await action(start, "Open an empty project draft from the archive view", () => start.click(), () => expect(create).toBeDisabled());
+    const nameInput = page.getByPlaceholder("Project name", { exact: true });
+    const projectType = page.getByRole("combobox").filter({ has: page.getByRole("option", { name: "One time", exact: true }) });
+    const client = page.getByRole("combobox").filter({ has: page.getByRole("option", { name: "No client account", exact: true }) });
+    await expect(client).toHaveValue(workspaceId);
+    const name = "Fixture campaign production";
+    await action(nameInput, "Enter a name for the new project", () => nameInput.fill(name), () => expect(create).toBeEnabled());
+    await action(projectType, "Choose Campaign as the project type", () => projectType.selectOption("campaign"), () => expect(projectType).toHaveValue("campaign"));
+    await action(create, "Create only the private sample draft", () => create.click(), async () => {
+      await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+      expect(writes).toEqual([expect.objectContaining({ name, project_type: "campaign", workspace_id: workspaceId })]);
+    }, "/rest/v1/projects");
+    await page.reload();
+    await expect(page.getByRole("button", { name: new RegExp(name) })).toBeVisible();
+    await expect(existing).toBeVisible();
+  });
+
+  test("Owner " + device + " updates only the recorded status of an external contract", async ({ page, baseURL }, info) => {
+    test.setTimeout(50_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const path = "/clients?client=" + workspaceId;
+    const action = recordWorkflow("narrow-contract-" + device + "-" + info.project.name, "owner", device, path);
+    const changes: Record<string, unknown>[] = [];
+    page.on("request", (request) => {
+      if (request.url().startsWith(origin + "/rest/v1/client_contracts?") && request.method() === "PATCH") {
+        const url = new URL(request.url());
+        changes.push({ ...request.postDataJSON(), id: url.searchParams.get("id"), workspace: url.searchParams.get("workspace_id") });
+      }
+    });
+    await page.goto(path);
+    const contracts = page.getByRole("dialog").getByRole("button", { name: /^contracts$/i });
+    const record = page.getByRole("listitem").filter({ hasText: "Sample agreement" });
+    const status = record.getByRole("combobox");
+    await action(contracts, "Open the client contract and read its current status", () => contracts.click(), () => expect(status).toHaveValue("sent"));
+    await expect(record.getByRole("link", { name: "Open contract" })).toHaveAttribute("href", "https://example.invalid/agreement");
+    await action(status, "Record a signature for the synthetic external contract", () => status.selectOption("signed"), async () => {
+      await expect(status).toHaveValue("signed");
+      expect(changes[0]).toMatchObject({ status: "signed", signed_at: expect.stringMatching(/^\d{4}-/), id: "eq.fixture-client-contract", workspace: "eq." + workspaceId });
+    }, "/rest/v1/client_contracts");
+    await page.reload();
+    await contracts.click();
+    await expect(status).toHaveValue("signed");
+    await action(status, "Return to Sent and clear the recorded signature date", () => status.selectOption("sent"), async () => {
+      await expect(status).toHaveValue("sent");
+      expect(changes[1]).toMatchObject({ status: "sent", signed_at: null });
+    }, "/rest/v1/client_contracts");
+  });
+}
+
+test("Media Manager opens Analytics from the Overview performance Details link", async ({ page, baseURL }, info) => {
+  await isolate(page, baseURL!);
+  await useFixture(page, "staff-media", { mediaDraft: true, controlAuditRecords: true });
+  await page.goto("/posts");
+  await expect(page).toHaveURL(/\/home$/);
+  const action = recordWorkflow("narrow-overview-details-" + info.project.name, "staff-media", "desktop", "/home");
+  const details = page.getByRole("region", { name: "Last 30 days performance" }).getByRole("link", { name: "Details" });
+  await action(details, "Open Analytics from the Overview performance card", () => details.click(), async () => {
+    await expect(page).toHaveURL(/\/analytics$/);
+    await expect(page.getByRole("heading", { name: "Analytics", exact: true })).toBeVisible();
+  });
+});
+
+test("Media Manager applies and undoes the Behind the scenes template", async ({ page, baseURL }, info) => {
+  await isolate(page, baseURL!);
+  await useFixture(page, "staff-media", { controlAuditRecords: true });
+  const path = "/creative-studio?photo=false";
+  const action = recordWorkflow("narrow-studio-template-" + info.project.name, "staff-media", "desktop", path);
+  await page.goto(path);
+  const name = page.getByLabel("Design name", { exact: true });
+  const template = page.getByRole("button", { name: "Use Behind the scenes template", exact: true });
+  const undo = page.locator('button[aria-label="Undo"]').filter({ visible: true });
+  const redo = page.getByRole("button", { name: "Redo", exact: true });
+  await action(template, "Apply the Behind the scenes template to the canvas", () => template.click(), async () => {
+    await expect(name).toHaveValue("Behind the scenes");
+    await expect(undo).toBeEnabled();
+  });
+  await action(undo, "Undo the template document change", () => undo.click(), () => expect(redo).toBeEnabled());
+});
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " switches campaign modes without losing the goal or audience", async ({ page, baseURL }, info) => {
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    const path = "/campaigns";
+    const action = recordWorkflow("narrow-campaign-modes-" + device + "-" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    const setup = page.getByRole("region", { name: "Campaign setup" });
+    const agent = setup.getByRole("button", { name: "Use my agent" });
+    const manual = setup.getByRole("button", { name: "Build manually" });
+    const audience = setup.getByLabel("Who should this reach?");
+    const desktopGoal = page.getByRole("combobox", { name: "Primary goal", exact: true });
+    await action(agent, "Enable the agent path in the same campaign", () => agent.click(), () => expect(agent).toHaveAttribute("aria-pressed", "true"));
+    await action(audience, "Set a synthetic campaign audience", () => audience.fill("Local independent shops"), () => expect(audience).toHaveValue("Local independent shops"));
+    if (device === "phone") {
+      const leads = page.getByRole("button", { name: "Generate Leads", exact: true });
+      const awareness = page.getByRole("button", { name: "Brand Awareness", exact: true });
+      await leads.click();
+      await action(awareness, "Change the campaign to Brand Awareness", () => awareness.click(), () => expect(awareness).toHaveAttribute("aria-pressed", "true"));
+    } else {
+      await desktopGoal.selectOption("awareness");
+    }
+    await action(manual, "Continue manually with the same audience and goal", () => manual.click(), async () => {
+      await expect(manual).toHaveAttribute("aria-pressed", "true");
+      await expect(agent).toHaveAttribute("aria-pressed", "false");
+      await expect(audience).toHaveValue("Local independent shops");
+      if (device === "phone") await expect(page.getByRole("button", { name: "Brand Awareness", exact: true })).toHaveAttribute("aria-pressed", "true");
+      else await expect(desktopGoal).toHaveValue("awareness");
+    });
+  });
+}
+
+test("Media Manager switches the Analytics provider period back to Last month", async ({ page, baseURL }, info) => {
+  let requests = 0;
+  await isolate(page, baseURL!, async (route) => {
+    const encoded = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+    const handler = Buffer.from(encoded, "base64url").toString("utf8");
+    if (handler.includes("getSocialIntelligenceProfile_createServerFn_handler")) {
+      await route.fulfill({ json: { result: { schemaAvailable: true, profile: null, snapshots: [] } } });
+      return true;
+    }
+    if (!handler.includes("getZernioAnalytics_createServerFn_handler")) return false;
+    requests++;
+    const range = { requestedRangeStart: "2026-11-08", requestedRangeEnd: "2026-12-08" };
+    await route.fulfill({ json: { result: {
+      ...range,
+      sources: (["organic", "external", "paid"] as const).map((key) => unavailableAnalyticsSource({
+        key, ...range, availability: "not_synced", safeMessage: "No fixture provider profile is linked.",
+      })),
+      sync: { state: "profile_missing", message: "No fixture provider profile is linked.", lastSuccessAt: null, accounts: 0 },
+    } } });
+    return true;
+  });
+  await useFixture(page, "staff-media", { controlAuditRecords: true });
+  const action = recordWorkflow("narrow-analytics-period-" + info.project.name, "staff-media", "desktop", "/analytics");
+  await page.goto("/analytics");
+  const period = page.getByRole("combobox", { name: /Performance period/ });
+  await expect(period).toContainText("Last month");
+  await expect.poll(() => requests).toBeGreaterThan(0);
+  const before = requests;
+  await period.click();
+  const next = page.getByRole("option", { name: "Last 3 months", exact: true });
+  await action(next, "Select a three-month Analytics period and query the fixture", () => next.click(), async () => {
+    await expect(period).toContainText("Last 3 months");
+    await expect.poll(() => requests).toBeGreaterThan(before);
+  }, "getZernioAnalytics");
+  await period.click();
+  const month = page.getByRole("option", { name: "Last month", exact: true });
+  await action(month, "Return to the month Analytics view", () => month.click(), () => expect(period).toContainText("Last month"));
+});
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " preserves client intake through an error and an ambiguous CRM match", async ({ page, baseURL }, info) => {
+    test.setTimeout(50_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const rpc = "/rest/v1/rpc/create_client_with_crm";
+    const requests: Array<{ _workspace_id: string; _workspace: { name: string; slug: string }; _contact: { phone: string }; _match_id: string | null }> = [];
+    const candidate = "fixture-first-crm-choice";
+    let invitationRequests = 0;
+    page.on("request", (request) => {
+      if (request.url().startsWith(origin + "/rest/v1/rpc/create_invite")) invitationRequests++;
+    });
+    await page.route(origin + rpc, async (route) => {
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };
+      if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      const payload = route.request().postDataJSON();
+      requests.push(payload);
+      if (requests.length === 1) return route.fulfill({ status: 503, headers, json: { message: "Fixture temporary error" } });
+      if (payload._match_id === candidate) {
+        return route.fulfill({ headers, json: { id: payload._workspace_id, name: payload._workspace.name, crm: "linked" } });
+      }
+      return route.fulfill({ headers, json: { candidates: [
+        { id: candidate, name: "Fixture available lead", email: "available@example.invalid", selectable: true },
+        { id: "fixture-already-linked", name: "Fixture linked lead", email: null, selectable: false },
+      ] } });
+    });
+    await page.goto("/clients");
+    const action = recordWorkflow("narrow-client-intake-" + device + "-" + info.project.name, "owner", device, "/clients");
+    const open = page.getByRole("button", { name: "New client", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Onboard a new client" });
+    const create = dialog.getByRole("button", { name: "Create without invite" });
+    const send = dialog.getByRole("button", { name: "Create & send invite" });
+    await action(open, "Open the empty client intake", () => open.click(), () => expect(create).toBeDisabled());
+    const name = dialog.getByRole("textbox", { name: /^Client \/ brand name/ });
+    const first = dialog.getByRole("textbox", { name: /^Contact first name/ });
+    const last = dialog.getByRole("textbox", { name: /^Contact last name/ });
+    const phone = dialog.getByRole("textbox", { name: /^Phone$/ });
+    await action(name, "Enter the new client name", () => name.fill("Fixture client intake"), () => expect(name).toHaveValue("Fixture client intake"));
+    await action(first, "Enter the primary contact first name", () => first.fill("Sample"), () => expect(first).toHaveValue("Sample"));
+    await action(last, "Enter the primary contact last name", () => last.fill("Contact"), () => expect(last).toHaveValue("Contact"));
+    await action(phone, "Reject a phone number that is too short", () => phone.fill("12"), () => expect(create).toBeDisabled());
+    await action(phone, "Allow a valid phone number with no invitation email", () => phone.fill("+12025550163"), async () => {
+      await expect(create).toBeEnabled();
+      await expect(send).toBeDisabled();
+    });
+    await action(create, "Keep intake values visible after the synthetic save error", () => create.click(), async () => {
+      await expect(dialog.getByText("The client and CRM record couldn’t be saved. Try again.", { exact: true })).toBeVisible();
+      await expect(phone).toHaveValue("+12025550163");
+    }, rpc);
+    const match = dialog.getByRole("combobox", { name: "Matching CRM record", exact: true });
+    await action(create, "Require a choice when the fixture returns ambiguous CRM matches", () => create.click(), async () => {
+      await expect(match).toBeVisible();
+      await expect(create).toBeDisabled();
+      await expect(match.getByRole("option", { name: /Fixture linked lead/ })).toBeDisabled();
+    }, rpc);
+    await action(match, "Select the available matching CRM record", () => match.selectOption(candidate), () => expect(create).toBeEnabled());
+    await action(create, "Save the match using the same workspace ID without sending an invite", () => create.click(), async () => {
+      await expect(dialog).toBeHidden();
+      await expect(page.getByText("Client saved. Linked to the existing CRM record.", { exact: true })).toBeVisible();
+      expect(requests).toHaveLength(3);
+      expect(new Set(requests.map((item) => item._workspace_id)).size).toBe(1);
+      expect(requests.at(-1)).toMatchObject({
+        _workspace: { name: "Fixture client intake", slug: "fixture-client-intake" },
+        _contact: { phone: "+12025550163" }, _match_id: candidate,
+      });
+      expect(invitationRequests).toBe(0);
+    }, rpc);
   });
 }

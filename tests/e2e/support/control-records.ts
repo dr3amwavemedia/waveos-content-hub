@@ -123,7 +123,9 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
         selected = [payload].flat().map((row) => ({
           id: "audit-example-" + ++sequence, created_at: created, updated_at: created,
           ...(table === "crm_accounts" ? { stage: "new_lead", assigned_to: null, country: "US" } : {}),
-          ...(table === "crm_tasks" ? { status: "open" } : {}), ...row,
+          ...(table === "crm_tasks" ? { status: "open" } : {}),
+          ...(table === "projects" ? { status: "draft", is_active: true, client_visible: false } : {}),
+          ...row,
           ...(table === "project_milestones" ? { status: "pending", is_active: true } : {}),
           ...(table === "vision_decks" ? { status: "draft", share_enabled: false, accent_color: row.accent_color ?? "#14c8f2" } : {}),
         }));
