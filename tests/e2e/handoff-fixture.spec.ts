@@ -11,19 +11,20 @@ const pressRipple = ".waveos-press-ripple";
 const postTitle = "Fixture approval";
 const clientName = "Fixture client";
 
-async function useFixture(page: Page, role: "owner" | "client" | "subscriber" = "owner") {
+async function useFixture(page: Page, role: "owner" | "client" | "subscriber" | "inactive" = "owner") {
   let approved = false;
   let active = true;
   let rejectDecision = true;
   let projectNotes: { id: string; body: string; visibility: string }[] = [];
   const workflowDrafts = new Map<string, Record<string, unknown>>();
   const user = { id: userId, email: "fixture@example.invalid", aud: "authenticated" };
+  let activeUser = user;
   const workspace = {
     id: workspaceId,
     name: clientName,
     slug: "fixture-client",
     client_name: clientName,
-    data_source: role === "subscriber" ? "os_data" : "client_data",
+    data_source: role === "subscriber" || role === "inactive" ? "os_data" : "client_data",
     status: "active",
     account_status: "active",
     access_tier: "retainer_full",
@@ -34,6 +35,8 @@ async function useFixture(page: Page, role: "owner" | "client" | "subscriber" = 
 
   await page.addInitScript(
     ({ user, workspaceId }) => {
+      const selectedProfile = sessionStorage.getItem("fixture.profile");
+      if (selectedProfile) user = { ...user, id: selectedProfile };
       const expires = Math.floor(Date.now() / 1000) + 3600;
       const token = [
         btoa('{"alg":"HS256","typ":"JWT"}'),
@@ -69,7 +72,7 @@ async function useFixture(page: Page, role: "owner" | "client" | "subscriber" = 
     const one = request.headers().accept?.includes("vnd.pgrst.object");
     const path = url.pathname;
     let body: unknown = one ? null : [];
-    if (path === "/auth/v1/user") body = user;
+    if (path === "/auth/v1/user") body = activeUser;
     if (path === "/rest/v1/profiles")
       body = { first_name: "Fixture", account_source: workspace.data_source };
     if (path === "/rest/v1/user_roles") {
@@ -98,11 +101,16 @@ async function useFixture(page: Page, role: "owner" | "client" | "subscriber" = 
       const method = request.method();
       if (method === "POST") {
         const draft = request.postDataJSON();
-        body = { ...draft, id: draft.entity_id, updated_at: today };
-        workflowDrafts.set(draft.entity_id, body as Record<string, unknown>);
+        const id = draft.entity_id || `${draft.user_id}:${draft.workflow_key}`;
+        body = { ...draft, id, updated_at: today };
+        workflowDrafts.set(id, body as Record<string, unknown>);
       } else {
-        const id = (url.searchParams.get("entity_id") ?? url.searchParams.get("id"))?.replace(/^eq\./, "") ?? "";
-        const draft = workflowDrafts.get(id);
+        const query = (name: string) => url.searchParams.get(name)?.replace(/^eq\./, "");
+        const id = query("id") ?? (query("entity_id") === "is.null"
+          ? `${query("user_id")}:${query("workflow_key")}`
+          : query("entity_id") ?? "");
+        const record = workflowDrafts.get(id);
+        const draft = record?.user_id === activeUser.id ? record : null;
         if (method === "PATCH" && draft) {
           body = { ...draft, ...request.postDataJSON(), updated_at: today };
           workflowDrafts.set(id, body as Record<string, unknown>);
@@ -231,10 +239,70 @@ async function useFixture(page: Page, role: "owner" | "client" | "subscriber" = 
     }
     await route.fulfill({ status: 200, headers, json: body });
   });
+  return {
+    async switchProfile(id: string) {
+      activeUser = { ...user, id };
+      await page.evaluate((profileId) => sessionStorage.setItem("fixture.profile", profileId), id);
+      await page.reload();
+    },
+  };
 }
 
 test.beforeEach(() => {
   test.skip(process.env.WAVEOS_FIXTURE !== "1", "requires the local fixture-only Supabase origin");
+});
+
+test("keeps profile preferences, conversation and voice turns isolated on the same workspace", async ({ page }) => {
+  const { switchProfile } = await useFixture(page);
+  await page.addInitScript(() => {
+    class FixtureSpeech {
+      onresult?: (event: { results: { transcript: string }[][] }) => void;
+      onend?: () => void;
+      start() {
+        window.setTimeout(() => {
+          this.onresult?.({ results: [[{ transcript: "Create a campaign for local artists" }]] });
+          this.onend?.();
+        }, 100);
+      }
+      stop() {}
+    }
+    Object.defineProperty(window, "SpeechRecognition", { value: FixtureSpeech, configurable: true });
+  });
+  await page.goto("/my-agent");
+  await page.getByText("Agent profile", { exact: true }).click();
+  await page.getByLabel("Goals", { exact: true }).fill("First profile private goal");
+  await page.getByLabel("Working preferences").fill("Measured and concise");
+  await page.getByRole("button", { name: "Save agent profile" }).click();
+  await expect(page.getByText("Agent profile saved.")).toBeVisible();
+  await page.getByText("Agent profile", { exact: true }).click();
+  await page.getByRole("button", { name: "Talk to My Agent" }).click();
+  await expect(page.getByRole("article").filter({ hasText: "Create a campaign for local artists" }).getByText("Voice turn")).toBeVisible();
+  await page.getByPlaceholder("Message My Agent…").fill("Name it Winter Market");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await expect(page.getByText("Name it Winter Market", { exact: true })).toBeVisible();
+
+  await switchProfile("00000000-0000-4000-8000-000000000042");
+  await expect(page.getByRole("heading", { name: "What are we working on?" })).toBeVisible();
+  await expect(page.getByText("Name it Winter Market", { exact: true })).toHaveCount(0);
+  await page.getByText("Agent profile", { exact: true }).click();
+  await expect(page.getByLabel("Goals", { exact: true })).toHaveValue("");
+
+  await switchProfile(userId);
+  await expect(page.getByRole("article").filter({ hasText: "Create a campaign for local artists" }).getByText("Voice turn")).toBeVisible();
+  await expect(page.getByText("Name it Winter Market", { exact: true })).toBeVisible();
+  await page.getByText("Agent profile", { exact: true }).click();
+  await expect(page.getByLabel("Goals", { exact: true })).toHaveValue("First profile private goal");
+});
+
+test("inactive subscriber only gets Billing and old direct links still redirect", async ({ page }) => {
+  await useFixture(page, "inactive");
+  await page.setViewportSize({ width: 393, height: 852 });
+  await page.goto("/calendar");
+  await expect(page).toHaveURL(/\/settings$/);
+  const navigation = page.getByRole("navigation", { name: "Primary mobile navigation" });
+  await expect(navigation.getByRole("link")).toHaveCount(1);
+  await expect(navigation.getByRole("link", { name: "Billing", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(navigation.getByRole("button", { name: "Open all navigation" })).toHaveCount(0);
 });
 
 test.describe("iPhone 15 Pro browser dimensions", () => {
@@ -304,8 +372,13 @@ test("ripples once at the desktop pointer or keyboard press and respects reduced
   expect(rect).not.toBeNull();
   await page.mouse.click(rect!.x + 8, rect!.y + 6);
   await expect(ripple).toHaveCount(1);
-  const pointerStart = await ripple.locator("span").evaluate((ring) => parseFloat(ring.style.left));
-  expect(Math.abs(pointerStart - 8)).toBeLessThan(1);
+  const pointerStart = await ripple.locator("span").evaluate((ring) => ({
+    x: parseFloat(ring.style.left),
+    y: parseFloat(ring.style.top),
+  }));
+  // Browsers can report integer click coordinates for a fractional layout box.
+  expect(Math.abs(pointerStart.x - 8)).toBeLessThanOrEqual(1);
+  expect(Math.abs(pointerStart.y - 6)).toBeLessThanOrEqual(1);
   await expect(ripple).toHaveCount(0);
   await period.press("Space");
   await expect(ripple).toHaveCount(1);
@@ -331,8 +404,17 @@ test.describe("touch button feedback", () => {
     await page.touchscreen.tap(back!.x + back!.width / 2, back!.y + back!.height / 2);
     await expect(page.locator(pressRipple)).toHaveCount(0);
     await page.goto("/approvals");
-    await page.getByRole("button", { name: "All posts", exact: true }).tap();
+    const allPosts = page.getByRole("button", { name: "All posts", exact: true });
+    await allPosts.scrollIntoViewIfNeeded();
+    const allPostsRect = (await allPosts.boundingBox())!;
+    await page.touchscreen.tap(allPostsRect.x + allPostsRect.width - 6, allPostsRect.y + 7);
     await expect(page.locator(pressRipple)).toHaveCount(1);
+    const start = await page.locator(pressRipple).locator("span").evaluate((ring) => ({
+      x: parseFloat(ring.style.left),
+      y: parseFloat(ring.style.top),
+    }));
+    expect(Math.abs(start.x - (allPostsRect.width - 6))).toBeLessThanOrEqual(1);
+    expect(Math.abs(start.y - 7)).toBeLessThanOrEqual(1);
     await expect(page.locator(pressRipple)).toHaveCount(0);
   });
 });

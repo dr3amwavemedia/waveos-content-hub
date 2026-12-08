@@ -3,6 +3,7 @@ import { Loader2 } from "lucide-react";
 import { z } from "zod";
 import { RequireFeature } from "@/components/app/require-feature";
 import { useWorkspace } from "@/components/app/workspace-context";
+import { useActualCurrentUser } from "@/hooks/use-waveos";
 import { useCampaignManager } from "@/components/campaign/use-campaign-manager";
 import { MobileCampaignManager } from "@/components/campaign/mobile-campaign-manager";
 import { DesktopCampaignManager } from "@/components/campaign/desktop-campaign-manager";
@@ -40,7 +41,9 @@ export const Route = createFileRoute("/_authenticated/campaigns")({
 function CampaignManagerEntry() {
   const { draft } = Route.useSearch();
   const { activeWorkspace } = useWorkspace();
-  return <CampaignManagerPage key={`${activeWorkspace?.id ?? "none"}:${draft ?? "default"}`} draftId={draft} />;
+  const { data: user } = useActualCurrentUser();
+  if (!user) return null;
+  return <CampaignManagerPage key={`${user.actualUserId}:${activeWorkspace?.id ?? "none"}:${draft ?? "default"}`} draftId={draft} />;
 }
 
 /** Phones get the five-step builder; tablets and desktop keep the existing layout. Both share one controller. */

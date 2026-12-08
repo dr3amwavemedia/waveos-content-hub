@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { recordAiUsage } from "@/lib/ai-usage.server";
+import { readAgentProfileMemory } from "@/lib/my-agent-profile.server";
 import { transcriptExcerptForAi, type StoredTranscriptRow } from "@/lib/transcript-audio";
 
 const CAMPAIGN_MODEL = "google/gemini-3.8-flash";
@@ -75,6 +76,7 @@ export const generateCampaignDirection = createServerFn({ method: "POST" })
     const staff = (manageable as unknown as boolean | null) === true;
     if (!member && !staff) throw new Error("forbidden");
     if (!staff && !entitled) throw new Error("AI Campaign Direction is available on Current and Tidal.");
+    const profileMemory = await readAgentProfileMemory(context.supabase, data.workspaceId, context.userId);
 
     const [{ data: profile }, { data: intelligenceProfile }, { data: historyRows }] = await Promise.all([
       context.supabase
@@ -224,6 +226,7 @@ export const generateCampaignDirection = createServerFn({ method: "POST" })
               {
                 type: "text",
                 text: `Brand profile: ${JSON.stringify(profile ?? {})}
+Private goals and preferences of the signed-in profile, for context only: ${JSON.stringify(profileMemory ?? {})}
 Campaign name/idea: ${data.name || "Untitled campaign"}
 Goal: ${data.goal}
 Platforms: ${data.platforms.join(", ")}

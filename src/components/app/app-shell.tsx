@@ -361,6 +361,7 @@ function Shell({ children }: { children: ReactNode }) {
   const isPublicOs = !isStaff && activeWorkspace?.data_source === "os_data";
   const publicPaymentRequired =
     isPublicOs && !permsLoading && !publicSubscriptionActive(subscription);
+  const billingNav: NavItem[] = [{ to: "/settings", label: "Billing", icon: Settings }];
 
   useEffect(() => {
     if (isWeddingClient && !WEDDING_ALLOWED_PATHS.includes(pathname)) {
@@ -374,7 +375,9 @@ function Shell({ children }: { children: ReactNode }) {
     }
   }, [navigate, pathname, publicPaymentRequired]);
 
-  const baseClientNav = isCrew
+  const baseClientNav = publicPaymentRequired
+    ? billingNav
+    : isCrew
     ? CLIENT_NAV.filter(
         (item) => ["/my-agent", "/deliveries", "/content", "/calendar"].includes(item.to) && !item.hash,
       )
@@ -421,7 +424,9 @@ function Shell({ children }: { children: ReactNode }) {
         .map((item) => ({ ...item, label: ADMIN_SECTION_LABELS[path] ?? item.label })))
     : [];
   const inAdminSection = adminSection.some((item) => item.to === pathname);
-  const mobileNav = isCrew
+  const mobileNav = publicPaymentRequired
+    ? billingNav
+    : isCrew
     ? filterByFeature([
         { to: "/my-agent", label: "My Agent", icon: Sparkles, feature: "can_use_ai_tools" },
         ...STAFF_NAV.filter((item) => item.to === "/videographer" || item.to === "/projects"),
@@ -441,6 +446,7 @@ function Shell({ children }: { children: ReactNode }) {
               : filterByFeature(MOBILE_NAV);
   const mobilePrimaryNav = mobileNav.filter((item) => item.label !== "More").slice(0, 4);
   const showCreateFab =
+    !publicPaymentRequired &&
     !isWeddingClient &&
     !isLayer1 &&
     !isCrew &&
@@ -749,7 +755,7 @@ function Shell({ children }: { children: ReactNode }) {
             ))}
           </>
         )}
-        <button
+        {!publicPaymentRequired && <button
           type="button"
           onClick={() => setMobileOpen(true)}
           className="flex min-h-12 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[11px] leading-tight font-semibold text-muted-foreground"
@@ -757,7 +763,7 @@ function Shell({ children }: { children: ReactNode }) {
         >
           <Menu className="size-[18px]" />
           More
-        </button>
+        </button>}
       </nav>
     </div>
   );
@@ -939,7 +945,7 @@ function MobileAdminNav({ items, onNavigate }: { items: NavItem[]; onNavigate: (
                   const Icon = item.icon;
                   const labels: Record<string, string> = {
                     ...ADMIN_SECTION_LABELS,
-                    "/social": "Social Accounts",
+                    "/social": "Social Media",
                     "/analytics": "Analytics",
                     "/competitive-intelligence": "Competitive Intelligence",
                     "/content": "Content",

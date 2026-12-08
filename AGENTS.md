@@ -11,6 +11,8 @@
 
 <!-- LOVABLE:END -->
 
+Every WaveOS draft starts from the already-built app at a verified source revision. Reuse its routes, role gates, permissions, controls, handlers, integrations, and data contracts. Change behavior only where requested. Design drafts derive their role and control mappings from the same source, use synthetic data, and identify simulated or unverified behavior. Keep existing WaveOS, staff, and Dreamwave client production accounts read-only and test any state changes with synthetic records in isolation.
+
 Mobile guided workflows wrap existing fields and actions with shared step controls; desktop keeps all fields visible, so presentation changes do not fork business logic.
 Creative Studio uses the same canvas and undo history on every device; mobile tool panels disclose existing tools without changing persistence or publish actions.
 Creative Studio selection and alignment overlays render separately from artwork so exports cannot contain editing decorations.

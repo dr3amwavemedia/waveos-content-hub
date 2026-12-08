@@ -5,7 +5,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
 const STAFF_WORKSPACE_ID = "11111111-1111-1111-1111-111111111111";
 
-const workspaceInput = z.object({ workspaceId: z.string().uuid() });
+const workspaceInput = z.object({ workspaceId: z.string().uuid(), profileId: z.string().uuid() });
 const syncInput = workspaceInput.extend({
   threadId: z.string().uuid(),
   title: z.string().trim().min(1).max(120),
@@ -57,6 +57,7 @@ export const getAgentConversation = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((input) => workspaceInput.parse(input))
   .handler(async ({ data, context }) => {
+    if (data.profileId !== context.userId) throw new Error("The active profile changed.");
     await requireWorkspaceAccess(context, data.workspaceId);
     const threadResult = await (context.supabase as any)
       .from("my_agent_threads")
@@ -104,6 +105,7 @@ export const syncAgentConversation = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((input) => syncInput.parse(input))
   .handler(async ({ data, context }) => {
+    if (data.profileId !== context.userId) throw new Error("The active profile changed.");
     await requireWorkspaceAccess(context, data.workspaceId);
     const now = new Date().toISOString();
     const threadResult = await (context.supabase as any).from("my_agent_threads").upsert(

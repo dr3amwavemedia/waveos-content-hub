@@ -129,7 +129,7 @@ test("Campaign Builder keeps typed corrections inside the active tool", () => {
   assert.match(agent, /\(\\d\{1,2\}\)\\s\*\(\?:post\|posts\)/);
   assert.match(agent, /durationMatch/);
   assert.match(agent, /mentionedPlatforms/);
-  assert.match(agent, /activeTool === "campaign" && applyCampaignConversationInput\(input\)/);
+  assert.match(agent, /activeTool === "campaign" && applyCampaignConversationInput\(input, inputMode\)/);
 });
 
 test("My Agent media flow exposes all connected and device media sources", () => {

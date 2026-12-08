@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useWorkspace } from "@/components/app/workspace-context";
 import { useWorkflowDraft } from "@/hooks/use-workflow-draft";
+import { useActualCurrentUser } from "@/hooks/use-waveos";
 import { useSocialConnections } from "@/hooks/use-content";
 import { supabase } from "@/integrations/supabase/client";
 import {
@@ -188,6 +189,7 @@ export function agentCampaignHandoffPayload(
 
 export function useCampaignManager(draftId?: string, leaveDraft?: () => void) {
   const { activeWorkspace } = useWorkspace();
+  const { data: user } = useActualCurrentUser();
   const workspaceId = activeWorkspace?.id ?? null;
   const queryClient = useQueryClient();
   const [input, setInput] = useState<CampaignPlanningInput>(DEFAULT_INPUT);
@@ -338,6 +340,7 @@ export function useCampaignManager(draftId?: string, leaveDraft?: () => void) {
     workspaceId,
     workflowKey: "campaign-manager",
     entityId: draftId,
+    userId: user?.actualUserId,
   });
   const autoSaveDraft = workflowDraft.save.mutateAsync;
   const applyServerDraft = useCallback((restored: BuilderDraft | undefined) => {

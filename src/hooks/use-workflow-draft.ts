@@ -21,25 +21,33 @@ export function useWorkflowDraft<T>({
   workspaceId,
   workflowKey,
   entityId = null,
+  userId,
 }: {
   workspaceId: string | null | undefined;
   workflowKey: string;
   entityId?: string | null;
+  userId?: string;
 }) {
   const queryClient = useQueryClient();
-  const key = ["workflow-draft", workspaceId, workflowKey, entityId] as const;
+  const key = ["workflow-draft", workspaceId, workflowKey, entityId, userId] as const;
+
+  async function requireDraftUser() {
+    const { data: auth, error } = await supabase.auth.getUser();
+    if (error || !auth.user) throw error ?? new Error("Sign in to access drafts.");
+    if (userId && auth.user.id !== userId) throw new Error("The active profile changed.");
+    return auth.user.id;
+  }
 
   const query = useQuery({
     queryKey: key,
     enabled: Boolean(workspaceId),
     queryFn: async (): Promise<WorkflowDraftRow<T> | null> => {
-      const { data: auth, error: authError } = await supabase.auth.getUser();
-      if (authError || !auth.user) throw authError ?? new Error("Sign in to restore drafts.");
+      const authenticatedUserId = await requireDraftUser();
       let request = db
         .from("workflow_drafts")
         .select("id,workspace_id,user_id,workflow_key,entity_id,payload,updated_at")
         .eq("workspace_id", workspaceId!)
-        .eq("user_id", auth.user.id)
+        .eq("user_id", authenticatedUserId)
         .eq("workflow_key", workflowKey);
       request = entityId ? request.eq("entity_id", entityId) : request.is("entity_id", null);
       const { data, error } = await request.maybeSingle();
@@ -51,15 +59,15 @@ export function useWorkflowDraft<T>({
   const save = useMutation({
     mutationFn: async (payload: T) => {
       if (!workspaceId) throw new Error("Select a workspace before saving this draft.");
-      const { data: auth, error: authError } = await supabase.auth.getUser();
-      if (authError || !auth.user) throw authError ?? new Error("Sign in to save drafts.");
-      const existing = query.data;
+      const authenticatedUserId = await requireDraftUser();
+      const existing = query.data?.user_id === authenticatedUserId ? query.data : null;
       if (existing?.id) {
         const { data, error } = await db
           .from("workflow_drafts")
           .update({ payload })
           .eq("id", existing.id)
           .eq("workspace_id", workspaceId)
+          .eq("user_id", authenticatedUserId)
           .select("id,workspace_id,user_id,workflow_key,entity_id,payload,updated_at")
           .single();
         if (error) throw error;
@@ -69,7 +77,7 @@ export function useWorkflowDraft<T>({
         .from("workflow_drafts")
         .insert({
           workspace_id: workspaceId,
-          user_id: auth.user.id,
+          user_id: authenticatedUserId,
           workflow_key: workflowKey,
           entity_id: entityId,
           payload,
@@ -85,13 +93,12 @@ export function useWorkflowDraft<T>({
   const discard = useMutation({
     mutationFn: async () => {
       if (!workspaceId) return;
-      const { data: auth } = await supabase.auth.getUser();
-      if (!auth.user) return;
+      const authenticatedUserId = await requireDraftUser();
       let request = db
         .from("workflow_drafts")
         .delete()
         .eq("workspace_id", workspaceId)
-        .eq("user_id", auth.user.id)
+        .eq("user_id", authenticatedUserId)
         .eq("workflow_key", workflowKey);
       request = entityId ? request.eq("entity_id", entityId) : request.is("entity_id", null);
       const { error } = await request;
