@@ -41,7 +41,7 @@ type AuditCase = {
   device: keyof typeof sizes;
   seed: string;
   label: string;
-  entrySteps?: Array<string | { role: "tab" | "link" | "button"; name: string }>;
+  entrySteps?: Array<string | { role: "tab" | "link" | "button" | "summary"; name: string }>;
   prepareSelect?: { marker: string; value: string };
   match?: string;
 };
@@ -101,7 +101,9 @@ async function readState(page: Page): Promise<State> {
       const marker = markers.filter(Boolean).join(";");
       const role = node.getAttribute("role") || "";
       const selection = node.getAttribute("aria-expanded") ?? node.getAttribute("aria-current") ?? node.getAttribute("aria-pressed") ??
-        node.getAttribute("aria-selected") ?? (node instanceof HTMLInputElement && ["checkbox", "radio"].includes(type) ? String(node.checked) : "");
+        node.getAttribute("aria-selected") ?? node.getAttribute("aria-checked") ??
+        (node instanceof HTMLInputElement && ["checkbox", "radio"].includes(type) ? String(node.checked) :
+          node.tagName === "SUMMARY" && node.parentElement instanceof HTMLDetailsElement ? String(node.parentElement.open) : "");
       const parent = node.closest("[role=dialog],dialog,[role=menu],[role=listbox],nav,main");
       const scope = parent?.matches("[role=dialog],dialog,[role=menu],[role=listbox]")
           ? clean(parent.getAttribute("aria-label") || parent.querySelector("h1,h2,h3")?.textContent || parent.getAttribute("role") || "dialog")
@@ -368,7 +370,9 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
     }
     for (const step of entrySteps ?? []) {
       const { role, name } = typeof step === "string" ? { role: "button" as const, name: step } : step;
-      await page.getByRole(role, { name: new RegExp(name, "i") }).filter({ visible: true }).first().click({ timeout: 6500 });
+      const pattern = new RegExp(name, "i");
+      const control = role === "summary" ? page.locator("summary").filter({ hasText: pattern }) : page.getByRole(role, { name: pattern });
+      await control.filter({ visible: true }).first().click({ timeout: 6500 });
       await settle(page);
     }
     let current = await readState(page);

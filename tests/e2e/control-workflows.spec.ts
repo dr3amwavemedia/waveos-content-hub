@@ -1390,6 +1390,22 @@ for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
       expect(video).toHaveCSS("transform", "matrix(0, 1, -1, 0, 0, 0)"));
     await action(button("Left"), "Restore the original rotation", () => button("Left").click(), () =>
       expect(video).toHaveCSS("transform", "matrix(1, 0, 0, 1, 0, 0)"));
+    await action(button("Show full video"), "Restore the full frame while keeping the current playback speed", () => button("Show full video").click(), async () => {
+      await expect(video).toHaveCSS("object-fit", "contain");
+      await expect(video).toHaveJSProperty("playbackRate", 1.5);
+    });
+    const volume = tools.getByRole("slider", { name: /Volume/ });
+    await action(tab("Sound"), "Open clip sound controls", () => tab("Sound").click(), () => expect(volume).toBeEnabled());
+    await action(button("Mute clip"), "Mute the clip and disable volume adjustment", () => button("Mute clip").click(), async () => {
+      await expect(video).toHaveJSProperty("muted", true);
+      await expect(volume).toBeDisabled();
+    });
+    await action(button("Muted"), "Unmute the clip and restore the volume control", () => button("Muted").click(), async () => {
+      await expect(video).toHaveJSProperty("muted", false);
+      await expect(volume).toBeEnabled();
+    });
+    await action(volume, "Use the keyboard to lower preview volume by one step", () => volume.press("ArrowLeft"), () =>
+      expect(video).toHaveJSProperty("volume", 0.95));
 
     await tab("Captions").click();
     const addCaption = button(device === "phone" ? "Add" : "Add caption");
@@ -1403,6 +1419,7 @@ for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
     const reset = button(device === "phone" ? "Reset all" : "Reset");
     await action(reset, "Reset speed, framing and look together", () => reset.click(), async () => {
       await expect(video).toHaveJSProperty("playbackRate", 1);
+      await expect(video).toHaveJSProperty("volume", 1);
       await expect(video).toHaveCSS("object-fit", "contain");
       await expect(video).not.toHaveCSS("filter", /grayscale/);
     });
@@ -2946,5 +2963,354 @@ for (const device of ["desktop", "phone"] as const) {
       await expect(refresh).toBeEnabled();
       await expect(page.getByText(profileMessage, { exact: true })).toBeVisible();
     }, "getZernioAnalytics");
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " saves and reopens a portrait Creative Studio design", async ({ page, baseURL }, info) => {
+    test.setTimeout(75_000);
+    await page.setViewportSize({ width: device === "phone" ? 360 : 1440, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    const resource = "/rest/v1/creative_designs";
+    const savedId = "fixture-saved-portrait-creative";
+    const writes: { method: string; query: string; body: Record<string, unknown> }[] = [];
+    let saved: Record<string, unknown> | null = null;
+    await page.route(origin + resource + "**", async (route) => {
+      const request = route.request();
+      const query = new URL(request.url()).search;
+      if (request.method() === "GET") {
+        await route.fulfill({ json: saved ? [saved] : [] });
+        return;
+      }
+      const body = request.postDataJSON();
+      writes.push({ method: request.method(), query, body });
+      if (writes.length === 1) {
+        await route.fulfill({ status: 503, json: { message: "Fixture creative save unavailable" } });
+        return;
+      }
+      saved = { ...saved, ...body, id: savedId, updated_at: "2026-12-08T10:00:00Z" };
+      await route.fulfill({ json: { id: savedId } });
+    });
+    const path = "/creative-studio";
+    const action = recordWorkflow("overnight-creative-save-" + device + "-" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const templates = page.getByRole("dialog", { name: "Templates", exact: true });
+    const formats = page.getByRole("group", { name: "Template format", exact: true });
+    const openTemplates = async () => {
+      if (device !== "phone") return;
+      const graphics = button("Graphic Design");
+      await action(graphics, "Open the mobile graphics template and saved design library", () => graphics.click(), () => expect(templates).toBeVisible());
+    };
+    await openTemplates();
+    const format = formats.getByRole("button", { name: "4:5", exact: true });
+    await action(format, "Show native portrait templates", () => format.click(), () => expect(button("Use Behind the scenes template")).toBeVisible());
+    const template = button("Use Behind the scenes template");
+    const name = "Behind the scenes";
+    const undo = button("Undo").filter({ visible: true });
+    await action(template, "Use the selected portrait artwork and enter the editor", () => template.click(), () => expect(undo).toBeEnabled());
+    const background = page.getByLabel("Background", { exact: true }).filter({ visible: true });
+    const openCanvas = async () => {
+      if (device !== "phone") return;
+      const more = button("More");
+      const tools = page.getByRole("dialog", { name: "More", exact: true });
+      await action(more, "Open focused editor actions", () => more.click(), () => expect(tools).toBeVisible());
+      const canvas = tools.getByRole("button", { name: "Canvas", exact: true });
+      await action(canvas, "Open canvas settings without changing artwork", () => canvas.click(), () => expect(background).toBeVisible());
+    };
+    const leaveCanvas = async () => {
+      if (device !== "phone") return;
+      await page.getByRole("dialog", { name: "Canvas", exact: true }).getByRole("button", { name: "Close", exact: true }).click();
+      const done = button("Done");
+      await action(done, "Finish focused editing and return to saved design actions", () => done.click(), () => expect(button("Save editable design")).toBeVisible());
+    };
+    await openCanvas();
+    const green = button("Use #34d399 background");
+    await action(green, "Set the palette color on the portrait canvas", () => green.click(), () => expect(background).toHaveValue("#34d399"));
+    await leaveCanvas();
+    const save = button(device === "phone" ? "Save editable design" : "Save design");
+    await action(save, "Show a failed save without losing the chosen template or canvas color", () => save.click(), async () => {
+      await expect(page.getByText("Design could not be saved.", { exact: true })).toBeVisible();
+      await expect(save).toBeEnabled();
+      expect(writes).toHaveLength(1);
+    }, resource);
+    await action(save, "Save the exact synthetic portrait design after retry", () => save.click(), async () => {
+      await expect(page.getByText("Design saved.", { exact: true })).toBeVisible();
+      expect(writes).toHaveLength(2);
+      expect(writes[1]).toEqual(writes[0]);
+      expect(writes[1]).toMatchObject({ method: "POST", body: { workspace_id: workspaceId, name, format: "portrait",
+        document: { format: "portrait", background: "#34d399", elements: expect.arrayContaining([expect.objectContaining({ type: "text" })]) },
+      } });
+    }, resource);
+    await page.reload();
+    await openTemplates();
+    const loadSaved = page.getByRole("button", { name: /Behind the scenes Portrait$/ });
+    await action(loadSaved, "Reopen the same saved portrait from the design library after reload", () => loadSaved.click(), () => expect(undo).toBeDisabled());
+    await openCanvas();
+    await expect(background).toHaveValue("#34d399");
+    const white = button("Use #ffffff background");
+    await action(white, "Change the saved portrait canvas to a different color", () => white.click(), () => expect(background).toHaveValue("#ffffff"));
+    await leaveCanvas();
+    await action(save, "Update the original portrait design in the same workspace", () => save.click(), async () => {
+      await expect(page.getByText("Design saved.", { exact: true })).toBeVisible();
+      expect(writes).toHaveLength(3);
+      expect(writes[2]).toMatchObject({ method: "PATCH", body: { name, format: "portrait", document: { background: "#ffffff" } } });
+      expect(new URLSearchParams(writes[2].query).get("id")).toBe("eq." + savedId);
+      expect(new URLSearchParams(writes[2].query).get("workspace_id")).toBe("eq." + workspaceId);
+    }, resource);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Sales " + device + " logs only a synthetic communication and opens its follow-up", async ({ page, baseURL }, info) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-sales", { controlAuditRecords: true });
+    const resource = "/rest/v1/rpc/crm_log_communication";
+    const activityText = "Follow-up from synthetic consultation";
+    const taskText = "Review fixture service options";
+    const accountId = "00000000-0000-4000-8000-000000000021";
+    const scheduled = "2027-01-15T14:45";
+    const due = "2027-01-18T10:30";
+    const calls: Record<string, unknown>[] = [];
+    let recorded = false;
+    await page.route(origin + resource, async (route) => {
+      calls.push(route.request().postDataJSON());
+      if (calls.length === 1) {
+        await route.fulfill({ status: 503, json: { message: "Fixture activity unavailable" } });
+        return;
+      }
+      recorded = true;
+      await route.fulfill({ json: null });
+    });
+    await page.route(origin + "/rest/v1/crm_activities**", async (route) => {
+      const request = route.request();
+      if (!recorded || new URL(request.url()).searchParams.get("account_id") !== "eq." + accountId) return route.fallback();
+      await route.fulfill({ json: [{ id: "fixture-consultation", activity_type: "meeting", summary: activityText,
+        safe_metadata: {}, occurred_at: calls.at(-1)?._occurred_at }] });
+    });
+    await page.route(origin + "/rest/v1/crm_tasks**", async (route) => {
+      const request = route.request();
+      if (!recorded || new URL(request.url()).searchParams.get("account_id") !== "eq." + accountId) return route.fallback();
+      await route.fulfill({ json: [{ id: "fixture-consultation-task", account_id: accountId, title: taskText,
+        status: "open", priority: "normal", due_at: calls.at(-1)?._next_due_at }] });
+    });
+    const path = "/crm";
+    const action = recordWorkflow("overnight-crm-communication-" + device + "-" + info.project.name, "staff-sales", device, path);
+    await page.goto(path);
+    const account = page.getByRole("button", { name: new RegExp(auditAccountName) }).filter({ visible: true }).first();
+    const drawer = page.locator("main aside").filter({ has: page.getByRole("heading", { name: auditAccountName }) });
+    const tab = (name: string) => drawer.getByRole("button", { name, exact: true });
+    const log = tab("Log contact");
+    const save = tab("Log communication");
+    await account.click();
+    await action(log, "Open the CRM activity log with submission disabled until a summary is provided", () => log.click(), () => expect(save).toBeDisabled());
+    const type = drawer.getByRole("combobox", { name: "Type", exact: true });
+    const time = drawer.getByLabel("Date and time", { exact: true });
+    const summary = drawer.getByPlaceholder("What happened and what matters next?");
+    const next = drawer.getByLabel("Next action", { exact: true });
+    const nextDue = drawer.getByLabel("Due", { exact: true });
+    await action(type, "Classify the prior communication as a meeting", () => type.selectOption("meeting"), () => expect(type).toHaveValue("meeting"));
+    const fill = (field: Locator, name: string, value: string) => action(field, name, () => field.fill(value), () => expect(field).toHaveValue(value));
+    await fill(time, "Set the fictional meeting time", scheduled);
+    await fill(summary, "Enter the fictional meeting summary", activityText);
+    await fill(next, "Enter a private follow-up task", taskText);
+    await fill(nextDue, "Set the follow-up due time", due);
+    const assignee = drawer.getByRole("combobox", { name: "Assign task to", exact: true });
+    await action(assignee, "Use the current-staff assignment option for the follow-up", () => assignee.selectOption(""), () => expect(assignee).toHaveValue(""));
+    await action(save, "Keep the communication and task inputs after the synthetic error", () => save.click(), async () => {
+      await expect(page.getByText("Could not log communication.", { exact: true })).toBeVisible();
+      await expect(summary).toHaveValue(activityText);
+      await expect(next).toHaveValue(taskText);
+      expect(calls).toHaveLength(1);
+    }, resource);
+    const browserDates = await page.evaluate(([first, second]) => [new Date(first).toISOString(), new Date(second).toISOString()], [scheduled, due]);
+    await action(save, "Log the exact meeting and follow-up using the same workspace account", () => save.click(), async () => {
+      await expect(page.getByText("Communication logged.", { exact: true })).toBeVisible();
+      await expect(summary).toHaveValue("");
+      await expect(next).toHaveValue("");
+      expect(calls).toHaveLength(2);
+      expect(calls[1]).toEqual(calls[0]);
+      expect(calls[1]).toMatchObject({ _account_id: accountId, _activity_type: "meeting", _summary: activityText,
+        _occurred_at: browserDates[0], _next_action: taskText, _next_due_at: browserDates[1], _assigned_to: null });
+    }, resource);
+    const viewActivity = tab("Activity");
+    await action(viewActivity, "Show the synthetic meeting in the matching account activity", () => viewActivity.click(), () => expect(drawer.getByText(activityText, { exact: true })).toBeVisible(), "/rest/v1/crm_activities");
+    const viewTasks = tab("Tasks");
+    await action(viewTasks, "Show the generated follow-up under the same CRM account", () => viewTasks.click(), () => expect(drawer.getByText(taskText, { exact: true })).toBeVisible(), "/rest/v1/crm_tasks");
+    await page.reload();
+    await account.click();
+    await viewActivity.click();
+    await expect(drawer.getByText(activityText, { exact: true })).toBeVisible();
+    expect(calls).toHaveLength(2);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " chooses a campaign folder and restores its exact media selection", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    const folderId = "fixture-campaign-assets";
+    const folderName = "Fixture fall photos";
+    const assets = [
+      { id: "asset-fixture-one", name: "Fixture hero photo", folder_id: folderId },
+      { id: "asset-fixture-two", name: "Fixture detail photo", folder_id: folderId },
+      { id: "asset-fixture-root", name: "Fixture unsorted photo", folder_id: null },
+    ].map((asset) => ({ ...asset, workspace_id: workspaceId, mime_type: "image/png", source_provider: "waveos", tags: [] }));
+    await page.route(origin + "/rest/v1/media_folders**", (route) => route.fulfill({ json: [
+      { id: folderId, workspace_id: workspaceId, name: folderName, parent_id: null },
+    ] }));
+    await page.route(origin + "/rest/v1/media_assets**", async (route) => {
+      const folder = new URL(route.request().url()).searchParams.get("folder_id");
+      await route.fulfill({ json: assets.filter((asset) => !folder || folder === (asset.folder_id ? "eq." + asset.folder_id : "is.null")) });
+    });
+    const writes: unknown[] = [];
+    const resource = "/rest/v1/workflow_drafts";
+    page.on("request", (request) => {
+      if (request.url().startsWith(origin + resource) && ["POST", "PATCH"].includes(request.method())) writes.push(request.postDataJSON());
+    });
+    const path = "/campaigns";
+    const action = recordWorkflow("overnight-campaign-media-" + device + "-" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const step = page.getByRole("button", { name: /^2\. Media(?: \(done\))?$/ });
+    const library = page.getByRole("button", { name: /^Campaign content/ }).first();
+    const all = button("All media");
+    const root = button("Uncategorized");
+    const folder = button(folderName);
+    const hero = button("Fixture hero photo");
+    const detail = button("Fixture detail photo");
+    const unsorted = button("Fixture unsorted photo");
+    const showLibrary = async () => {
+      if (device === "phone") {
+        await action(step, "Open the guided campaign media step", () => step.click(), () => expect(step).toHaveAttribute("aria-current", "step"));
+      }
+      if (await library.getAttribute("aria-expanded") === "false") {
+        await action(library, "Open the campaign media library", () => library.click(), () => expect(all).toBeVisible());
+      }
+    };
+    await showLibrary();
+    await expect(unsorted).toBeVisible();
+    await action(root, "Show only uncategorized media", () => root.click(), async () => {
+      await expect(unsorted).toBeVisible();
+      await expect(hero).toHaveCount(0);
+    }, "/rest/v1/media_assets");
+    await action(all, "Return to all campaign media", () => all.click(), async () => {
+      await expect(unsorted).toBeVisible();
+      await expect(hero).toBeVisible();
+    });
+    await action(folder, "Filter the library to only the selected synthetic folder", () => folder.click(), async () => {
+      await expect(hero).toBeVisible();
+      await expect(detail).toBeVisible();
+      await expect(unsorted).toHaveCount(0);
+    }, "/rest/v1/media_assets");
+    const useFolder = button("Use this entire folder");
+    await action(useFolder, "Select both folder assets and close the library", () => useFolder.click(), async () => {
+      await expect(library).toHaveAttribute("aria-expanded", "false");
+      await expect(page.getByText(device === "phone" ? /^2 selected · up to/ : /^2 pieces selected/)).toBeVisible();
+    });
+    await showLibrary();
+    await action(detail, "Deselect only the detail photo and keep the hero photo selected", () => detail.click(), async () => {
+      await expect(detail).toHaveAttribute("aria-pressed", "false");
+      await expect(hero).toHaveAttribute("aria-pressed", "true");
+    });
+    const save = button("Save draft").filter({ visible: true }).first();
+    await action(save, "Save only the remaining photo in the private campaign draft", () => save.click(), async () => {
+      await expect(page.getByText("Private server draft saved.", { exact: true })).toBeVisible();
+      expect(writes.at(-1)).toMatchObject({ payload: { builder: { selectedMediaIds: [assets[0].id] } } });
+    }, resource);
+    await page.reload();
+    const restore = button("Restore").filter({ visible: true }).first();
+    await action(restore, "Restore the same private campaign draft after reload", () => restore.click(), async () => {
+      if (device === "phone") await step.click();
+      await expect(page.getByText(device === "phone" ? /^1 selected · up to/ : /^1 piece selected/)).toBeVisible();
+    });
+    await showLibrary();
+    await expect(hero).toHaveAttribute("aria-pressed", "true");
+    await expect(detail).toHaveAttribute("aria-pressed", "false");
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Signed-out " + device + " recovers a password only through the synthetic auth API", async ({ page, baseURL }, info) => {
+    test.setTimeout(58_000);
+    await page.setViewportSize({ width: device === "phone" ? 360 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    const credentials = { email: "reset-fixture@example.invalid", password: "fictional-password-1" };
+    const recovery = "/auth/v1/recover";
+    const token = "/auth/v1/token";
+    const loginRequests: unknown[] = [];
+    const recoverRequests: { body: unknown; redirect: string | null }[] = [];
+    const supportRequests: unknown[] = [];
+    const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "POST, OPTIONS" };
+    await page.route(origin + "/auth/v1/**", async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      if (request.method() !== "POST") return route.abort("blockedbyclient");
+      if (url.pathname === token && url.searchParams.get("grant_type") === "password") {
+        loginRequests.push(request.postDataJSON());
+        return route.fulfill({ status: 400, headers, json: { message: "Invalid login credentials", code: "invalid_credentials" } });
+      }
+      if (url.pathname !== recovery) return route.abort("blockedbyclient");
+      recoverRequests.push({ body: request.postDataJSON(), redirect: url.searchParams.get("redirect_to") });
+      if (recoverRequests.length === 1) return route.fulfill({ status: 429, headers, json: { message: "Fixture reset rate limit" } });
+      return route.fulfill({ headers, json: {} });
+    });
+    await page.route(origin + "/functions/v1/transactional-email", async (route) => {
+      const request = route.request();
+      if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      if (request.method() !== "POST") return route.abort("blockedbyclient");
+      supportRequests.push(request.postDataJSON());
+      await route.fulfill({ headers, json: { success: true } });
+    });
+    const path = "/auth";
+    const action = recordWorkflow("overnight-auth-reset-" + device + "-" + info.project.name, "signed-out", device, path);
+    await page.goto(path);
+    const email = page.getByRole("textbox", { name: "Email", exact: true });
+    const password = page.getByLabel("Password", { exact: true });
+    const signin = page.getByRole("button", { name: "Sign in", exact: true });
+    await expect(signin).toBeEnabled();
+    await action(email, "Enter a reserved synthetic email", () => email.fill(credentials.email), () => expect(email).toHaveValue(credentials.email));
+    await action(password, "Enter the fixture sign-in password", () => password.fill(credentials.password), () => expect(password).toHaveValue(credentials.password));
+    await action(signin, "Present the invalid-credentials response without navigating", () => signin.click(), async () => {
+      await expect(page.getByText("That email or password isn't right.", { exact: true })).toBeVisible();
+      await expect(page).toHaveURL(/\/auth$/);
+      expect(loginRequests[0]).toMatchObject(credentials);
+    }, token);
+    const forgot = page.getByRole("button", { name: "Forgot?", exact: true });
+    const send = page.getByRole("button", { name: "Send reset link", exact: true });
+    const back = page.getByRole("button", { name: /Back to sign in/ });
+    await action(forgot, "Open password recovery for the same email", () => forgot.click(), async () => {
+      await expect(send).toBeVisible();
+      await expect(email).toHaveValue(credentials.email);
+      await expect(password).toHaveCount(0);
+    });
+    await action(back, "Return to the sign-in form without sending an email", () => back.click(), async () => {
+      await expect(signin).toBeVisible();
+      expect(recoverRequests).toHaveLength(0);
+    });
+    await forgot.click();
+    await action(send, "Leave recovery open and keep the recipient after a synthetic rate limit", () => send.click(), async () => {
+      await expect(page.getByText("Fixture reset rate limit", { exact: true })).toBeVisible();
+      await expect(send).toBeEnabled();
+      await expect(email).toHaveValue(credentials.email);
+      expect(supportRequests).toHaveLength(0);
+    }, recovery);
+    await action(send, "Retry the same recovery recipient and return to sign-in", () => send.click(), async () => {
+      await expect(page.getByText("Check your email for a reset link.", { exact: true })).toBeVisible();
+      await expect(signin).toBeVisible();
+      expect(recoverRequests).toHaveLength(2);
+      for (const record of recoverRequests) {
+        expect(record.body).toMatchObject({ email: credentials.email });
+        expect(record.redirect).toBe(new URL("/reset-password", baseURL).href);
+      }
+      await expect.poll(() => supportRequests.length).toBe(1);
+      expect(supportRequests[0]).toMatchObject({ type: "account_support", email: credentials.email, requestType: "password_reset" });
+    }, recovery);
   });
 }

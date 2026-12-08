@@ -1366,7 +1366,7 @@ function CampaignMediaTile({
   const isVideo = asset.mime_type.startsWith("video/");
   return (
     <button
-      type="button"
+      type="button" aria-pressed={selected}
       onClick={onToggle}
       className={cn(
         "relative aspect-square overflow-hidden rounded-xl border bg-elevated",
