@@ -52,27 +52,39 @@ function VisionBoardEditor() {
   const canUseBoard = Boolean(user?.isDreamWaveOwner || user?.staffType === "crew");
   const [projectName, setProjectName] = useState("Untitled production");
   const [pages, setPages] = useState<StoryboardPage[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const [loadedStorageKey, setLoadedStorageKey] = useState<string | null>(null);
   const [boardId, setBoardId] = useState<string | null>(null);
   const [publicToken, setPublicToken] = useState<string | null>(null);
   const [status, setStatus] = useState<"draft" | "published">("draft");
   const [saving, setSaving] = useState(false);
   const storageKey = `waveos.vision-board.v2.${user?.userId ?? "loading"}.${routeBoardId}`;
+  const loaded = loadedStorageKey === storageKey;
 
   useEffect(() => {
     if (!user?.userId) return;
     let active = true;
-    setLoaded(false);
+    setLoadedStorageKey(null);
 
     async function loadBoard() {
       if (routeBoardId === "new") {
         if (!active) return;
-        setProjectName("Untitled production");
-        setPages([newPage(1)]);
+        let draft: { projectName?: string; pages?: StoryboardPage[]; boardId?: string | null } | null = null;
+        try {
+          draft = JSON.parse(window.localStorage.getItem(storageKey) ?? "null");
+        } catch {
+          // A corrupt or inaccessible cache must not prevent opening a new board.
+        }
+        if (!draft?.boardId && Array.isArray(draft?.pages) && draft.pages.length > 0) {
+          setProjectName(typeof draft.projectName === "string" ? draft.projectName : "Untitled production");
+          setPages(draft.pages);
+        } else {
+          setProjectName("Untitled production");
+          setPages([newPage(1)]);
+        }
         setBoardId(null);
         setPublicToken(null);
         setStatus("draft");
-        setLoaded(true);
+        setLoadedStorageKey(storageKey);
         return;
       }
 
@@ -95,23 +107,23 @@ function VisionBoardEditor() {
       setBoardId(data.id);
       setPublicToken(data.public_token);
       setStatus(data.status);
-      setLoaded(true);
+      setLoadedStorageKey(storageKey);
     }
 
     void loadBoard();
     return () => {
       active = false;
     };
-  }, [navigate, routeBoardId, user?.userId]);
+  }, [navigate, routeBoardId, storageKey, user?.userId]);
 
   useEffect(() => {
-    if (!loaded || !user?.userId) return;
+    if (!loaded || !user?.userId || routeBoardId !== "new" || boardId) return;
     try {
-      window.localStorage.setItem(storageKey, JSON.stringify({ projectName, pages, boardId, publicToken, status }));
+      window.localStorage.setItem(storageKey, JSON.stringify({ projectName, pages }));
     } catch {
       toast.error("This board is too large for browser storage. Try smaller images.");
     }
-  }, [boardId, loaded, pages, projectName, publicToken, status, storageKey, user?.userId]);
+  }, [boardId, loaded, pages, projectName, routeBoardId, storageKey, user?.userId]);
 
   if (isLoading) {
     return <div className="py-20 text-center text-sm text-muted-foreground">Loading vision board…</div>;
@@ -198,6 +210,11 @@ function VisionBoardEditor() {
     setBoardId(data.id);
     setPublicToken(data.public_token);
     if (routeBoardId === "new") {
+      try {
+        window.localStorage.removeItem(storageKey);
+      } catch {
+        // The saved board remains available even if its local cache could not be cleared.
+      }
       navigate({
         to: "/vision-board/$boardId",
         params: { boardId: data.id },
@@ -205,17 +222,6 @@ function VisionBoardEditor() {
       });
     }
     setStatus(data.status);
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify({
-        projectName,
-        pages,
-        boardId: data.id,
-        publicToken: data.public_token,
-        status: data.status,
-      }));
-    } catch {
-      // Database save succeeded even if this device cannot cache another copy.
-    }
     toast.success(nextStatus === "published" ? "Vision board published" : "Draft saved");
     return data.public_token as string;
   }
@@ -274,7 +280,9 @@ function VisionBoardEditor() {
               placeholder="Project name"
             />
             <p className="mt-1 text-sm text-muted-foreground">
-              Build the visual story scene by scene. Your board saves automatically on this device.
+              {routeBoardId === "new"
+                ? "Your new board is kept on this device until you save it as a draft."
+                : "Save draft to keep your changes to this storyboard."}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">

@@ -1231,7 +1231,7 @@ function OverviewTab({
   const [conversionTier, setConversionTier] = useState("retainer_full");
   const [conversionTerm, setConversionTerm] = useState("");
   const [editing, setEditing] = useState(false);
-  const [edit, setEdit] = useState({
+  const currentFields = () => ({
     business: account.business_name,
     email: account.email ?? "",
     phone: account.phone ?? "",
@@ -1239,6 +1239,7 @@ function OverviewTab({
     value: account.estimated_value_cents == null ? "" : String(account.estimated_value_cents / 100),
     followUp: account.next_follow_up_at ? account.next_follow_up_at.slice(0, 16) : "",
   });
+  const [edit, setEdit] = useState(currentFields);
   const workspacesQ = useQuery({
     queryKey: ["crm", "workspaces"],
     queryFn: async () => {
@@ -1324,6 +1325,7 @@ function OverviewTab({
       onRefresh();
       toast.success("Account updated.");
     },
+    onError: (error: unknown) => toast.error(errorMessage(error, "Could not update the CRM account.")),
   });
   const archiveMutation = useMutation({
     mutationFn: async () => {
@@ -1366,7 +1368,7 @@ function OverviewTab({
     <div className="space-y-5">
       <div className="flex justify-end gap-2">
         <button
-          onClick={() => setEditing((value) => !value)}
+          onClick={() => { if (!editing) setEdit(currentFields()); setEditing(!editing); }}
           className="rounded-lg border border-border px-3 py-2 text-xs"
         >
           {editing ? "Cancel editing" : "Edit account"}

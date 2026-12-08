@@ -33,7 +33,7 @@ import {
 } from "@/components/app/client-work-status";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useState, type ReactNode } from "react";
+import { cloneElement, isValidElement, useEffect, useId, useState, type ReactNode } from "react";
 import {
   Archive,
   BellRing,
@@ -2953,6 +2953,7 @@ function DeliveriesTab({ workspaceId }: { workspaceId: string }) {
                 </button>
                 <button
                   onClick={() => confirm("Remove this delivery?") && del.mutate(d.id)}
+                  aria-label={`Remove delivery ${d.title}`}
                   className="rounded-md p-1.5 text-destructive hover:bg-destructive/15"
                 >
                   <Trash2 className="h-4 w-4" />
@@ -5879,9 +5880,21 @@ function PaymentOptionSwitch({
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
+  const generatedId = useId();
+  const labelClass = "mb-1.5 block text-xs font-medium text-muted-foreground";
+  if (isValidElement<{ id?: string }>(children) &&
+      (children.type === "input" || children.type === "select" || children.type === "textarea")) {
+    const id = children.props.id ?? generatedId;
+    return (
+      <div>
+        <label htmlFor={id} className={labelClass}>{label}</label>
+        {cloneElement(children, { id })}
+      </div>
+    );
+  }
   return (
-    <div>
-      <label className="mb-1.5 block text-xs font-medium text-muted-foreground">{label}</label>
+    <div role="group" aria-labelledby={generatedId}>
+      <p id={generatedId} className={labelClass}>{label}</p>
       {children}
     </div>
   );

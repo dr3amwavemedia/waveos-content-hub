@@ -91,7 +91,7 @@ export async function useFixture(
     const headers = {
       "access-control-allow-origin": "*",
       "access-control-allow-headers": "*",
-      "access-control-allow-methods": "GET,POST,PATCH,OPTIONS",
+      "access-control-allow-methods": "GET,POST,PATCH,DELETE,OPTIONS",
     };
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
     const one = request.headers().accept?.includes("vnd.pgrst.object");
@@ -109,7 +109,11 @@ export async function useFixture(
     if (path === "/rest/v1/workspace_members")
       body = [{ workspace_id: workspaceId, role: "owner" }];
     if (path === "/rest/v1/workspaces") {
-      if (request.method() === "PATCH") active = request.postDataJSON().client_work_active;
+      if (request.method() === "PATCH") {
+        const { client_work_active: nextActive, ...changes } = request.postDataJSON();
+        if (typeof nextActive === "boolean") active = nextActive;
+        Object.assign(workspace, changes);
+      }
       const row = { ...workspace, client_work_active: active };
       body = one ? row : [row];
       if (url.searchParams.get("select") === "id,name,client_name,business_name,data_source") {
@@ -118,6 +122,10 @@ export async function useFixture(
           { id: appWorkspaceId, data_source: "os_data", name: "Fixture WaveOS subscriber" },
         ];
       }
+    }
+    if (path === "/rest/v1/rpc/admin_update_workspace_name" && request.postDataJSON()._workspace_id === workspaceId) {
+      workspace.name = workspace.client_name = request.postDataJSON()._name;
+      body = null;
     }
     const today = new Date().toISOString();
     if (path === "/rest/v1/workspace_social_subscriptions" && isSubscriber) {

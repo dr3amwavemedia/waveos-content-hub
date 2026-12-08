@@ -174,6 +174,148 @@ test("Owner access audit and history refresh expose synthetic results", async ({
 });
 
 for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
+  test("Crew " + device + " restores a new Vision Board and reopens the saved storyboard", async ({ page, baseURL }, info) => {
+    await page.setViewportSize({ width, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-crew", { controlAuditRecords: true });
+    const path = "/vision-board/new";
+    const resource = "/rest/v1/production_vision_boards";
+    const id = "00000000-0000-4000-8000-000000000082";
+    let saved: Record<string, unknown> | null = null;
+    await page.route(`${origin}${resource}**`, async (route) => {
+      const method = route.request().method();
+      if (method === "POST" || method === "PATCH") {
+        saved = { ...route.request().postDataJSON(), id, public_token: "fixture-unused-storyboard-token", updated_at: "2026-12-07T16:00:00Z" };
+      }
+      const list = method === "GET" && !new URL(route.request().url()).searchParams.has("id");
+      await route.fulfill({ json: list ? (saved ? [saved] : []) : saved });
+    });
+    const action = recordWorkflow("staff-crew:" + device + ":vision-board-draft:" + info.project.name, "staff-crew", device, path);
+    const library = recordWorkflow("staff-crew:" + device + ":vision-board-library:" + info.project.name, "staff-crew", device, "/vision-board");
+    await page.goto("/vision-board");
+    const projectName = page.getByRole("textbox", { name: "Project name", exact: true });
+    const openNew = page.getByRole("link", { name: "New storyboard", exact: true }).first();
+    await library(openNew, "Open the storyboard editor from the library", () => openNew.click(), () =>
+      expect(projectName).toHaveValue("Untitled production"));
+    const title = page.getByLabel("Scene title", { exact: true });
+    const deletePage = page.getByRole("button", { name: "Delete page", exact: true });
+    await expect(deletePage).toBeDisabled();
+    await action(projectName, "Name the new storyboard", () => projectName.fill("Fixture production board"), () =>
+      expect(projectName).toHaveValue("Fixture production board"));
+    await title.fill("Fixture opening");
+    const duplicate = page.getByRole("button", { name: "Duplicate page", exact: true }).first();
+    await action(duplicate, "Duplicate the opening scene", () => duplicate.click(), () => expect(title.nth(1)).toHaveValue("Fixture opening"));
+    const add = page.getByRole("button", { name: "Add scene after this page", exact: true }).first();
+    await action(add, "Insert a scene between the existing pages", () => add.click(), async () => {
+      await expect(title).toHaveCount(3);
+      await expect(title.nth(1)).toHaveValue("");
+      await expect(title.nth(2)).toHaveValue("Fixture opening");
+    });
+    await title.nth(1).fill("Fixture close-up");
+    await action(deletePage.nth(2), "Remove only the duplicated scene", () => deletePage.nth(2).click(), () => expect(title).toHaveCount(2));
+    await page.reload();
+    await expect(projectName).toHaveValue("Fixture production board");
+    await expect(title.nth(1)).toHaveValue("Fixture close-up");
+    const save = page.getByRole("button", { name: "Save draft", exact: true }).first();
+    await action(save, "Save the storyboard as a private draft", () => save.click(), async () => {
+      await expect(page).toHaveURL(`/vision-board/${id}`);
+      await expect(title.nth(1)).toHaveValue("Fixture close-up");
+      expect(saved).toMatchObject({ status: "draft", project_name: "Fixture production board" });
+      await expect(page.getByRole("button", { name: "Share", exact: true }).first()).toBeDisabled();
+    }, resource);
+    await page.reload();
+    await expect(title.nth(1)).toHaveValue("Fixture close-up");
+    await page.getByRole("link", { name: /All storyboards/ }).click();
+    const drafts = page.getByRole("button", { name: "Drafts (1)", exact: true });
+    const editBoard = page.getByRole("link", { name: "Edit board", exact: true });
+    await library(drafts, "Filter the storyboard library to drafts", () => drafts.click(), () => expect(editBoard).toBeVisible());
+    await library(editBoard, "Reopen the saved draft from the library", () => editBoard.click(), () =>
+      expect(title.nth(1)).toHaveValue("Fixture close-up"));
+    await page.goto(path);
+    await expect(projectName).toHaveValue("Untitled production");
+    await expect(title).toHaveCount(1);
+  });
+
+  test("Owner " + device + " saves client and CRM details and removes a delivery only after confirmation", async ({ page, baseURL }, info) => {
+    await page.setViewportSize({ width, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const path = `/clients?client=${workspaceId}`;
+    const action = recordWorkflow("owner:" + device + ":client-detail:" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const client = page.getByRole("dialog").filter({ has: page.getByRole("navigation", { name: "Client actions" }) });
+    const edit = client.getByRole("button", { name: "Edit info", exact: true });
+    const phone = client.getByLabel("Business phone", { exact: true });
+    await action(edit, "Open the linked CRM contact fields", () => edit.click(), () => expect(phone).toHaveValue("+12025550123"));
+    const profileIndustry = client.getByLabel("Industry", { exact: true });
+    await action(profileIndustry, "Change the client industry", () => profileIndustry.fill("Fixture production"), () =>
+      expect(profileIndustry).toHaveValue("Fixture production"));
+    const syntheticPhone = "+12025550142";
+    await action(phone, "Change the linked phone number", () => phone.fill(syntheticPhone), () => expect(phone).toHaveValue(syntheticPhone));
+    const contact = client.getByLabel("First name", { exact: true });
+    await contact.fill("Updated sample");
+    const save = client.getByRole("button", { name: "Save client info", exact: true });
+    await action(save, "Save the workspace, linked CRM and primary contact", () => save.click(), () =>
+      expect(page.getByText("Client information updated.", { exact: true })).toBeVisible(), "/rest/v1/crm_accounts");
+    await page.reload();
+    await expect(profileIndustry).toHaveValue("Fixture production");
+    await expect(phone).toHaveValue(syntheticPhone);
+    await expect(contact).toHaveValue("Updated sample");
+    const deliveries = client.getByRole("button", { name: "Deliverables", exact: true });
+    const delivery = client.getByRole("listitem").filter({ hasText: "Sample approved media" });
+    await action(deliveries, "Open the client's deliveries", () => deliveries.click(), () => expect(delivery).toBeVisible());
+    await expect(delivery.getByRole("link", { name: "Open link" })).toHaveAttribute("href", "https://example.invalid/media");
+    const remove = delivery.getByRole("button", { name: "Remove delivery Sample approved media" });
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await action(remove, "Cancel removal and keep the sample delivery", () => remove.click(), () => expect(delivery).toBeVisible());
+    page.once("dialog", (dialog) => dialog.accept());
+    await action(remove, "Confirm removal of the sample delivery", () => remove.click(), async () => {
+      await expect(delivery).toHaveCount(0);
+      await expect(client.getByText("No deliveries yet.")).toBeVisible();
+    }, "/rest/v1/client_deliveries");
+    await page.reload();
+    await deliveries.click();
+    await expect(client.getByText("No deliveries yet.")).toBeVisible();
+  });
+
+  test("Media Manager " + device + " cancels CRM edits and retries a rejected account save", async ({ page, baseURL }, info) => {
+    await page.setViewportSize({ width, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    let reject = true;
+    await page.route(`${origin}/rest/v1/crm_accounts**`, async (route) => {
+      if (route.request().method() !== "PATCH" || !reject) return route.fallback();
+      reject = false;
+      await route.fulfill({ status: 400, json: { message: "Fixture CRM temporarily unavailable" } });
+    });
+    const path = "/crm";
+    const action = recordWorkflow("staff-media:" + device + ":crm-edit:" + info.project.name, "staff-media", device, path);
+    const account = page.getByRole("button", { name: new RegExp(auditAccountName) }).filter({ visible: true }).first();
+    const drawer = page.locator("main aside").filter({ has: page.getByRole("heading", { name: auditAccountName }) });
+    const edit = drawer.getByRole("button", { name: "Edit account", exact: true });
+    const industry = drawer.getByLabel("Industry", { exact: true });
+    await page.goto(path);
+    await account.click();
+    await action(edit, "Open CRM account editing", () => edit.click(), () => expect(industry).toHaveValue("Creative services"));
+    await industry.fill("Discarded value");
+    const cancel = drawer.getByRole("button", { name: "Cancel editing", exact: true });
+    await action(cancel, "Discard an unsaved edit", () => cancel.click(), () => expect(industry).toHaveCount(0));
+    await edit.click();
+    await expect(industry).toHaveValue("Creative services");
+    await industry.fill("Fixture post production");
+    const save = drawer.getByRole("button", { name: "Save changes", exact: true });
+    await action(save, "Show the rejected CRM save and preserve the input", () => save.click(), async () => {
+      await expect(page.getByText("Fixture CRM temporarily unavailable", { exact: true })).toBeVisible();
+      await expect(industry).toHaveValue("Fixture post production");
+    }, "/rest/v1/crm_accounts");
+    await action(save, "Retry and save the same CRM account", () => save.click(), () =>
+      expect(page.getByText("Account updated.", { exact: true })).toBeVisible(), "/rest/v1/crm_accounts");
+    await page.reload();
+    await account.click();
+    await edit.click();
+    await expect(industry).toHaveValue("Fixture post production");
+  });
+
   test("Crew " + device + " edits and reloads the personal shoot checklist and storyboard", async ({ page, baseURL }, info) => {
     await page.setViewportSize({ width, height: 852 });
     await isolate(page, baseURL!);
