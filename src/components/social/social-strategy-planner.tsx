@@ -470,7 +470,7 @@ function StrategyEditor({
                 return (
                   <button
                     key={platform}
-                    type="button"
+                    type="button" aria-pressed={selected}
                     onClick={() => togglePlatform(platform)}
                     className={cn(
                       "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs",

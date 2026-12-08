@@ -21,11 +21,11 @@ const shorten = (value = "", max = 260) => value.replace(/\s+/g, " ").trim().sli
 const jsxNative = /^(a|button|select|textarea|input|summary|option)$/;
 const jsxControls = /(?:Button|NavLink|Link|Trigger|MenuItem|FilterSelect|CalendarDay|Switch|Checkbox|RadioGroupItem|SelectItem)$/;
 function controlsAt(ref) {
-  const files = (ref ? git("ls-tree", "-r", "--name-only", ref, "src") : git("ls-files", "src"))
+  const files = git("ls-tree", "-r", "--name-only", ref, "src")
     .split("\n").filter((file) => file.endsWith(".tsx"));
   const found = [];
   for (const file of files) {
-    const code = ref ? git("show", ref + ":" + file) : readFileSync(file, "utf8");
+    const code = git("show", ref + ":" + file);
     const source = ts.createSourceFile(file, code, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TSX);
     const text = (node) => node?.getText(source) ?? "";
     const route = file.startsWith("src/routes/")
@@ -124,7 +124,7 @@ function classify(row) {
 
 const released = new Map();
 for (const row of controlsAt(baseline)) if (!released.has(row.key)) released.set(row.key, row);
-const candidate = controlsAt();
+const candidate = controlsAt(revision);
 const matched = new Set(candidate.map((row) => row.key));
 const totals = {};
 const boundaries = {};

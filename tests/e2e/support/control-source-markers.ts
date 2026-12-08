@@ -11,6 +11,7 @@ const wrappedControlTags: Record<string, Record<string, string>> = {
   },
   "src/routes/_authenticated/clients.tsx": { PaymentOptionSwitch: "button" },
   "src/routes/_authenticated/crm.tsx": { Field: "input" },
+  "src/components/social/social-strategy-planner.tsx": { FieldSelect: "select" },
   "src/routes/_authenticated/creative-studio.tsx": { ToolButton: "Button", ElementInspector: "section" },
 };
 

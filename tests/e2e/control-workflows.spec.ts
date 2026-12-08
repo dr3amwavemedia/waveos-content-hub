@@ -5112,3 +5112,146 @@ for (const device of ["desktop", "phone"] as const) {
     });
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " creates, moves, edits and removes a synthetic monthly plan item", async ({ page, baseURL }, info) => {
+    test.setTimeout(85_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true, currentCalendar: true });
+    const id = "fixture-monthly-strategy-item";
+    const title = "Synthetic winter launch";
+    const resource = "/rest/v1/social_strategy_items";
+    const reads: string[] = [];
+    const creates: Record<string, unknown>[] = [];
+    const updates: Record<string, unknown>[] = [];
+    let saved: Record<string, unknown> | null = null;
+    let deleted = 0;
+    await page.route(origin + resource + "**", async (route) => {
+      const request = route.request();
+      const params = new URL(request.url()).searchParams;
+      switch (request.method()) {
+        case "GET":
+          expect(params.get("workspace_id")).toBe("eq." + workspaceId);
+          reads.push(params.get("start_date") ?? "");
+          return route.fulfill({ json: saved ? [saved] : [] });
+        case "POST": {
+          const data = request.postDataJSON();
+          expect(data.workspace_id).toBe(workspaceId);
+          creates.push(data);
+          if (creates.length === 1) return route.fulfill({ status: 503, json: { message: "Synthetic strategy save unavailable" } });
+          saved = { ...data, id, created_at: "2026-12-08T12:00:00Z" };
+          return route.fulfill({ json: saved });
+        }
+        case "PATCH": {
+          expect(params.get("workspace_id")).toBe("eq." + workspaceId);
+          expect(params.get("id")).toBe("eq." + id);
+          const data = request.postDataJSON();
+          updates.push(data);
+          saved = { ...saved, ...data };
+          return route.fulfill({ json: saved });
+        }
+        case "DELETE":
+          expect(params.get("workspace_id")).toBe("eq." + workspaceId);
+          expect(params.get("id")).toBe("eq." + id);
+          deleted++;
+          saved = null;
+          return route.fulfill({ status: 204 });
+        default:
+          return route.abort("blockedbyclient");
+      }
+    });
+    const path = "/calendar";
+    const action = recordWorkflow("overnight-calendar-strategy-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const ideas = page.getByRole("button", { name: "Ideas & strategy", exact: true });
+    await ideas.click();
+    const add = page.getByRole("button", { name: "Add to Planned", exact: true });
+    const editor = page.getByRole("dialog", { name: "Add plan item", exact: true });
+    const edit = page.getByRole("dialog", { name: "Edit plan item", exact: true });
+    const label = editor.getByRole("textbox", { name: "Title", exact: true });
+    const save = editor.getByRole("button", { name: "Save item", exact: true });
+    const status = editor.getByRole("combobox", { name: "Status", exact: true });
+    await action(add, "Open a new plan item directly in Planned", () => add.click(), () => expect(status).toHaveValue("planned"));
+    await action(save, "Require a title before creating a plan item", () => save.click(), async () => {
+      await expect(page.getByText("Give this plan item a title.", { exact: true })).toBeVisible();
+      expect(creates).toHaveLength(0);
+    });
+    await action(label, "Set a fictional plan title", () => label.fill(title), () => expect(label).toHaveValue(title));
+    async function choose(name: string, values: string[]) {
+      const menu = editor.getByRole("combobox", { name, exact: true });
+      for (const value of values) {
+        await action(menu, "Choose " + value + " for " + name.toLowerCase(), () => menu.selectOption(value), () => expect(menu).toHaveValue(value));
+      }
+    }
+    await choose("Type", ["product", "promotion", "campaign", "announcement", "idea", "launch"]);
+    await choose("Status", ["awaiting_approval", "planned"]);
+    await choose("Priority", ["low", "normal", "high"]);
+    const start = editor.getByLabel("Start date", { exact: true });
+    const end = editor.getByLabel("End date (optional)", { exact: true });
+    const month = (await start.inputValue()).slice(0, 7);
+    await action(start, "Set the launch start in the selected month", () => start.fill(month + "-08"), () => expect(start).toHaveValue(month + "-08"));
+    await action(end, "Set a later launch end", () => end.fill(month + "-12"), () => expect(end).toHaveValue(month + "-12"));
+    const instagram = editor.getByRole("button", { name: "Instagram", exact: true });
+    const facebook = editor.getByRole("button", { name: "Facebook", exact: true });
+    await action(instagram, "Select Instagram for the synthetic launch", () => instagram.click(), () => expect(instagram).toHaveAttribute("aria-pressed", "true"));
+    await action(facebook, "Select and then remove Facebook from the plan", async () => {
+      await facebook.click();
+      await expect(facebook).toHaveAttribute("aria-pressed", "true");
+      await facebook.click();
+    }, () => expect(facebook).toHaveAttribute("aria-pressed", "false"));
+    const description = editor.getByPlaceholder(/Product details, offer terms/);
+    await action(description, "Set a fictional client and staff note", () => description.fill("Review the synthetic offer."), () => expect(description).toHaveValue("Review the synthetic offer."));
+    await action(save, "Keep contents through the first failed mock write", () => save.click(), async () => {
+      await expect(page.getByText("Could not save this plan item.", { exact: true })).toBeVisible();
+      await expect(label).toHaveValue(title);
+      expect(creates).toHaveLength(1);
+    }, resource);
+    const card = page.getByRole("article").filter({ has: page.getByRole("button", { name: /^Synthetic winter launch\b/ }) });
+    await action(save, "Retry the same scoped plan item and display it in the board", () => save.click(), async () => {
+      await expect(editor).toHaveCount(0);
+      await expect(card).toBeVisible();
+      expect(creates[1]).toEqual(creates[0]);
+      expect(creates[1]).toMatchObject({ workspace_id: workspaceId, title, status: "planned", item_kind: "launch",
+        priority: "high", start_date: month + "-08", end_date: month + "-12", platforms: ["instagram"], details: "Review the synthetic offer." });
+    }, resource);
+    const move = card.getByRole("combobox", { name: "Move " + title, exact: true });
+    for (const value of ["in_progress", "awaiting_approval", "scheduled", "idea", "planned", "completed"]) {
+      await action(move, "Persist the new board column " + value, () => move.selectOption(value), async () => {
+        await expect(move).toHaveValue(value);
+        expect(updates.at(-1)).toEqual({ status: value });
+      }, resource);
+    }
+    await page.reload();
+    await ideas.click();
+    await expect(move).toHaveValue("completed");
+    const open = card.getByRole("button", { name: /^Synthetic winter launch\b/ });
+    await action(open, "Open the saved title to resume editing the existing item", () => open.click(), () => expect(edit).toBeVisible());
+    await expect(edit.getByRole("button", { name: "Instagram", exact: true })).toHaveAttribute("aria-pressed", "true");
+    const newNote = edit.getByPlaceholder(/Product details, offer terms/);
+    await newNote.fill("Updated fixture note.");
+    const editSave = edit.getByRole("button", { name: "Save item", exact: true });
+    await action(editSave, "Update notes on the existing plan item", () => editSave.click(), async () => {
+      await expect(edit).toHaveCount(0);
+      expect(updates.at(-1)).toMatchObject({ title, status: "completed", details: "Updated fixture note." });
+    }, resource);
+    const openEdit = card.getByRole("button", { name: "Edit " + title, exact: true });
+    await action(openEdit, "Open the same item from its edit action", () => openEdit.click(), () => expect(newNote).toHaveValue("Updated fixture note."));
+    const remove = edit.getByRole("button", { name: "Delete", exact: true });
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await action(remove, "Cancel removal and keep the synthetic item", () => remove.click(), async () => {
+      await expect(edit).toBeVisible();
+      expect(deleted).toBe(0);
+    });
+    page.once("dialog", (dialog) => dialog.accept());
+    await action(remove, "Remove only the selected synthetic plan item", () => remove.click(), async () => {
+      await expect(edit).toHaveCount(0);
+      await expect(card).toHaveCount(0);
+      expect(deleted).toBe(1);
+    }, resource);
+    await page.reload();
+    await ideas.click();
+    await expect(card).toHaveCount(0);
+    expect(reads).toContainEqual(expect.stringContaining("lte." + month + "-"));
+  });
+}
