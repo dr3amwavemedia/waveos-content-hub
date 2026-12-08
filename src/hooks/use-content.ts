@@ -155,11 +155,13 @@ export function useSyncPostVariants() {
       workspaceId,
       platforms,
       primaryCaption,
+      platformOptions,
     }: {
       contentId: string;
       workspaceId: string;
       platforms: SocialPlatform[];
       primaryCaption: string;
+      platformOptions?: Partial<Record<SocialPlatform, PostVariant["platform_options"]>>;
     }) => {
       const { data: existing, error: readError } = await supabase
         .from("post_variants")
@@ -177,6 +179,7 @@ export function useSyncPostVariants() {
             workspace_id: workspaceId,
             platform,
             caption: primaryCaption,
+            platform_options: platformOptions?.[platform] ?? {},
             enabled: true,
           })),
         );

@@ -446,7 +446,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
     timing: "later",
     scheduledAt: "",
   });
-  const [postSaved, setPostSaved] = useState<null | { id: string; title: string }>(null);
+  const [postSaved, setPostSaved] = useState<null | { id: string; title: string; variantsSaved: boolean }>(null);
   const [trendQuery, setTrendQuery] = useState("");
   const [trendType, setTrendType] = useState<"topic" | "hook" | "format" | "audio">("topic");
   const [trendResults, setTrendResults] = useState<AgentTrend[]>([]);
@@ -693,7 +693,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
           variants: postDraft.variants,
         },
       });
-      setPostSaved({ id: result.id, title: result.title });
+      setPostSaved({ id: result.id, title: result.title, variantsSaved: result.variantsSaved });
       setPostStep(5);
     } catch (caught) {
       setToolError(caught instanceof Error ? caught.message : "Post draft could not be saved.");
@@ -2001,7 +2001,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                       <p className="text-[10px] uppercase tracking-wide text-slate-400">
                         Caption preview
                       </p>
-                      <textarea
+                      <textarea aria-label="Caption preview"
                         value={postDraft.caption}
                         onChange={(event) => {
                           const caption = event.currentTarget.value;
@@ -2064,7 +2064,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                         <Button
                           key={timing}
                           size="sm"
-                          variant={postDraft.timing === timing ? "secondary" : "outline"}
+                          variant={postDraft.timing === timing ? "secondary" : "outline"} aria-pressed={postDraft.timing === timing}
                           onClick={() => setPostDraft((current) => ({ ...current, timing }))}
                         >
                           {label}
@@ -2110,6 +2110,7 @@ function MyAgentPage({ userId, profileName }: { userId: string; profileName: str
                         <CheckCircle2 className="h-4 w-4" /> Post draft created
                       </div>
                       <p className="mt-1 text-xs text-slate-300">{postSaved.title}</p>
+                      {!postSaved.variantsSaved && <p role="status" className="mt-2 text-xs text-amber-200">Platform details couldn’t be saved. Open the draft to review and save them.</p>}
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <Button

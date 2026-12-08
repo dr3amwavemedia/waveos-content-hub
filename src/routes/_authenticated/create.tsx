@@ -200,6 +200,10 @@ function CreatePost() {
   const [savedId, setSavedId] = useState<string | null>(search.id ?? null);
   const editingId = search.id ?? savedId ?? null;
   const existing = useContentItem(editingId);
+  const existingMetadata = existing.data?.item?.metadata;
+  const restoringAgentPlatforms =
+    existingMetadata && typeof existingMetadata === "object" && !Array.isArray(existingMetadata) &&
+    existingMetadata.source === "my_agent" && existing.data?.variants.length === 0;
   const socialConnections = useSocialConnections(workspaceId);
   const composerAssets = useMediaAssets(workspaceId, {});
   const create = useCreateContentItem(workspaceId);
@@ -416,6 +420,16 @@ function CreatePost() {
     if (vp.length) {
       setPlatforms(vp);
       setActivePlatform(vp[0]);
+    } else if (restoringAgentPlatforms && Array.isArray(metadata.platforms)) {
+      const plannedPlatforms = Array.from(new Set(metadata.platforms.filter(
+        (platform): platform is SocialPlatform => ALL_PLATFORMS.includes(platform as SocialPlatform),
+      )));
+      setPlatforms(plannedPlatforms);
+      if (plannedPlatforms[0]) setActivePlatform(plannedPlatforms[0]);
+      const contentType = metadata.placement === "story" || metadata.placement === "reel" ? metadata.placement : null;
+      if (contentType) {
+        setDraftPlatformOptions(Object.fromEntries(plannedPlatforms.map((platform) => [platform, { contentType }])));
+      }
     } else if (
       isCampaignDraft &&
       typeof metadata.platform === "string" &&
@@ -633,6 +647,7 @@ function CreatePost() {
         workspaceId,
         platforms,
         primaryCaption,
+        platformOptions: draftPlatformOptions,
       });
       return savedId;
     }
@@ -1097,6 +1112,9 @@ function CreatePost() {
               <span className="capitalize">{status.replaceAll("_", " ")}</span>
             </p>
             {mediaFailure && <p role="status" className="mt-2 text-sm text-rose-300">{mediaFailure}</p>}
+            {restoringAgentPlatforms && platforms.length > 0 && (
+              <p role="status" className="mt-2 text-sm text-amber-200">Review the recovered platforms and save this draft to restore their details.</p>
+            )}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1410,7 +1428,7 @@ function CreatePost() {
             {platforms.length > 0 ? (
               <div className="mt-4">
                 <VariantEditor
-                  contentId={savedId}
+                  contentId={restoringAgentPlatforms ? null : savedId}
                   variants={displayVariants}
                   platform={activePlatform}
                   connections={(socialConnections.data ?? []).filter(

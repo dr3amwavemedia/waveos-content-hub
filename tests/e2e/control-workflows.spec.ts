@@ -5506,3 +5506,144 @@ for (const device of ["desktop", "phone"] as const) {
     await expect(drawer.getByText(invoiceNumber, { exact: true })).toHaveCount(1);
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " continues the same agent-built post when platform details fail to save", async ({ page, baseURL }, info) => {
+    test.setTimeout(85_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const idea = "Create a fictional spring workshop announcement";
+    const rewritten = "Updated synthetic caption from Wave Assist";
+    const manual = "Fictional workshop opens soon. Join the first session.";
+    const generations: Record<string, unknown>[] = [];
+    const agentWrites: Record<string, unknown>[] = [];
+    const manualVariants: Record<string, unknown>[] = [];
+    const variantRows: Record<string, unknown>[] = [];
+    let post: Record<string, unknown> | null = null;
+    await isolate(page, baseURL!, async (route) => {
+      const encoded = new URL(route.request().url()).pathname.slice("/_serverFn/".length);
+      const handler = Buffer.from(encoded, "base64url").toString("utf8");
+      if (handler.includes("getAgentConversation_createServerFn_handler") || handler.includes("syncAgentConversation_createServerFn_handler")) {
+        await route.fulfill({ json: { result: { threadId: null, messages: [] } } });
+        return true;
+      }
+      if (handler.includes("waveAssist_createServerFn_handler")) {
+        const { data } = fromJSON(route.request().postDataJSON());
+        generations.push(data);
+        const primaryCaption = generations.length === 1 ? "Synthetic Wave Assist caption" : rewritten;
+        await route.fulfill({ json: { result: { primaryCaption, variants: [
+          { platform: "instagram", caption: "Synthetic Instagram-specific caption" },
+          { platform: "facebook", caption: "Synthetic Facebook-specific caption" },
+        ] } } });
+        return true;
+      }
+      if (!handler.includes("createAgentPostDraft_createServerFn_handler")) return false;
+      const { data } = fromJSON(route.request().postDataJSON());
+      agentWrites.push(data);
+      if (agentWrites.length === 1) {
+        await route.fulfill({ status: 503, body: "Synthetic draft writer unavailable" });
+        return true;
+      }
+      post = { id: auditDraftId, workspace_id: workspaceId, status: "draft", title: idea,
+        primary_caption: data.caption, media_asset_ids: [], scheduled_at: data.scheduledAt,
+        metadata: { source: "my_agent", platforms: data.platforms, placement: data.placement, timing: data.timing },
+        created_at: "2026-12-08T12:00:00Z", updated_at: "2026-12-08T12:00:00Z" };
+      await route.fulfill({ json: { result: { id: auditDraftId, title: idea, variantsSaved: false } } });
+      return true;
+    });
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    await page.route(origin + "/rest/v1/content_items**", async (route) => {
+      if (route.request().method() === "PATCH") {
+        Object.assign(post!, route.request().postDataJSON());
+        return route.fulfill({ json: post });
+      }
+      const params = new URL(route.request().url()).searchParams;
+      if (params.get("id") === "eq." + auditDraftId) return route.fulfill({ json: post });
+      return route.fallback();
+    });
+    await page.route(origin + "/rest/v1/post_variants**", async (route) => {
+      if (route.request().method() === "POST") {
+        for (const data of route.request().postDataJSON()) {
+          manualVariants.push(data);
+          variantRows.push({ ...data, id: "synthetic-recovered-" + data.platform });
+        }
+        return route.fulfill({ status: 201, json: [] });
+      }
+      if (route.request().method() === "PATCH") return route.fulfill({ status: 204 });
+      return route.fulfill({ json: variantRows });
+    });
+    const path = "/my-agent";
+    const action = recordWorkflow("overnight-agent-post-handoff-" + device + "-" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    const button = (name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).filter({ visible: true });
+    const start = button("Create a post");
+    const prompt = page.getByPlaceholder(/Example: Announce our new service/);
+    await action(start, "Start a guided post inside the active synthetic agent profile", () => start.click(), () => expect(prompt).toBeVisible());
+    const next = button("Continue");
+    await expect(next).toBeDisabled();
+    await action(prompt, "Set the fictional post brief", () => prompt.fill(idea), () => expect(prompt).toHaveValue(idea));
+    await action(next, "Advance from brief to platform selection", () => next.click(), () => expect(button(/^facebook$/i)).toBeVisible());
+    const facebook = button(/^facebook$/i);
+    await action(facebook, "Add a second selected destination", () => facebook.click(), () => expect(facebook).toHaveAttribute("aria-pressed", "true"));
+    const destinations = button("Continue with 2 platforms");
+    await action(destinations, "Keep both selected platforms when choosing the format", () => destinations.click(), () => expect(button(/^story$/i)).toBeVisible());
+    const story = button(/^story$/i);
+    const caption = page.getByRole("textbox", { name: "Caption preview", exact: true });
+    await action(story, "Generate synthetic Story copy for the two selected platforms", () => story.click(), async () => {
+      await expect(caption).toHaveValue("Synthetic Wave Assist caption");
+      expect(generations[0]).toMatchObject({ workspaceId, mode: "caption_suite", input: "Format: story\nPost brief: " + idea, platforms: ["instagram", "facebook"] });
+    }, "waveAssist");
+    const rewrite = button("Rewrite");
+    await action(rewrite, "Request revised fictional copy while keeping the format", () => rewrite.click(), async () => {
+      await expect(caption).toHaveValue(rewritten);
+      expect(generations).toHaveLength(2);
+    }, "waveAssist");
+    await action(caption, "Prefer the manual caption over both generated adaptations", () => caption.fill(manual), () =>
+      expect(page.getByText("This caption will be used for all selected platforms.", { exact: true })).toBeVisible());
+    await action(next, "Advance to the timing choice", () => next.click(), () => expect(button("Schedule")).toBeVisible());
+    const schedule = button("Schedule");
+    const when = page.getByLabel(/Date and time/);
+    const prepare = button("Prepare reviewable post");
+    await action(schedule, "Require a time before preparing a scheduled draft", () => schedule.click(), async () => {
+      await expect(when).toBeVisible();
+      await expect(prepare).toBeDisabled();
+    });
+    await action(when, "Set the proposed local posting time without scheduling it", () => when.fill("2027-03-22T14:30"), () => expect(prepare).toBeEnabled());
+    await action(prepare, "Keep the agent draft through the first rejected mock save", () => prepare.click(), async () => {
+      await expect.poll(() => agentWrites.length).toBe(1);
+      await expect(prepare).toBeEnabled();
+      await expect(when).toHaveValue("2027-03-22T14:30");
+      expect(post).toBeNull();
+    }, "createAgentPostDraft");
+    await action(prepare, "Create only a draft for manual review after retry", () => prepare.click(), async () => {
+      await expect(button("Open draft")).toBeVisible();
+      await expect(page.getByText("Platform details couldn’t be saved. Open the draft to review and save them.", { exact: true })).toBeVisible();
+      expect(agentWrites[0]).toEqual(agentWrites[1]);
+      expect(agentWrites[1]).toMatchObject({ workspaceId, idea, caption: manual, platforms: ["instagram", "facebook"], placement: "story",
+        timing: "schedule", scheduledAt: "2027-03-22T18:30:00.000Z", variants: [] });
+      expect(post).toMatchObject({ id: auditDraftId, status: "draft" });
+    }, "createAgentPostDraft");
+    const open = button("Open draft");
+    const platforms = page.getByText("Accounts and captions · 2 selected", { exact: true });
+    await action(open, "Open the same draft and recover the intended platforms from its saved plan", () => open.click(), async () => {
+      await expect(page).toHaveURL(/\/create\?id=/);
+      await expect(page.getByRole("textbox", { name: "Caption", exact: true })).toHaveValue(manual);
+      await expect(platforms).toBeVisible({ timeout: 6_000 });
+      await expect(page.getByText("Review the recovered platforms and save this draft to restore their details.", { exact: true })).toBeVisible();
+    });
+    const save = device === "phone"
+      ? page.locator('[aria-label="Post actions"]').getByRole("button", { name: "Save draft", exact: true })
+      : button("Save draft").first();
+    await action(save, "Restore the two Story destinations without opening any publishing provider", () => save.click(), async () => {
+      await expect.poll(() => manualVariants.length).toBe(2);
+      for (const platform of ["instagram", "facebook"]) {
+        expect(manualVariants).toContainEqual(expect.objectContaining({ platform, content_item_id: auditDraftId, workspace_id: workspaceId,
+          caption: manual, platform_options: { contentType: "story" } }));
+      }
+      expect(post).toMatchObject({ status: "draft", scheduled_at: "2027-03-22T18:30:00.000Z" });
+    }, "post_variants");
+    await page.reload();
+    await expect(platforms).toBeVisible();
+    await platforms.click();
+    await expect(page.getByRole("textbox", { name: "Instagram caption", exact: true })).toHaveValue(manual);
+  });
+}

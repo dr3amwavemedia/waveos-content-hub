@@ -98,7 +98,7 @@ for (const row of run) {
 function classify(row) {
   const snapshots = byId.get(row.id) || [];
   const exercised = snapshots.filter((entry) => entry.kind === "action" &&
-    ["observed effect", "input action completed", "already at linked destination", "asserted workflow outcome"].includes(entry.outcome) &&
+    ["observed effect", "input action completed", "input value retained", "already at linked destination", "asserted workflow outcome"].includes(entry.outcome) &&
     !entry.network?.some((request) => request.type === "synthetic response"));
   const simulated = snapshots.filter((entry) => entry.kind === "action" && entry.network?.some((request) => request.type === "synthetic response"));
   const blocked = snapshots.filter((entry) =>

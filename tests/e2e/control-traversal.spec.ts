@@ -514,7 +514,7 @@ async function traverse(page: Page, role: FixtureRole, device: keyof typeof size
             else if (beforeAfterChange(live, after)) outcome = "observed effect";
             else if (attemptedNetwork.length) outcome = "synthetic request only";
             else if (control.href === live.route) outcome = "already at linked destination";
-            else if (retainedInput || nativeSelectionVerified) outcome = "input action completed";
+            else if (retainedInput || nativeSelectionVerified) outcome = "input value retained";
             else outcome = "activated without observable effect";
             live = after;
           } catch (error) {
