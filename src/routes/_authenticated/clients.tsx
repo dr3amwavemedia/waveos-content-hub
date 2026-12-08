@@ -1852,6 +1852,7 @@ function ClientInfoTab({
   onRefresh: () => void;
 }) {
   const qc = useQueryClient();
+  const inputTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const [form, setForm] = useState({
     name: workspace.name,
     industry: workspace.industry ?? "",
@@ -1920,7 +1921,7 @@ function ClientInfoTab({
       priority: account.priority,
       estimatedValue:
         account.estimated_value_cents == null ? "" : String(account.estimated_value_cents / 100),
-      nextFollowUp: account.next_follow_up_at?.slice(0, 16) ?? "",
+      nextFollowUp: account.next_follow_up_at ? isoToDateTimeLocal(account.next_follow_up_at, inputTimeZone) : "",
       contactFirst: contact?.first_name ?? "",
       contactLast: contact?.last_name ?? "",
       contactTitle: contact?.job_title ?? "",
@@ -1928,7 +1929,7 @@ function ClientInfoTab({
       contactPhone: contact?.phone ?? "",
       contactPreference: contact?.preferred_contact_method ?? "",
     });
-  }, [crmQ.data, workspace.industry, workspace.name, workspace.timezone]);
+  }, [crmQ.data, inputTimeZone, workspace.industry, workspace.name, workspace.timezone]);
 
   const set = (key: keyof typeof form, value: string) =>
     setForm((current) => ({ ...current, [key]: value }));
@@ -1938,6 +1939,11 @@ function ClientInfoTab({
       const name = form.name.trim();
       if (!name) throw new Error("Client name is required.");
       const renamed = name !== workspace.name.trim();
+      const account = crmQ.data;
+      const originalFollowUp = account?.next_follow_up_at
+        ? isoToDateTimeLocal(account.next_follow_up_at, inputTimeZone)
+        : "";
+      const nextFollowUp = editedDateTimeToIso(form.nextFollowUp, originalFollowUp, inputTimeZone);
 
       if (renamed) {
         const { error: nameError } = await db.rpc("admin_update_workspace_name", {
@@ -1956,7 +1962,6 @@ function ClientInfoTab({
         .eq("id", workspace.id);
       if (workspaceError) throw workspaceError;
 
-      const account = crmQ.data;
       if (!account) return;
       const { data: auth } = await supabase.auth.getUser();
       const { error: crmError } = await db
@@ -1984,7 +1989,7 @@ function ClientInfoTab({
           estimated_value_cents: form.estimatedValue
             ? Math.round(Number(form.estimatedValue) * 100)
             : null,
-          next_follow_up_at: form.nextFollowUp ? new Date(form.nextFollowUp).toISOString() : null,
+          next_follow_up_at: nextFollowUp,
           updated_by: auth.user?.id ?? null,
         })
         .eq("id", account.id);

@@ -63,6 +63,7 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
       id: projectId, workspace_id: workspaceId, name: "Fixture project", status: "draft", project_type: "one_time",
       is_active: true, client_visible: true, published_at: created, created_at: created,
     }],
+    project_staff_assignments: [{ project_id: projectId, user_id: userId }],
     project_milestones: [{
       id: "fixture-project-milestone", project_id: projectId, title: "Sample production review",
       status: "pending", due_at: created, is_active: true, sort_order: 0,

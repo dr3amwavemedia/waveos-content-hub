@@ -30,6 +30,7 @@ import { cn } from "@/lib/utils";
 import { downloadCsv, safeCsvFilename, type CrmCsvRow } from "@/lib/crm-csv";
 import { parseBloomLeadsCsv } from "@/lib/bloom-csv";
 import { errorMessage } from "@/lib/error-message";
+import { editedDateTimeToIso, isoToDateTimeLocal } from "@/lib/date-time";
 import {
   ClientWorkStatus,
   ClientWorkStatusControl,
@@ -1231,13 +1232,14 @@ function OverviewTab({
   const [conversionTier, setConversionTier] = useState("retainer_full");
   const [conversionTerm, setConversionTerm] = useState("");
   const [editing, setEditing] = useState(false);
+  const inputTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const currentFields = () => ({
     business: account.business_name,
     email: account.email ?? "",
     phone: account.phone ?? "",
     industry: account.industry ?? "",
     value: account.estimated_value_cents == null ? "" : String(account.estimated_value_cents / 100),
-    followUp: account.next_follow_up_at ? account.next_follow_up_at.slice(0, 16) : "",
+    followUp: account.next_follow_up_at ? isoToDateTimeLocal(account.next_follow_up_at, inputTimeZone) : "",
   });
   const [edit, setEdit] = useState(currentFields);
   const workspacesQ = useQuery({
@@ -1315,7 +1317,7 @@ function OverviewTab({
           phone: edit.phone.trim() || null,
           industry: edit.industry.trim() || null,
           estimated_value_cents: edit.value ? Math.round(Number(edit.value) * 100) : null,
-          next_follow_up_at: edit.followUp ? new Date(edit.followUp).toISOString() : null,
+          next_follow_up_at: editedDateTimeToIso(edit.followUp, currentFields().followUp, inputTimeZone),
         })
         .eq("id", account.id);
       if (error) throw error;

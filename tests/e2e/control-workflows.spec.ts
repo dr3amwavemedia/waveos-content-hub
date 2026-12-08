@@ -1259,3 +1259,247 @@ for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
     await expect(primary).toBeVisible();
   });
 }
+
+for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
+  test("Media Manager " + device + " applies and resets Video Maker preview adjustments", async ({ page, baseURL }, info) => {
+    test.setTimeout(75_000);
+    await page.setViewportSize({ width, height: 852 });
+    const canDecode = await page.evaluate(() =>
+      document.createElement("video").canPlayType('video/mp4; codecs="avc1.64001f"') !== "");
+    test.skip(!canDecode, "This browser build does not include an H.264 decoder.");
+    await isolate(page, baseURL!);
+    const clip = readFileSync(new URL("./fixtures/control-audit-clip.mp4", import.meta.url));
+    await useFixture(page, "staff-media", {
+      controlAuditRecords: true,
+      mediaDraft: true,
+      videoSource: "data:video/mp4;base64," + clip.toString("base64"),
+    });
+    const path = "/video-maker";
+    const action = recordWorkflow("media:" + device + ":video-preview-adjustments:" + info.project.name, "staff-media", device, path);
+    const library = page.getByRole("region", { name: device === "phone" ? "Choose a clip" : "Video library" });
+    const asset = library.getByRole("button", { name: /Fixture playable clip/ });
+    const tools = page.getByRole("region", { name: "Video Maker tools" }).filter({ visible: true });
+    const tab = (name: string) => tools.getByRole(device === "phone" ? "tab" : "button", { name, exact: true });
+    const button = (name: string | RegExp) => tools.getByRole("button", { name, exact: typeof name === "string" });
+    const preview = page.getByRole("region", { name: "Video preview" });
+    const video = preview.locator("video").filter({ visible: true });
+    await page.goto(path);
+    await asset.click();
+    await expect.poll(() => video.evaluate((node: HTMLVideoElement) => node.readyState), { timeout: 20_000 }).toBeGreaterThan(0);
+    await action(tab("Look"), "Open the video looks", () => tab("Look").click(), () => expect(button("Mono")).toBeVisible());
+    await action(button("Mono"), "Apply a monochrome preview", () => button("Mono").click(), async () => {
+      await expect(video).toHaveCSS("filter", /grayscale\(1\)/);
+      await expect(tools.getByText("Unsaved edit setup.", { exact: true })).toBeVisible();
+    });
+    const save = button("Save changes");
+    await action(save, "Save the look on its own", () => save.click(), () =>
+      expect(tools.getByText("Edit setup saved with this clip.", { exact: true })).toBeVisible(), "/rest/v1/media_assets");
+    await page.reload();
+    await asset.click();
+    await expect(video).toHaveCSS("filter", /grayscale\(1\)/);
+
+    const speedTab = tab(device === "phone" ? "Speed" : "Trim");
+    await speedTab.click();
+    const faster = button("1.5×");
+    await action(faster, "Increase playback speed to 1.5×", () => faster.click(), () =>
+      expect(video).toHaveJSProperty("playbackRate", 1.5));
+    const framing = tab(device === "phone" ? "Aspect" : "Size");
+    await action(framing, "Open framing tools", () => framing.click(), () => expect(button("Fill screen")).toBeVisible());
+    await action(button("Fill screen"), "Crop to fill the preview", () => button("Fill screen").click(), () =>
+      expect(video).toHaveCSS("object-fit", "cover"));
+    await action(button("Right"), "Rotate the preview clockwise", () => button("Right").click(), () =>
+      expect(video).toHaveCSS("transform", "matrix(0, 1, -1, 0, 0, 0)"));
+    await action(button("Left"), "Restore the original rotation", () => button("Left").click(), () =>
+      expect(video).toHaveCSS("transform", "matrix(1, 0, 0, 1, 0, 0)"));
+
+    await tab("Captions").click();
+    const addCaption = button(device === "phone" ? "Add" : "Add caption");
+    const caption = device === "phone" ? tools.getByPlaceholder("Caption text") : tools.getByRole("textbox", { name: /^Caption at/ });
+    await action(addCaption, "Add a manual timed caption", () => addCaption.click(), () => expect(caption).toBeVisible());
+    const captionText = "Synthetic timed caption";
+    await action(caption, "Show the caption in the preview", () => caption.fill(captionText), () => expect(preview.getByText(captionText, { exact: true })).toBeVisible());
+    const remove = button(device === "phone" ? "Delete caption" : "Remove caption");
+    await action(remove, "Remove the caption from the preview", () => remove.click(), () => expect(preview.getByText(captionText, { exact: true })).toHaveCount(0));
+    await tab("Trim").click();
+    const reset = button(device === "phone" ? "Reset all" : "Reset");
+    await action(reset, "Reset speed, framing and look together", () => reset.click(), async () => {
+      await expect(video).toHaveJSProperty("playbackRate", 1);
+      await expect(video).toHaveCSS("object-fit", "contain");
+      await expect(video).not.toHaveCSS("filter", /grayscale/);
+    });
+  });
+}
+
+test.describe("CRM follow-up times outside UTC", () => {
+  test.use({ timezoneId: "America/New_York" });
+
+  for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
+    test("Owner " + device + " saves linked client details and preserves the follow-up time", async ({ page, baseURL }, info) => {
+      test.setTimeout(90_000);
+      await page.setViewportSize({ width, height: 852 });
+      await isolate(page, baseURL!);
+      await useFixture(page, "owner", { controlAuditRecords: true });
+      const updates: Record<string, unknown>[] = [];
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (url.origin === origin && url.pathname === "/rest/v1/crm_accounts" && request.method() === "PATCH") {
+          updates.push(request.postDataJSON());
+        }
+      });
+      const path = `/clients?client=${workspaceId}`;
+      const action = recordWorkflow("owner:" + device + ":client-linked-fields:" + info.project.name, "owner", device, path);
+      await page.goto(path);
+      const client = page.getByRole("dialog").filter({ has: page.getByRole("navigation", { name: "Client actions" }) });
+      await client.getByRole("button", { name: "Edit info", exact: true }).click();
+      const values = {
+        Website: "https://fixture.example.invalid",
+        "Preferred contact method": "Video call",
+        Address: "25 Fixture Avenue",
+        "Address line 2": "Unit B",
+        City: "Fixture City",
+        State: "NY",
+        "Postal code": "10006",
+        Country: "US",
+        "Lead source": "Fixture event",
+        "Referral name": "Fixture Studio",
+        "Interested services": "Design, Photography",
+        "Estimated value ($)": "1250.75",
+        "Next follow-up": "2027-02-11T13:25",
+        "Job title": "Creative Lead",
+        "Contact preference": "Email first",
+      };
+      for (const [label, value] of Object.entries(values)) {
+        const field = client.getByLabel(label, { exact: true });
+        await action(field, "Edit the client field " + label, () => field.fill(value), () => expect(field).toHaveValue(value));
+      }
+      const priority = client.getByLabel("Priority", { exact: true });
+      await action(priority, "Set the linked CRM priority", () => priority.selectOption("urgent"), () => expect(priority).toHaveValue("urgent"));
+      const save = client.getByRole("button", { name: "Save client info", exact: true });
+      await action(save, "Save the updated client and linked CRM fields", () => save.click(), async () => {
+        await expect(page.getByText("Client information updated.", { exact: true })).toBeVisible();
+        expect(updates.at(-1)).toMatchObject({
+          estimated_value_cents: 125075, next_follow_up_at: "2027-02-11T18:25:00.000Z",
+          interested_services: ["Design", "Photography"], priority: "urgent",
+        });
+      }, "/rest/v1/crm_accounts");
+      await page.reload();
+      for (const [label, value] of Object.entries(values)) {
+        await expect(client.getByLabel(label, { exact: true })).toHaveValue(value);
+      }
+      await expect(priority).toHaveValue("urgent");
+      await client.getByLabel("City", { exact: true }).fill("Fixture City revised");
+      await save.click();
+      await expect(page.getByText("Client information updated.", { exact: true })).toBeVisible();
+      expect(updates.at(-1)).not.toHaveProperty("next_follow_up_at");
+
+      const crmPath = "/crm";
+      const crmAction = recordWorkflow("owner:" + device + ":crm-follow-up:" + info.project.name, "owner", device, crmPath);
+      const account = page.getByRole("button", { name: new RegExp(auditAccountName) }).filter({ visible: true }).first();
+      await page.goto(crmPath);
+      await account.click();
+      const crm = page.locator("main aside").filter({ has: page.getByRole("heading", { name: auditAccountName }) });
+      const editAccount = crm.getByRole("button", { name: "Edit account", exact: true });
+      const saveAccount = crm.getByRole("button", { name: "Save changes", exact: true });
+      const followUp = crm.locator('input[type="datetime-local"]');
+      await editAccount.click();
+      await expect(followUp).toHaveValue(values["Next follow-up"]);
+      await crm.getByLabel("Industry", { exact: true }).fill("Synthetic CRM update");
+      await saveAccount.click();
+      await expect(editAccount).toBeVisible();
+      expect(updates.at(-1)).not.toHaveProperty("next_follow_up_at");
+
+      await editAccount.click();
+      const summerFollowUp = "2027-07-15T13:25";
+      await crmAction(followUp, "Edit the local follow-up time in CRM", () => followUp.fill(summerFollowUp), () =>
+        expect(followUp).toHaveValue(summerFollowUp));
+      await crmAction(saveAccount, "Save the summer follow-up with the correct UTC offset", () => saveAccount.click(), async () => {
+        await expect(editAccount).toBeVisible();
+        expect(updates.at(-1)).toHaveProperty("next_follow_up_at", "2027-07-15T17:25:00.000Z");
+      }, "/rest/v1/crm_accounts");
+      await page.reload();
+      await account.click();
+      await editAccount.click();
+      await expect(followUp).toHaveValue(summerFollowUp);
+      await followUp.fill("");
+      await crmAction(saveAccount, "Clear the optional follow-up", () => saveAccount.click(), async () => {
+        await expect(editAccount).toBeVisible();
+        expect(updates.at(-1)).toHaveProperty("next_follow_up_at", null);
+      }, "/rest/v1/crm_accounts");
+    });
+  }
+});
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Staff " + device + " Outlook routes stay gated without provider requests", async ({ page, baseURL }) => {
+    test.setTimeout(50_000);
+    if (device === "phone") await page.setViewportSize({ width: 393, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-sales");
+    const requests: string[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (/^\/(?:functions\/v1\/outlook-|api\/outlook\/)/.test(pathname)) requests.push(pathname);
+    });
+    for (const path of ["/outlook", "/staff-email"]) {
+      await page.goto(path, { waitUntil: "commit" });
+      await expect(page).toHaveURL(/\/home$/);
+      await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+      await expect(page.getByRole("link", { name: /Outlook Calendar|Staff Email/ })).toHaveCount(0);
+    }
+    expect(requests).toEqual([]);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Crew " + device + " can edit their assigned project note with crew permissions", async ({ page, baseURL }, info) => {
+    test.setTimeout(60_000);
+    if (device === "phone") await page.setViewportSize({ width: 393, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-crew", { controlAuditRecords: true });
+    const action = recordWorkflow("crew-project-note-" + device + "-" + info.project.name, "staff-crew", device, "/projects");
+    const writes: Array<Record<string, unknown>> = [];
+    page.on("request", (request) => {
+      if (request.url().startsWith(origin + "/rest/v1/project_notes") && ["POST", "PATCH"].includes(request.method())) {
+        writes.push(request.postDataJSON());
+      }
+    });
+    await page.goto("/projects");
+    const project = page.getByRole("button", { name: /Fixture project/ });
+    const note = page.getByRole("textbox", { name: "Project note" });
+    const add = page.getByRole("button", { name: "Add note", exact: true });
+    const edit = page.getByRole("button", { name: "Edit note", exact: true });
+    const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+    const save = page.getByRole("button", { name: "Save note", exact: true });
+    const back = page.getByRole("button", { name: "Back to projects", exact: true });
+    await action(project, "Open an assigned project", () => project.click(), () => expect(add).toBeVisible());
+    await expect(page.getByRole("heading", { name: "Staff assignments" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Publish to client|Hide from client/ })).toHaveCount(0);
+    await action(add, "Open the private project note editor", () => add.click(), () => expect(note).toBeFocused());
+    await expect(page.getByLabel("Note visibility")).toHaveCount(0);
+    await expect(save).toBeDisabled();
+    await note.fill("Discarded synthetic note");
+    await action(cancel, "Discard the unsaved note", () => cancel.click(), async () => {
+      await expect(note).toBeHidden();
+      expect(writes).toEqual([]);
+    });
+    await add.click();
+    const original = "Synthetic crew lighting note";
+    const updated = "Updated synthetic crew lighting note";
+    await action(note, "Type a private project note", () => note.fill(original), () => expect(note).toHaveValue(original));
+    await action(save, "Save a crew-only note", () => save.click(), async () => {
+      await expect(page.getByText(original, { exact: true })).toBeVisible();
+      expect(writes.at(-1)).toMatchObject({ body: original, visibility: "internal" });
+    }, "/rest/v1/project_notes");
+    await expect(page.getByRole("button", { name: "Delete note", exact: true })).toHaveCount(0);
+    await action(edit, "Reopen the crew member’s own note", () => edit.click(), () => expect(note).toHaveValue(original));
+    await note.fill(updated);
+    await action(save, "Save the updated crew note", () => save.click(), async () => {
+      await expect(page.getByText(updated, { exact: true })).toBeVisible();
+      expect(writes.at(-1)).toMatchObject({ body: updated, visibility: "internal" });
+    }, "/rest/v1/project_notes");
+    await action(back, "Return to the assigned projects list", () => back.click(), () => expect(project).toBeVisible());
+    await page.reload();
+    await project.click();
+    await expect(page.getByText(updated, { exact: true })).toBeVisible();
+  });
+}
