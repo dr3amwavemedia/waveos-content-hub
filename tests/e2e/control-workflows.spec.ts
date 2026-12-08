@@ -6808,3 +6808,243 @@ for (const device of ["desktop", "phone"] as const) {
     });
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " exports only the selected synthetic contract status", async ({ page, baseURL }, info) => {
+    test.setTimeout(55_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    await page.addInitScript(() => {
+      const open = window.open.bind(window);
+      window.open = (...args) => {
+        const report = open(...args);
+        if (report && !args[0]) report.print = () => {
+          report.document.documentElement.dataset.auditPrinted = "true";
+        };
+        return report;
+      };
+    });
+    const title = 'Synthetic renewal, "signed"';
+    const excluded = "Synthetic pending agreement";
+    const contractsUrl = "/rest/v1/client_contracts";
+    const reads: string[] = [];
+    await page.route(origin + contractsUrl + "**", async (route) => {
+      expect(route.request().method()).toBe("GET");
+      reads.push(new URL(route.request().url()).searchParams.get("workspace_id") || "");
+      await route.fulfill({ json: [
+        { id: "fixture-signed-export", title, status: "signed", workspace_id: workspaceId, provider: "other",
+          created_at: "2026-12-02T13:00:00Z", signed_at: "2026-12-07T13:00:00Z", hosted_url: "https://example.invalid/signed-fixture" },
+        { id: "fixture-pending-export", title: excluded, status: "sent", workspace_id: workspaceId, provider: "other",
+          created_at: "2026-12-04T13:00:00Z", hosted_url: "https://example.invalid/pending-fixture" },
+      ] });
+    });
+    const path = "/clients?client=" + workspaceId;
+    const action = recordWorkflow("overnight-contract-export-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const drawer = page.getByRole("dialog");
+    await drawer.getByRole("button", { name: /^contracts$/i }).click();
+    const disclose = drawer.locator("summary").filter({ hasText: "Download contract records" });
+    const initial = drawer.getByRole("button", { name: "Download CSV (2)", exact: true });
+    await action(disclose, "Reveal local exports for the current workspace", () => disclose.click(), () => expect(initial).toBeEnabled());
+    const filter = drawer.getByRole("combobox", { name: "Recorded status", exact: true });
+    const csvButton = drawer.getByRole("button", { name: "Download CSV (1)", exact: true });
+    await action(filter, "Select the signed contract only", () => filter.selectOption("signed"), () => expect(csvButton).toBeEnabled());
+    await action(csvButton, "Download one quoted record and omit the other contract", async () => {
+      const [download] = await Promise.all([page.waitForEvent("download"), csvButton.click()]);
+      expect(download.suggestedFilename()).toBe("waveos-contract-records.csv");
+      const csv = readFileSync((await download.path())!, "utf8");
+      expect(csv).toContain('"Synthetic renewal, ""signed"""');
+      expect(csv).not.toContain(excluded);
+      expect(csv).not.toContain("https://example.invalid");
+      await download.delete();
+    }, () => expect(csvButton).toBeEnabled());
+    const print = drawer.getByRole("button", { name: "Print / Save PDF", exact: true });
+    await action(print, "Open the filtered report and request print in the synthetic popup", async () => {
+      const [popup] = await Promise.all([page.waitForEvent("popup"), print.click()]);
+      await expect(popup.locator("html")).toHaveAttribute("data-audit-printed", "true");
+      await expect(popup.getByText(title, { exact: true })).toBeVisible();
+      await expect(popup.getByText(excluded, { exact: true })).toHaveCount(0);
+      await popup.close();
+    }, () => expect(print).toBeEnabled());
+    expect(reads).toEqual([expect.stringMatching("eq." + workspaceId)]);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Crew " + device + " retries assignment and moves the synthetic production through folders", async ({ page, baseURL }, info) => {
+    test.setTimeout(70_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-crew", { controlAuditRecords: true });
+    const accountId = "00000000-0000-4000-8000-000000000120";
+    const productionId = "00000000-0000-4000-8000-000000000121";
+    const title = "Fictional winter product shoot";
+    const location = "Synthetic Studio A";
+    const business = "Fixture North Studio";
+    const projectsUrl = "/rest/v1/production_projects";
+    let project: Record<string, unknown> | null = null;
+    const assignments: Record<string, unknown>[] = [];
+    const changes: Array<{ status: string; previous: string | null }> = [];
+    await page.route(origin + "/rest/v1/crm_accounts**", async (route) => route.fulfill({ json: [{
+      id: accountId, business_name: business, linked_workspace_id: workspaceId, industry: "Fixture product",
+      crm_contacts: [{ first_name: "Fictional", last_name: "Producer", email: "producer@example.invalid", is_primary: true }],
+    }] }));
+    await page.route(origin + "/rest/v1/rpc/assign_production_project", async (route) => {
+      const assignment = route.request().postDataJSON();
+      assignments.push(assignment);
+      if (assignments.length === 1) return route.fulfill({ status: 503, json: { message: "Synthetic assignment unavailable" } });
+      project = {
+        id: productionId, title: assignment._title, status: "assigned", crm_account_id: assignment._crm_account_id,
+        workspace_id: workspaceId, scheduled_at: assignment._scheduled_at, location: assignment._location,
+        assigned_to: assignment._assigned_to, client_snapshot: assignment._client_snapshot, client_synced_at: "2026-12-08T10:00:00Z",
+      };
+      return route.fulfill({ json: productionId });
+    });
+    await page.route(origin + projectsUrl + "**", async (route) => {
+      const request = route.request();
+      if (request.method() === "GET") return route.fulfill({ json: project ? [project] : [] });
+      expect(request.method()).toBe("PATCH");
+      const query = new URL(request.url()).searchParams;
+      expect(query.get("id")).toBe("eq." + productionId);
+      const update = request.postDataJSON();
+      const previous = query.get("status");
+      expect(previous).toBe("eq." + project?.status);
+      changes.push({ status: update.status, previous });
+      if (changes.length === 1) return route.fulfill({ json: [] });
+      project = { ...project, ...update };
+      return route.fulfill({ json: [{ id: productionId }] });
+    });
+    const path = "/videographer";
+    const action = recordWorkflow("overnight-production-assignment-" + device + "-" + info.project.name, "staff-crew", device, path);
+    await page.goto(path);
+    const panel = page.locator("section").filter({ has: page.getByRole("heading", { name: "Production pipeline", exact: true }) });
+    const assign = panel.getByRole("button", { name: "Assign", exact: true });
+    const open = panel.getByRole("button", { name: "Assign production", exact: true });
+    await action(open, "Expose production assignment without writing any data", () => open.click(), () => expect(assign).toBeDisabled());
+    const titleField = panel.getByPlaceholder("Darcie listing video");
+    const date = panel.getByLabel("Shoot date", { exact: true });
+    const address = panel.getByPlaceholder("Shoot address or meeting point");
+    const client = panel.getByRole("combobox", { name: "Client", exact: true });
+    await action(titleField, "Keep the fictional assignment title without enabling an incomplete form", () => titleField.fill(title), () => expect(assign).toBeDisabled());
+    await action(client, "Choose the linked fictional client", () => client.selectOption(accountId), () => expect(assign).toBeEnabled());
+    await action(date, "Use the linked client's timezone for the proposed shoot", () => date.fill("2027-01-18T10:30"), () =>
+      expect(panel.getByText("Client timezone: America/New_York", { exact: true })).toBeVisible());
+    await action(address, "Keep the isolated shoot location in the form", () => address.fill(location), () => expect(address).toHaveValue(location));
+    await action(assign, "Preserve the same client and title after the first assignment fails", () => assign.click(), async () => {
+      await expect(page.getByText("Synthetic assignment unavailable", { exact: true })).toBeVisible();
+      await expect(titleField).toHaveValue(title);
+      await expect(client).toHaveValue(accountId);
+    }, "assign_production_project");
+    await action(assign, "Assign the one synthetic row with a timezone-adjusted schedule and CRM snapshot", () => assign.click(), async () => {
+      await expect(assign).toHaveCount(0);
+      expect(assignments).toHaveLength(2);
+      expect(assignments[1]).toEqual(assignments[0]);
+      expect(assignments[1]).toMatchObject({ _title: title, _crm_account_id: accountId, _scheduled_at: "2027-01-18T15:30:00.000Z",
+        _location: location, _assigned_to: expect.any(String), _client_snapshot: { businessName: business, workspaceId,
+          primaryContact: { name: "Fictional Producer", email: "producer@example.invalid" } } });
+    }, "assign_production_project");
+    const folders = panel.getByRole("navigation", { name: "Project folders", exact: true });
+    const upcoming = folders.getByRole("button", { name: /upcoming/i });
+    const current = folders.getByRole("button", { name: /current/i });
+    const past = folders.getByRole("button", { name: /past/i });
+    const row = panel.getByRole("article").filter({ hasText: title });
+    await action(upcoming, "Find the assigned production in Upcoming", () => upcoming.click(), async () => {
+      await expect(upcoming).toHaveAttribute("aria-pressed", "true");
+      await expect(row).toHaveCount(1);
+    });
+    const search = panel.getByRole("textbox", { name: "Search projects", exact: true });
+    await action(search, "Filter by an unrelated phrase and keep the selected folder", () => search.fill("fixture-no-result"), async () => {
+      await expect(row).toHaveCount(0);
+      await expect(upcoming).toHaveAttribute("aria-pressed", "true");
+    });
+    await search.clear();
+    const status = row.getByRole("combobox", { name: "Status for " + title, exact: true });
+    await action(status, "Keep the previous assigned status when the stored row changed", () => status.selectOption("pre_production"), async () => {
+      await expect(page.getByText("This project's status or your access changed. Reload before trying again.", { exact: true })).toBeVisible();
+      await expect(status).toHaveValue("assigned");
+    }, projectsUrl);
+    const organize = row.locator("summary").filter({ hasText: "Project organization" });
+    const move = row.getByRole("button", { name: "Current", exact: true });
+    const finish = row.getByRole("button", { name: "Past", exact: true });
+    await action(organize, "Reveal available project folder moves", () => organize.click(), () => expect(move).toBeVisible());
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await action(move, "Cancel a move and leave the production in Upcoming", () => move.click(), async () => {
+      await expect(upcoming).toHaveAttribute("aria-pressed", "true");
+      expect(changes).toHaveLength(1);
+    });
+    page.once("dialog", (dialog) => dialog.accept());
+    await action(move, "Move to Current and persist the shooting status", () => move.click(), async () => {
+      await expect(current).toHaveAttribute("aria-pressed", "true");
+      await expect(status).toHaveValue("shooting");
+    }, projectsUrl);
+    if (!await finish.isVisible()) await organize.click();
+    page.once("dialog", (dialog) => dialog.accept());
+    await action(finish, "Move to Past only after marking the same production complete", () => finish.click(), async () => {
+      await expect(past).toHaveAttribute("aria-pressed", "true");
+      await expect(status).toHaveValue("complete");
+      expect(changes).toEqual([{ previous: "eq.assigned", status: "pre_production" },
+        { previous: "eq.assigned", status: "shooting" }, { previous: "eq.shooting", status: "complete" }]);
+    }, projectsUrl);
+    await page.reload();
+    await past.click();
+    await expect(row).toHaveCount(1);
+    await expect(status).toHaveValue("complete");
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Wedding client " + device + " follows meeting details and safely checks the email fallbacks", async ({ page, baseURL }, info) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "client-wedding", { controlAuditRecords: true });
+    await page.addInitScript(() => document.addEventListener("click", (event) => {
+      const link = (event.target as Element | null)?.closest("a");
+      if (link?.protocol === "mailto:") {
+        document.documentElement.dataset.auditMailLink = link.getAttribute("href") ?? "";
+        event.preventDefault();
+      }
+    }, true));
+    const meetingUrl = "https://example.invalid/synthetic-planning-meeting";
+    let hasMeeting = true;
+    await page.context().route(meetingUrl, (route) => route.fulfill({ contentType: "text/html", body: "<h1>Synthetic meeting detail</h1>" }));
+    await page.route(origin + "/rest/v1/workspaces**", async (route) => {
+      const request = route.request();
+      const query = new URL(request.url()).searchParams;
+      if (!query.get("select")?.includes("wedding_scheduling_url")) return route.fallback();
+      expect(request.method()).toBe("GET");
+      expect(query.get("id")).toBe("eq." + workspaceId);
+      await route.fulfill({ json: { name: "Fixture wedding", account_status: "active",
+        wedding_display_name: "Fictional Avery and Reese", wedding_stage: "invitation_accepted",
+        wedding_meeting_at: hasMeeting ? "2027-01-18T15:30:00Z" : null,
+        wedding_scheduling_url: hasMeeting ? meetingUrl : "http://example.invalid/insecure-scheduler",
+      } });
+    });
+    const path = "/home";
+    const action = recordWorkflow("overnight-wedding-cta-" + device + "-" + info.project.name, "client-wedding", device, path);
+    await page.goto(path);
+    await expect(page.getByText(/Fictional Avery and Reese/).first()).toBeVisible({ timeout: 12_000 });
+    const meeting = page.getByRole("link", { name: "View meeting details", exact: true });
+    await action(meeting, "Open the configured fictional meeting link in a new tab", async () => {
+      const [popup] = await Promise.all([page.waitForEvent("popup"), meeting.click()]);
+      await expect(popup).toHaveURL(meetingUrl);
+      await expect(popup.getByRole("heading", { name: "Synthetic meeting detail", exact: true })).toBeVisible();
+      await popup.close();
+    }, () => expect(page).toHaveURL(/\/home$/));
+    const contact = page.getByRole("link", { name: "Email us", exact: true });
+    const href = await contact.getAttribute("href");
+    expect(href).toMatch(/^mailto:[^\s?]+$/);
+    const mailCapture = page.locator("html");
+    await action(contact, "Verify the contact mail link without opening or sending email", () => contact.click(), () =>
+      expect(mailCapture).toHaveAttribute("data-audit-mail-link", href!));
+    hasMeeting = false;
+    await page.reload();
+    const schedule = page.getByRole("link", { name: "Schedule your meeting", exact: true });
+    await action(schedule, "Use the intended subject and email fallback instead of an insecure schedule URL", () => schedule.click(), async () => {
+      await expect(schedule).toHaveAttribute("href", href + "?subject=Creative%20Strategy%20Meeting");
+      await expect(mailCapture).toHaveAttribute("data-audit-mail-link", href + "?subject=Creative%20Strategy%20Meeting");
+      await expect(page).toHaveURL(/\/home$/);
+    });
+  });
+}
