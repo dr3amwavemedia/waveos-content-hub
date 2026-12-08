@@ -112,13 +112,11 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       },
       {
         property: "og:image",
-        content:
-          "https://pub-bb2e103a32db4e198524a2e9ed8f35b4.r2.dev/6d2459a2-580c-4295-ac1f-0ad8e3709d7f/id-preview-f652ad5c--5e51f033-dba6-4b7a-acb2-008cdd739997.lovable.app-1784095202192.png",
+        content: "https://waveos.dreamwavemedia.co/waveos-icon-1024.png",
       },
       {
         name: "twitter:image",
-        content:
-          "https://pub-bb2e103a32db4e198524a2e9ed8f35b4.r2.dev/6d2459a2-580c-4295-ac1f-0ad8e3709d7f/id-preview-f652ad5c--5e51f033-dba6-4b7a-acb2-008cdd739997.lovable.app-1784095202192.png",
+        content: "https://waveos.dreamwavemedia.co/waveos-icon-1024.png",
       },
     ],
     links: [
