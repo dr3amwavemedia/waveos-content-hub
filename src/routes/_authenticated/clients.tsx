@@ -301,7 +301,7 @@ function ClientsPage() {
     email: string;
     workspace: string;
   } | null>(null);
-  const [selectedWs, setSelectedWs] = useState<ClientWorkspace | null>(null);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
 
   const qc = useQueryClient();
 
@@ -443,33 +443,15 @@ function ClientsPage() {
       workspace.access_tier,
     ].some((value) => value?.toLocaleLowerCase().includes(normalizedClientSearch));
   });
-  const linkedWorkspace = workspacesQ.data?.find((workspace) => workspace.id === search.client && workspace.data_source === "client_data");
-  const drawerWorkspace = selectedWs ?? linkedWorkspace;
-  const linkedInvoice = !selectedWs && linkedWorkspace ? search.invoice : undefined;
+  const drawerWorkspaceId = selectedWorkspaceId ?? search.client;
+  const drawerWorkspace = workspacesQ.data?.find(
+    (workspace) => workspace.id === drawerWorkspaceId && workspace.data_source === "client_data",
+  );
+  const linkedInvoice = !selectedWorkspaceId && drawerWorkspace ? search.invoice : undefined;
   function closeWorkspace() {
-    setSelectedWs(null);
+    setSelectedWorkspaceId(null);
     if (search.client) void navigate({ search: {}, replace: true });
   }
-
-  const setLegacyStatus = useMutation({
-    mutationFn: async ({ id, status }: { id: string; status: WorkspaceStatusLegacy }) => {
-      const { error } = await supabase
-        .from("workspaces")
-        .update({
-          status,
-          is_archived: status === "archived",
-        })
-        .eq("id", id);
-      if (error) throw error;
-    },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["clients", "workspaces"] });
-      qc.invalidateQueries({ queryKey: ["waveos", "workspaces"] });
-      toast.success("Workspace updated.");
-    },
-    onError: (e: unknown) =>
-      toast.error(e instanceof Error ? e.message : "Failed to update workspace."),
-  });
 
   return (
     <div className="space-y-6">
@@ -607,7 +589,7 @@ function ClientsPage() {
                   <button
                     key={w.id}
                     type="button"
-                    onClick={() => setSelectedWs(w)}
+                    onClick={() => setSelectedWorkspaceId(w.id)}
                     className="group flex min-h-24 w-full min-w-0 items-center gap-4 rounded-2xl border border-border bg-surface/70 p-4 text-left transition duration-200 hover:-translate-y-0.5 hover:border-primary/50 hover:bg-elevated/70 hover:shadow-[var(--shadow-glow)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                     aria-label={`Open ${clientName} profile`}
                   >
@@ -665,7 +647,6 @@ function ClientsPage() {
             qc.invalidateQueries({ queryKey: ["clients", "workspaces"] });
             qc.invalidateQueries({ queryKey: ["waveos", "workspaces"] });
           }}
-          onLegacyStatus={(status) => setLegacyStatus.mutate({ id: drawerWorkspace.id, status })}
           onNewInvite={(link) => {
             setNewInviteLink(link);
             closeWorkspace();
@@ -692,6 +673,21 @@ export function OsDataPanel({ search }: { search: string }) {
   });
   useEffect(() => setPage(1), [search]);
   const refresh = () => query.refetch();
+  const accountAction = useMutation({
+    mutationFn: ({ run }: {
+      run: () => Promise<unknown>;
+      success: string;
+      failure: string;
+      refreshList?: boolean;
+    }) => run(),
+    onSuccess: async (_, { success, refreshList }) => {
+      if (refreshList) await refresh();
+      toast.success(success);
+    },
+    onError: (error, { failure }) => {
+      toast.error(failure, { description: readableError(error, "") || undefined });
+    },
+  });
 
   async function exportCsv() {
     setExporting(true);
@@ -902,62 +898,80 @@ export function OsDataPanel({ search }: { search: string }) {
               <div className="mt-4 flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={async () => {
-                    await reset({ data: { userId: account.id } });
-                    toast.success("Secure password-reset email sent.");
+                  disabled={accountAction.isPending}
+                  onClick={() => {
+                    accountAction.mutate({
+                      run: () => reset({ data: { userId: account.id } }),
+                      success: "Secure password-reset email sent.",
+                      failure: "Could not send a password reset.",
+                    });
                   }}
-                  className="rounded-lg border border-border px-3 py-2 text-xs font-semibold"
+                  className="rounded-lg border border-border px-3 py-2 text-xs font-semibold disabled:opacity-50"
                 >
                   Send password reset
                 </button>
                 <button
                   type="button"
-                  onClick={async () => {
+                  disabled={accountAction.isPending}
+                  onClick={() => {
                     if (
                       !confirm(
                         `Turn the administrative payment flag ${account.paymentsEnabled ? "off" : "on"} for ${account.email}? This does not change the Stripe subscription.`,
                       )
                     )
                       return;
-                    await setPayments({
-                      data: { userId: account.id, enabled: !account.paymentsEnabled },
+                    accountAction.mutate({
+                      run: () => setPayments({ data: { userId: account.id, enabled: !account.paymentsEnabled } }),
+                      success: "Administrative payment flag updated. Stripe was not changed.",
+                      failure: "Could not update the administrative payment flag.",
+                      refreshList: true,
                     });
-                    await refresh();
-                    toast.success("Administrative payment flag updated. Stripe was not changed.");
                   }}
-                  className="rounded-lg border border-border px-3 py-2 text-xs font-semibold"
+                  className="rounded-lg border border-border px-3 py-2 text-xs font-semibold disabled:opacity-50"
                 >
                   Turn admin payment flag {account.paymentsEnabled ? "off" : "on"}
                 </button>
                 <button
                   type="button"
-                  onClick={async () => {
+                  disabled={accountAction.isPending}
+                  onClick={() => {
                     const firstName = prompt("First name", account.firstName ?? "");
                     if (firstName === null) return;
                     const lastName = prompt("Last name", account.lastName ?? "");
                     if (lastName === null) return;
                     const email = prompt("Email", account.email);
                     if (!email) return;
-                    await update({ data: { userId: account.id, firstName, lastName, email } });
-                    await refresh();
-                    toast.success("OS account updated.");
+                    accountAction.mutate({
+                      run: () => update({ data: { userId: account.id, firstName, lastName, email } }),
+                      success: "OS account updated.",
+                      failure: "Could not update the OS account.",
+                      refreshList: true,
+                    });
                   }}
-                  className="rounded-lg border border-border px-3 py-2 text-xs font-semibold"
+                  className="rounded-lg border border-border px-3 py-2 text-xs font-semibold disabled:opacity-50"
                 >
                   Edit details
                 </button>
                 <button
                   type="button"
-                  onClick={async () => {
+                  disabled={accountAction.isPending}
+                  onClick={() => {
                     const confirmation = prompt(
                       `Type ${account.email} to permanently delete this OS account.`,
                     );
                     if (!confirmation) return;
-                    await remove({ data: { userId: account.id, confirmEmail: confirmation } });
-                    await refresh();
-                    toast.success("OS account deleted.");
+                    if (confirmation.trim().toLowerCase() !== account.email.toLowerCase()) {
+                      toast.error("Enter the account email to confirm deletion.");
+                      return;
+                    }
+                    accountAction.mutate({
+                      run: () => remove({ data: { userId: account.id, confirmEmail: confirmation } }),
+                      success: "OS account deleted.",
+                      failure: "Could not delete the OS account.",
+                      refreshList: true,
+                    });
                   }}
-                  className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs font-semibold text-destructive"
+                  className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs font-semibold text-destructive disabled:opacity-50"
                 >
                   Delete account
                 </button>
@@ -1470,7 +1484,6 @@ function WorkspaceDrawer({
   workActive,
   initialInvoiceId,
   onClose,
-  onLegacyStatus,
   onNewInvite,
   onRefresh,
   onDeleted,
@@ -1480,7 +1493,6 @@ function WorkspaceDrawer({
   workActive?: boolean;
   initialInvoiceId?: string;
   onClose: () => void;
-  onLegacyStatus: (s: WorkspaceStatusLegacy) => void;
   onNewInvite: (p: { link: string; email: string; workspace: string }) => void;
   onRefresh: () => void;
   onDeleted: () => void;
@@ -1645,7 +1657,6 @@ function WorkspaceDrawer({
       {tab === "access" && (
         <AccessTab
           workspace={workspace}
-          onLegacyStatus={onLegacyStatus}
           onRefresh={onRefresh}
           onDeleted={onDeleted}
           isOwner={isOwner}
@@ -2350,13 +2361,11 @@ function ClientInfoTab({
 
 function AccessTab({
   workspace,
-  onLegacyStatus,
   onRefresh,
   onDeleted,
   isOwner,
 }: {
   workspace: ClientWorkspace;
-  onLegacyStatus: (s: WorkspaceStatusLegacy) => void;
   onRefresh: () => void;
   onDeleted: () => void;
   isOwner: boolean;
@@ -2501,6 +2510,24 @@ function AccessTab({
     },
     onError: (e: unknown) =>
       toast.error(e instanceof Error ? e.message : "Could not update the wedding portal."),
+  });
+
+  const setLegacyStatus = useMutation({
+    mutationFn: async (status: WorkspaceStatusLegacy) => {
+      const { error } = await supabase
+        .from("workspaces")
+        .update({ status, is_archived: status === "archived" })
+        .eq("id", workspace.id);
+      if (error) throw error;
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["clients", "workspaces"] }),
+        qc.invalidateQueries({ queryKey: ["waveos", "workspaces"] }),
+      ]);
+      toast.success("Workspace updated.");
+    },
+    onError: (error: unknown) => toast.error(readableError(error, "Failed to update workspace.")),
   });
 
   const deleteWorkspace = useMutation({
@@ -2788,25 +2815,28 @@ function AccessTab({
           <button
             onClick={() => {
               if (confirm(`Archive ${workspace.name}? Members lose access.`))
-                onLegacyStatus("archived");
+                setLegacyStatus.mutate("archived");
             }}
-            className="inline-flex items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive hover:bg-destructive/20"
+            disabled={setLegacyStatus.isPending}
+            className="inline-flex items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive hover:bg-destructive/20 disabled:opacity-50"
           >
             <Archive className="h-3.5 w-3.5" /> Archive
           </button>
         )}
         {workspace.status === "archived" && (
           <button
-            onClick={() => onLegacyStatus("active")}
-            className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs text-foreground hover:bg-elevated"
+            onClick={() => setLegacyStatus.mutate("active")}
+            disabled={setLegacyStatus.isPending}
+            className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs text-foreground hover:bg-elevated disabled:opacity-50"
           >
             <Play className="h-3.5 w-3.5" /> Restore
           </button>
         )}
         {workspace.status === "active" && (
           <button
-            onClick={() => onLegacyStatus("paused")}
-            className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs text-foreground hover:bg-elevated"
+            onClick={() => setLegacyStatus.mutate("paused")}
+            disabled={setLegacyStatus.isPending}
+            className="inline-flex items-center gap-2 rounded-lg border border-border bg-surface/60 px-3 py-2 text-xs text-foreground hover:bg-elevated disabled:opacity-50"
           >
             <Pause className="h-3.5 w-3.5" /> Pause workspace
           </button>

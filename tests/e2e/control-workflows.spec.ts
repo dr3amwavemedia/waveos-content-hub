@@ -9002,3 +9002,201 @@ for (const role of ["owner", "client"] as const) {
     });
   }
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " archives restores and pauses a synthetic client from the Clients list", async ({ page, baseURL }, info) => {
+    test.setTimeout(67_000);
+    page.setDefaultTimeout(12_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const id = "00000000-0000-4000-8000-000000000204";
+    const name = "Fictional Coastline Client";
+    const slug = "fictional-coastline-client";
+    const resource = "/rest/v1/workspaces";
+    let record = { id, name, client_name: name, business_name: name, slug, industry: 'Travel, "Workshops"',
+      timezone: "America/New_York", is_demo: false, status: "active", access_tier: "retainer_full",
+      account_status: "active", data_source: "client_data", feature_overrides: {}, is_archived: false,
+      created_at: "2026-12-08T12:00:00Z" };
+    const changes: Record<string, unknown>[] = [];
+    await page.route(origin + resource + "**", async (route) => {
+      const request = route.request();
+      const query = new URL(request.url()).searchParams;
+      if (request.method() === "GET" && query.get("select")?.includes("last_activity_at")) return route.fulfill({ json: [record] });
+      if (request.method() !== "PATCH" || query.get("id") !== "eq." + id) return route.fallback();
+      const patch = request.postDataJSON();
+      changes.push(patch);
+      record = { ...record, ...patch };
+      return route.fulfill({ status: 204 });
+    });
+    await page.addInitScript(() => {
+      const blobs = new Map<string, Blob>();
+      const create = URL.createObjectURL;
+      URL.createObjectURL = (blob) => {
+        const url = create(blob);
+        if (blob instanceof Blob && blob.type.startsWith("text/csv")) blobs.set(url, blob);
+        return url;
+      };
+      const click = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        const blob = blobs.get(this.href);
+        if (!blob || !this.download) return click.call(this);
+        void blob.text().then((text) => {
+          document.documentElement.dataset.clientAuditCsv = text;
+          document.documentElement.dataset.clientAuditFilename = this.download;
+        });
+      };
+    });
+    const path = "/clients";
+    const action = recordWorkflow("overnight-client-access-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const card = page.getByRole("button", { name: "Open " + name + " profile", exact: true });
+    const dialog = page.getByRole("dialog").filter({ has: page.getByRole("navigation", { name: "Client actions", exact: true }) });
+    await card.click();
+    const exporter = dialog.getByRole("button", { name: "Export summary", exact: true });
+    await action(exporter, "Export the selected fictional account summary and preserve quoted CSV fields", () => exporter.click(), async () => {
+      const root = page.locator("html");
+      await expect(root).toHaveAttribute("data-client-audit-filename", slug + "-account-summary.csv");
+      await expect(root).toHaveAttribute("data-client-audit-csv", /"Industry","Travel, ""Workshops"""/);
+      const csv = await root.getAttribute("data-client-audit-csv");
+      expect(csv).toContain('"Client","' + name + '"');
+      expect(csv).toContain('"Account status","active"');
+      expect(changes).toHaveLength(0);
+    });
+    const access = dialog.getByRole("button", { name: /^access$/i });
+    await access.click();
+    const archive = dialog.getByRole("button", { name: "Archive", exact: true });
+    const restore = dialog.getByRole("button", { name: "Restore", exact: true });
+    const pause = dialog.getByRole("button", { name: "Pause workspace", exact: true });
+    page.once("dialog", (prompt) => prompt.dismiss());
+    await action(archive, "Dismiss the archive prompt without changing the synthetic client", () => archive.click(), async () => {
+      await expect(pause).toBeEnabled();
+      expect(changes).toHaveLength(0);
+    });
+    page.once("dialog", (prompt) => prompt.accept());
+    await action(archive, "Archive the selected client and update controls in the open drawer", () => archive.click(), async () => {
+      await expect(restore).toBeEnabled();
+      await expect(pause).toHaveCount(0);
+      expect(changes).toEqual([{ status: "archived", is_archived: true }]);
+    }, resource);
+    await action(restore, "Restore the same workspace without changing the separate account status", () => restore.click(), async () => {
+      await expect(pause).toBeEnabled();
+      expect(changes.at(-1)).toEqual({ status: "active", is_archived: false });
+      expect(record.account_status).toBe("active");
+    }, resource);
+    await action(pause, "Pause the same workspace and update its open controls", () => pause.click(), async () => {
+      await expect(pause).toHaveCount(0);
+      expect(changes.at(-1)).toEqual({ status: "paused", is_archived: false });
+      expect(changes).toHaveLength(3);
+    }, resource);
+    await page.reload();
+    await card.click();
+    await access.click();
+    await expect(pause).toHaveCount(0);
+    await expect(archive).toBeEnabled();
+    expect(changes).toHaveLength(3);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " manages a synthetic OS account and recovers safely from rejected actions", async ({ page, baseURL }, info) => {
+    test.setTimeout(75_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const id = "00000000-0000-4000-8000-000000000205";
+    const originalEmail = "fictional-os-original@example.invalid";
+    const nextEmail = "fictional-os-updated@example.invalid";
+    const account = { id, firstName: "Fictional", lastName: "Subscriber", email: originalEmail,
+      createdAt: "2026-12-08T12:00:00Z", paymentsEnabled: false, plan: "full", planStatus: "active",
+      connectedAccounts: 1, remainingAccounts: 3, accountLimit: 4 };
+    const bystander = { ...account, id: "fixture-os-bystander", firstName: "Separate", email: "separate-os@example.invalid" };
+    let deleted = false;
+    const calls: Record<string, unknown>[] = [];
+    await isolate(page, baseURL!, async (route) => {
+      const handler = Buffer.from(new URL(route.request().url()).pathname.slice("/_serverFn/".length), "base64url").toString("utf8");
+      const match = handler.match(/(listOsAccounts|sendOsAccountPasswordReset|setOsAccountPayments|updateOsAccount|deleteOsAccount)_createServerFn_handler/);
+      if (!match) return false;
+      const operation = match[1];
+      const { data } = fromJSON(route.request().postDataJSON());
+      if (operation === "listOsAccounts") {
+        const accounts = deleted ? [bystander] : [account, bystander];
+        await route.fulfill({ json: { result: { accounts, total: accounts.length } } });
+        return true;
+      }
+      expect(data.userId).toBe(id);
+      calls.push({ operation, ...data });
+      if (operation === "sendOsAccountPasswordReset" && calls.length === 1) {
+        await route.fulfill({ status: 503, body: "Synthetic mail provider unavailable" });
+        return true;
+      }
+      if (operation === "setOsAccountPayments") account.paymentsEnabled = data.enabled;
+      if (operation === "updateOsAccount") Object.assign(account, { firstName: data.firstName, lastName: data.lastName, email: data.email });
+      if (operation === "deleteOsAccount") {
+        expect(data.confirmEmail).toBe(nextEmail);
+        deleted = true;
+      }
+      await route.fulfill({ json: { result: { updated: true } } });
+      return true;
+    });
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const path = "/os-data";
+    const action = recordWorkflow("overnight-owner-os-account-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const row = page.getByRole("article").filter({ has: page.getByText(originalEmail, { exact: true }) });
+    const button = (name: string) => row.getByRole("button", { name, exact: true });
+    const reset = button("Send password reset");
+    await action(reset, "Surface an isolated email failure without recording a success", () => reset.click(), async () => {
+      await expect(page.getByText("Could not send a password reset.", { exact: true })).toBeVisible();
+      await expect(page.getByText("Secure password-reset email sent.", { exact: true })).toHaveCount(0);
+      await expect(reset).toBeEnabled();
+      expect(calls).toEqual([{ operation: "sendOsAccountPasswordReset", userId: id }]);
+    }, "sendOsAccountPasswordReset");
+    await action(reset, "Retry the reset through the isolated response for that one fixture user", () => reset.click(), async () => {
+      await expect(page.getByText("Secure password-reset email sent.", { exact: true })).toBeVisible();
+      expect(calls[1]).toEqual({ operation: "sendOsAccountPasswordReset", userId: id });
+    }, "sendOsAccountPasswordReset");
+    const flag = button("Turn admin payment flag on");
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await action(flag, "Cancel the administrative payment flag confirmation", () => flag.click(), () => {
+      expect(calls).toHaveLength(2);
+    });
+    page.once("dialog", (dialog) => dialog.accept());
+    await action(flag, "Change only the fixture profile flag while preserving billing status", () => flag.click(), async () => {
+      await expect(row.getByText("Admin payment flag: on", { exact: true })).toBeVisible();
+      await expect(row.getByText(/Stripe status: Active/i)).toBeVisible();
+      expect(calls[2]).toEqual({ operation: "setOsAccountPayments", userId: id, enabled: true });
+      expect(account.planStatus).toBe("active");
+    }, "setOsAccountPayments");
+    const edit = button("Edit details");
+    const values = ["Fictional", "Updated", nextEmail];
+    async function enterEdits() {
+      const prompts: string[] = [];
+      const response = async (dialog: import("@playwright/test").Dialog) => {
+        prompts.push(dialog.message());
+        await dialog.accept(values[prompts.length - 1]);
+      };
+      page.on("dialog", response);
+      try { await edit.click(); } finally { page.off("dialog", response); }
+      expect(prompts).toEqual(["First name", "Last name", "Email"]);
+    }
+    const updated = page.getByRole("article").filter({ has: page.getByText(nextEmail, { exact: true }) });
+    await action(edit, "Apply name and email changes to the same fixture account", enterEdits, async () => {
+      await expect(updated.getByText("Fictional Updated", { exact: true })).toBeVisible();
+      expect(calls[3]).toEqual({ operation: "updateOsAccount", userId: id, firstName: "Fictional", lastName: "Updated", email: nextEmail });
+    }, "updateOsAccount");
+    await page.reload();
+    await expect(updated.getByText("Admin payment flag: on", { exact: true })).toBeVisible();
+    const remove = updated.getByRole("button", { name: "Delete account", exact: true });
+    page.once("dialog", (dialog) => dialog.accept("different-address@example.invalid"));
+    await action(remove, "Reject a mismatched synthetic account confirmation without making a server request", () => remove.click(), async () => {
+      await expect(page.getByText("Enter the account email to confirm deletion.", { exact: true })).toBeVisible();
+      await expect(updated).toBeVisible();
+      expect(calls).toHaveLength(4);
+    });
+    page.once("dialog", (dialog) => dialog.accept(nextEmail));
+    await action(remove, "Remove only the confirmed synthetic record and leave its fixture neighbor", () => remove.click(), async () => {
+      await expect(updated).toHaveCount(0);
+      await expect(page.getByText(bystander.email, { exact: true })).toBeVisible();
+      expect(calls[4]).toEqual({ operation: "deleteOsAccount", userId: id, confirmEmail: nextEmail });
+    }, "deleteOsAccount");
+  });
+}
