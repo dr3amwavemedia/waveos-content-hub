@@ -28,7 +28,7 @@ export type FixtureRole =
 export async function useFixture(
   page: Page,
   role: FixtureRole = "owner",
-  options: { missingFrameIo?: boolean; currentCalendar?: boolean; controlAuditRecords?: boolean; mediaDraft?: boolean; videoSource?: string } = {},
+  options: { missingFrameIo?: boolean; currentCalendar?: boolean; controlAuditRecords?: boolean; mediaDraft?: boolean; videoSource?: string; invoiceHistory?: boolean } = {},
 ) {
   let approved = false;
   let active = true;
@@ -243,6 +243,13 @@ export async function useFixture(
         processing_fee_at_checkout: false,
       };
       body = [invoice, { ...invoice, id: routedInvoiceId, number: "INV-ROUTE-FIXTURE" }];
+      if (options.invoiceHistory) {
+        body = [
+          { ...invoice, id: routedInvoiceId, number: "INV-ROUTE-FIXTURE", issued_at: "2026-11-10", description: "Unpaid sample" },
+          { ...invoice, number: "INV-PAID-FIXTURE", issued_at: "2026-10-01", status: "paid",
+            amount_paid_cents: 10000, paid_at: "2026-10-05", description: "Previously paid sample" },
+        ];
+      }
     }
     if (path === "/rest/v1/content_items") {
       body =

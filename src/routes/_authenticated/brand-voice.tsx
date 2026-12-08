@@ -1,7 +1,7 @@
 import { RequireFeature } from "@/components/app/require-feature";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { cloneElement, isValidElement, useEffect, useId, useState } from "react";
 import { Check, Loader2, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 
@@ -234,7 +234,7 @@ function BrandVoicePage() {
                 {TONE_OPTIONS.map((t) => {
                   const on = draft.tone_traits.includes(t);
                   return (
-                    <button key={t} type="button"
+                    <button key={t} type="button" aria-pressed={on}
                       onClick={() => setDraft({
                         ...draft,
                         tone_traits: on
@@ -283,7 +283,7 @@ function BrandVoicePage() {
               <Field label="Emoji usage">
                 <div className="grid grid-cols-4 gap-1.5">
                   {EMOJI_OPTIONS.map((o) => (
-                    <button key={o.v} type="button" onClick={() => setDraft({ ...draft, emoji_preference: o.v })}
+                    <button key={o.v} type="button" aria-pressed={draft.emoji_preference === o.v} onClick={() => setDraft({ ...draft, emoji_preference: o.v })}
                       className={cn("rounded-lg border px-2 py-2 text-xs font-medium capitalize",
                         draft.emoji_preference === o.v
                           ? "border-primary/50 bg-primary/15 text-foreground"
@@ -443,9 +443,21 @@ function StepTitle({ n, title }: { n: number; title: string }) {
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  const generatedId = useId();
+  const labelClass = "mb-1.5 block text-xs font-medium text-muted-foreground";
+  if (isValidElement<{ id?: string }>(children) &&
+      (children.type === "input" || children.type === "textarea" || children.type === "select")) {
+    const id = children.props.id ?? generatedId;
+    return (
+      <div>
+        <label htmlFor={id} className={labelClass}>{label}</label>
+        {cloneElement(children, { id })}
+      </div>
+    );
+  }
   return (
-    <div>
-      <label className="mb-1.5 block text-xs font-medium text-muted-foreground">{label}</label>
+    <div role="group" aria-labelledby={generatedId}>
+      <p id={generatedId} className={labelClass}>{label}</p>
       {children}
     </div>
   );

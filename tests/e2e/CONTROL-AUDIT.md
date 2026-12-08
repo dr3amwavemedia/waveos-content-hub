@@ -36,3 +36,14 @@ When combining records captured before and after a fix, `WAVEOS_CONTROL_STALE_MA
 The browser blocks service workers, external WebSockets, third-party network requests, and unmocked app server calls. It supplies generated inputs and files, dismisses native confirmation prompts, and visits dialogs and menus as they appear. Controls with identical handlers, destinations, and visible state in the same role and layout may point to a representative action. This checks discoverable browser actions. It cannot establish real provider behavior, persisted changes beyond the synthetic responses, or controls that need additional data or browser permissions to appear.
 
 The filmstrip check uses the generated 64 × 112 H.264 color-pattern clip in `fixtures/control-audit-clip.mp4`. Run it with WebKit, or set `WAVEOS_CONTROL_CHROME=1` and use `--project=chrome-audit` for installed Google Chrome. The test skips a browser build without H.264 decoding. Storage and provider interactions are intercepted.
+
+## Asserted workflow replay
+
+The following batch checks invoice CSV and printable output, document download and reopen, Brand Voice persistence, admin and payment refresh, invoice navigation, My Agent handoff and shortcuts, campaign planning, composer scheduling, Creative Studio layer editing and PNG export, and the Crew preparation tools. Omit `-g` to run the full workflow spec. The scheduling responses and payment data come from browser fixtures. The invoice and document tests inspect generated print markup in place of the native print dialog.
+
+```sh
+WAVEOS_FIXTURE=1 WAVEOS_CONTROL_AUDIT=1 E2E_BASE_URL=http://127.0.0.1:8082 \
+  WAVEOS_CONTROL_RUN=asserted-workflows WAVEOS_CONTROL_LOG=/tmp/waveos-asserted.jsonl \
+  npx playwright test tests/e2e/control-workflows.spec.ts \
+  -g 'invoice export|document draft|Brand Voice|access audit|builds a campaign|schedules through the composer|payment totals|outstanding invoice|My Agent creative|My Agent campaign|edits layers|personal shoot'
+```

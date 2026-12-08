@@ -31,6 +31,10 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
     { id: "fixture-backup-contact", account_id: accountId, first_name: "Sample", last_name: "Coordinator", email: "coordinator@example.invalid", is_primary: false },
   ];
   const tables: Record<string, Record<string, unknown>[]> = {
+    brand_profiles: [{
+      id: "fixture-brand-profile", workspace_id: workspaceId, business_name: "Fixture design agency",
+      tone_traits: ["Professional"], default_hashtags: ["#fixture"], onboarding_status: "in_progress",
+    }],
     crm_accounts: [{
       id: accountId, business_name: auditAccountName, industry: "Creative services",
       email: "studio@example.invalid", phone: "+12025550123", website: "https://example.invalid",
@@ -95,6 +99,11 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
         break;
       case "POST": {
         const payload = request.postDataJSON();
+        if (table === "brand_profiles") {
+          selected = rows.filter((row) => row.workspace_id === payload.workspace_id);
+          for (const row of selected) Object.assign(row, payload);
+          break;
+        }
         selected = [payload].flat().map((row) => ({
           id: "audit-example-" + ++sequence, created_at: created, updated_at: created,
           ...(table === "crm_tasks" ? { status: "open" } : {}), ...row,
