@@ -31,6 +31,7 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
     { id: "fixture-backup-contact", account_id: accountId, first_name: "Sample", last_name: "Coordinator", email: "coordinator@example.invalid", is_primary: false },
   ];
   const tables: Record<string, Record<string, unknown>[]> = {
+    vision_decks: [],
     brand_profiles: [{
       id: "fixture-brand-profile", workspace_id: workspaceId, business_name: "Fixture design agency",
       tone_traits: ["Professional"], default_hashtags: ["#fixture"], onboarding_status: "in_progress",
@@ -107,6 +108,7 @@ export function controlRecords(workspaceId: string, userId: string, projectId: s
         selected = [payload].flat().map((row) => ({
           id: "audit-example-" + ++sequence, created_at: created, updated_at: created,
           ...(table === "crm_tasks" ? { status: "open" } : {}), ...row,
+          ...(table === "vision_decks" ? { status: "draft", share_enabled: false, accent_color: row.accent_color ?? "#14c8f2" } : {}),
         }));
         rows.push(...selected);
         break;

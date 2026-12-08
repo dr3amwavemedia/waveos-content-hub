@@ -174,6 +174,49 @@ test("Owner access audit and history refresh expose synthetic results", async ({
 });
 
 for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
+  test("Sales " + device + " previews, duplicates and archives only a synthetic Vision Studio copy", async ({ page, baseURL }, info) => {
+    test.setTimeout(55_000);
+    await page.setViewportSize({ width, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-sales", { controlAuditRecords: true });
+    const path = "/vision-studio";
+    const resource = "/rest/v1/vision_decks";
+    const action = recordWorkflow("staff-sales:" + device + ":vision-studio-deck:" + info.project.name, "staff-sales", device, path);
+    await page.goto(path);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const title = page.getByLabel("Internal title", { exact: true });
+    const name = "Synthetic vision deck";
+    await action(button("New vision deck"), "Create a private draft deck", () => button("New vision deck").click(), () =>
+      expect(title).toHaveValue("Untitled vision deck"), resource);
+    await expect(button("Save")).toBeDisabled();
+    await action(title, "Edit the internal deck title", () => title.fill(name), () => expect(button("Save")).toBeEnabled());
+    await page.getByLabel("Company name", { exact: true }).fill("Fixture prospect");
+    await action(button("Save"), "Save the deck settings", () => button("Save").click(), () =>
+      expect(page.getByText("Vision deck saved.", { exact: true })).toBeVisible(), resource);
+    const close = button("Close presentation");
+    await action(button("Preview"), "Open the local presentation", () => button("Preview").click(), () => expect(close).toBeVisible());
+    const next = button("Next slide");
+    const previous = button("Previous slide");
+    await expect(previous).toBeDisabled();
+    await action(next, "Advance to the next presentation slide", () => next.click(), () => expect(previous).toBeEnabled());
+    await action(previous, "Return to the opening slide", () => previous.click(), () => expect(previous).toBeDisabled());
+    await action(close, "Close the presentation and return to the saved editor", () => close.click(), () => expect(title).toHaveValue(name));
+    const settings = page.getByRole("tab", { name: "Settings", exact: true });
+    const duplicate = button("Duplicate deck");
+    await action(settings, "Open the deck settings and actions", () => settings.click(), () => expect(duplicate).toBeVisible());
+    await action(duplicate, "Create a separate copy from the saved deck", () => duplicate.click(), () =>
+      expect(title).toHaveValue(name + " — Copy"), resource);
+    await settings.click();
+    const archive = button("Archive deck");
+    await action(archive, "Archive only the synthetic duplicate", () => archive.click(), async () => {
+      await expect(page.getByText("Vision deck archived.", { exact: true })).toBeVisible();
+      await expect(title).toHaveValue(name);
+    }, resource);
+    await page.reload();
+    await expect(title).toHaveValue(name);
+    await expect(page.getByText(name + " — Copy", { exact: true })).toHaveCount(0);
+  });
+
   test("Crew " + device + " restores a new Vision Board and reopens the saved storyboard", async ({ page, baseURL }, info) => {
     await page.setViewportSize({ width, height: 852 });
     await isolate(page, baseURL!);
