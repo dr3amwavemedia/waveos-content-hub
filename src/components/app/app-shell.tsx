@@ -40,6 +40,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 import { toast } from "sonner";
+import { canViewClientFinancials } from "@/lib/client-account-access";
 import { clearAuthenticatedBrowserState } from "@/lib/auth-session-state";
 import { isWorkspaceNavigationAllowed } from "@/lib/staff-route-access";
 import { WorkspaceTour } from "./workspace-tour";
@@ -76,6 +77,7 @@ interface NavItem {
   feature?: FeatureKey;
 }
 
+const CLIENT_FINANCIAL_SECTIONS = new Set(["invoices", "contracts", "wedding-contracts", "wedding-invoices"]);
 const HOME_NAV_SECTIONS = new Set(["invoices", "wedding-contracts", "wedding-invoices", "wedding-contact"]);
 
 function isCurrentNavItem(item: NavItem, { pathname, hash }: { pathname: string; hash: string }) {
@@ -344,6 +346,9 @@ function Shell({ children }: { children: ReactNode }) {
   const isCrew = isTeamMember && user?.staffType === "crew";
   const isSales = isTeamMember && !isMediaManager && !isCrew;
   const allowsRoute = (to: string) => isWorkspaceNavigationAllowed(user, to);
+  const canViewFinancials = isStaff || canViewClientFinancials(activeWorkspace?.role);
+  const allowsNavSection = ({ to, hash }: NavItem) =>
+    canViewFinancials || to !== "/home" || !hash || !CLIENT_FINANCIAL_SECTIONS.has(hash);
 
   const filterByFeature = (items: NavItem[]) =>
     items.filter((i) => {
@@ -405,14 +410,15 @@ function Shell({ children }: { children: ReactNode }) {
     !isStaff && !isWeddingClient && !isPublicOs && !!activeWorkspace?.id,
   );
   const hasClientProjects = (clientProjects.data?.projects.length ?? 0) > 0;
-  const clientNav =
+  const clientNav = (
     hasClientProjects && !isStaff && !isWeddingClient
       ? [
           baseClientNav[0],
           { to: "/my-projects", label: "Your Projects", icon: FolderKanban } as NavItem,
           ...baseClientNav.slice(1),
         ].filter(Boolean)
-      : baseClientNav;
+      : baseClientNav
+  ).filter(allowsNavSection);
 
   const staffNav = isStaff
     ? isCrew
@@ -447,7 +453,7 @@ function Shell({ children }: { children: ReactNode }) {
             : isLayer1
               ? LAYER1_MOBILE_NAV
               : filterByFeature(MOBILE_NAV);
-  const mobilePrimaryNav = mobileNav.filter((item) => item.label !== "More" && allowsRoute(item.to)).slice(0, 4);
+  const mobilePrimaryNav = mobileNav.filter((item) => item.label !== "More" && allowsRoute(item.to) && allowsNavSection(item)).slice(0, 4);
   const showCreateFab =
     !publicPaymentRequired &&
     !isWeddingClient &&
@@ -482,7 +488,7 @@ function Shell({ children }: { children: ReactNode }) {
   const guideDestinations = (() => {
     const available = [
       ...nav.filter((item) => !item.feature || can(item.feature)),
-      ...(!isStaff && !isWeddingClient
+      ...(!isStaff && !isWeddingClient && canViewFinancials
         ? [{ to: "/home", hash: "contracts", label: "Contracts" } as NavItem]
         : []),
     ];
@@ -616,7 +622,7 @@ function Shell({ children }: { children: ReactNode }) {
                 </div>
               )}
             </div>
-            <UserFooter />
+            <UserFooter onExitClientView={() => setMobileOpen(false)} />
           </div>
         </div>
       )}
@@ -1072,7 +1078,7 @@ function WorkspaceSwitcher() {
   );
 }
 
-function UserFooter() {
+function UserFooter({ onExitClientView }: { onExitClientView?: () => void }) {
   const { data: user } = useCurrentUser();
   const { activeWorkspace, setActiveWorkspaceId } = useWorkspace();
   const impersonate = useImpersonateClient();
@@ -1084,6 +1090,7 @@ function UserFooter() {
     impersonate.disable();
     setActiveWorkspaceId("11111111-1111-1111-1111-111111111111");
     qc.clear();
+    onExitClientView?.();
     toast.success("Returned to staff view");
     navigate({ to: "/clients", replace: true });
   }

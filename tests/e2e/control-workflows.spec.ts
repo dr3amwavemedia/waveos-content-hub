@@ -4366,3 +4366,229 @@ for (const device of ["desktop", "phone"] as const) {
       expect(page.locator("html")).toHaveAttribute("data-audit-opened-attachment", origin + "/storage/v1" + signedPath), "client-request-attachments");
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " manages a synthetic client member and exits client preview", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const member = { user_id: "00000000-0000-4000-8000-000000000029", email: "member@example.invalid",
+      first_name: "Fixture", last_name: "Member", workspace_role: "editor" };
+    const scope = { _workspace_id: workspaceId, _user_id: member.user_id };
+    const mutations: Array<{ request: string; data: unknown }> = [];
+    for (const request of ["get_client_member_directory", "admin_set_client_member_name", "admin_account_health", "admin_set_workspace_member_role"]) {
+      await page.route(origin + "/rest/v1/rpc/" + request, async (route) => {
+        const data = route.request().postDataJSON();
+        if (request === "get_client_member_directory") {
+          expect(data).toEqual({ _workspace_id: workspaceId });
+          return route.fulfill({ json: [member] });
+        }
+        mutations.push({ request, data });
+        if (request === "admin_account_health") {
+          return route.fulfill({ json: {
+            auth: { ok: true, detail: "Synthetic login active", reason: null },
+            access: { ok: false, detail: null, reason: "Synthetic access requires review" },
+          } });
+        }
+        if (request === "admin_set_workspace_member_role") member.workspace_role = data._role;
+        else {
+          member.first_name = data._first_name;
+          member.last_name = data._last_name;
+        }
+        return route.fulfill({ status: 204 });
+      });
+    }
+    const invoiceReads: string[] = [];
+    await page.route(origin + "/rest/v1/client_invoices**", async (route) => {
+      if (route.request().method() === "GET") invoiceReads.push(route.request().url());
+      await route.fallback();
+    });
+    const resetCalls: Array<{ email: string }> = [];
+    await page.route(origin + "/auth/v1/recover**", async (route) => {
+      resetCalls.push(route.request().postDataJSON());
+      expect(new URL(route.request().url()).searchParams.get("redirect_to")).toBe(new URL("/reset-password", baseURL).href);
+      return route.fulfill({ json: {} });
+    });
+    const path = "/clients?client=" + workspaceId;
+    const action = recordWorkflow("overnight-client-member-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const invites = page.getByRole("dialog").getByRole("button", { name: /^invites$/i });
+    const row = page.getByRole("listitem").filter({ hasText: member.email }).filter({ has: page.getByRole("button", { name: "Account health", exact: true }) });
+    await expect(invites).toBeVisible();
+    await invites.click();
+    await expect(row).toBeVisible();
+    const name = row.getByRole("button", { name: "Edit name", exact: true });
+    const first = row.getByLabel("First name", { exact: true });
+    const last = row.getByLabel("Last name", { exact: true });
+    const cancel = row.getByRole("button", { name: "Cancel", exact: true });
+    const save = row.getByRole("button", { name: "Save name", exact: true });
+    await action(name, "Open the selected member’s name editor", () => name.click(), async () => {
+      await expect(first).toHaveValue("Fixture");
+      await expect(last).toHaveValue("Member");
+    });
+    await action(cancel, "Close name editing without changing any member record", () => cancel.click(), async () => {
+      await expect(first).toHaveCount(0);
+      expect(mutations).toHaveLength(0);
+    });
+    await name.click();
+    await action(first, "Set the new fictional first name", () => first.fill("Updated"), () => expect(first).toHaveValue("Updated"));
+    await action(last, "Set the new fictional last name", () => last.fill("Example"), () => expect(last).toHaveValue("Example"));
+    await action(save, "Persist the name for only the selected synthetic workspace member", () => save.click(), async () => {
+      await expect(row.getByText("Updated Example", { exact: true })).toBeVisible();
+      expect(mutations).toContainEqual({ request: "admin_set_client_member_name", data: { ...scope, _first_name: "Updated", _last_name: "Example" } });
+    }, "admin_set_client_member_name");
+    const role = row.getByRole("switch", { name: "Set " + member.email + " as Client Admin", exact: true });
+    await expect(role).not.toBeChecked();
+    await action(role, "Grant Client Admin only to the selected synthetic identity", () => role.click(), async () => {
+      await expect(role).toBeChecked();
+      expect(mutations).toContainEqual({ request: "admin_set_workspace_member_role", data: { ...scope, _role: "admin" } });
+    }, "admin_set_workspace_member_role");
+    const navigation = device === "phone" ? page.getByRole("dialog") : page.locator("aside");
+    const view = row.getByRole("link", { name: "View as this account", exact: true });
+    const exit = navigation.getByRole("button", { name: "Exit client view", exact: true });
+    const invoiceLink = navigation.getByRole("link", { name: "Invoices & Payments", exact: true });
+    async function openPreviewMenu() {
+      await expect(page).toHaveURL(/\/home(?:[?#]|$)/);
+      if (device === "phone") await page.getByRole("button", { name: "Open menu", exact: true }).click();
+      await expect(navigation.getByText("Client preview", { exact: true })).toBeVisible();
+    }
+    await action(view, "Keep the invoice destination for the selected synthetic Client Admin", () => view.click(), async () => {
+      await openPreviewMenu();
+      await expect(invoiceLink).toBeVisible();
+      await expect(invoiceLink).toHaveAttribute("href", "/home#invoices");
+    });
+    await exit.click();
+    await expect(page).toHaveURL(/\/clients$/);
+    await page.goto(path);
+    await invites.click();
+    await action(role, "Return the synthetic identity to Client Second Account", () => role.click(), async () => {
+      await expect(role).not.toBeChecked();
+      expect(mutations).toContainEqual({ request: "admin_set_workspace_member_role", data: { ...scope, _role: "editor" } });
+    }, "admin_set_workspace_member_role");
+    const health = row.getByRole("button", { name: "Account health", exact: true });
+    await action(health, "Display both passed and actionable synthetic account checks", () => health.click(), async () => {
+      await expect(row.getByText("Synthetic login active", { exact: true })).toBeVisible();
+      await expect(row.getByText("Synthetic access requires review", { exact: true })).toBeVisible();
+      expect(mutations).toContainEqual({ request: "admin_account_health", data: scope });
+    }, "admin_account_health");
+    const reset = row.getByRole("button", { name: "Send password reset", exact: true });
+    await action(reset, "Hand off password recovery for only the synthetic email", () => reset.click(), async () => {
+      await expect(page.getByText("Password reset sent to " + member.email + ".", { exact: true })).toBeVisible();
+      expect(resetCalls).toHaveLength(1);
+      expect(resetCalls[0].email).toBe(member.email);
+    }, "recover");
+    const invoiceReadsBeforePreview = invoiceReads.length;
+    await action(view, "Enter preview for the selected synthetic second account", () => view.click(), async () => {
+      await openPreviewMenu();
+      await expect(navigation.getByRole("link", { name: "Clients", exact: true })).toHaveCount(0);
+      await expect(invoiceLink).toHaveCount(0);
+      await expect(page.locator("#invoices")).toHaveCount(0);
+      expect(invoiceReads).toHaveLength(invoiceReadsBeforePreview);
+    });
+    await action(exit, "Exit the local preview and return to the staff Clients list", () => exit.click(), async () => {
+      await expect(page).toHaveURL(/\/clients$/);
+      if (device === "phone") await expect(page.getByRole("button", { name: "Close menu", exact: true })).toHaveCount(0);
+    });
+    await page.goto(path);
+    await invites.click();
+    await expect(row.getByText("Updated Example", { exact: true })).toBeVisible();
+    await expect(role).not.toBeChecked();
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " saves a synthetic wedding access profile and toggles its portal", async ({ page, baseURL }, info) => {
+    test.setTimeout(70_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    const changes: Record<string, unknown>[] = [];
+    await page.route(origin + "/rest/v1/workspaces**", async (route) => {
+      if (route.request().method() === "PATCH") {
+        expect(new URL(route.request().url()).searchParams.get("id")).toBe("eq." + workspaceId);
+        changes.push(route.request().postDataJSON());
+      }
+      await route.fallback();
+    });
+    let storedNotes = "";
+    await page.route(origin + "/rest/v1/workspace_internal_notes**", async (route) => {
+      if (route.request().method() === "POST") {
+        const data = route.request().postDataJSON();
+        expect(data.workspace_id).toBe(workspaceId);
+        storedNotes = data.notes;
+        return route.fulfill({ status: 201, json: [] });
+      }
+      expect(new URL(route.request().url()).searchParams.get("workspace_id")).toBe("eq." + workspaceId);
+      return route.fulfill({ json: { notes: storedNotes } });
+    });
+    const path = "/clients?client=" + workspaceId;
+    const action = recordWorkflow("overnight-wedding-access-" + device + "-" + info.project.name, "owner", device, path);
+    await page.goto(path);
+    const drawer = page.getByRole("dialog");
+    const access = drawer.getByRole("button", { name: /^access$/i });
+    await access.click();
+    const tier = drawer.getByLabel("Access tier", { exact: true });
+    const status = drawer.getByLabel("Account status", { exact: true });
+    const theme = drawer.getByLabel("Wedding theme", { exact: true });
+    await action(tier, "Reveal wedding portal settings for the synthetic client tier", () => tier.selectOption("wedding_client"), () => expect(theme).toBeVisible());
+    await action(status, "Set the synthetic portal to pending until deposit approval", () => status.selectOption("pending"), () =>
+      expect(drawer.getByText(/Awaiting activation/)).toBeVisible());
+    await action(theme, "Select the olive palette", () => theme.selectOption("olive"), () => expect(theme).toHaveValue("olive"));
+    await action(theme, "Choose the gold palette for this fixture", () => theme.selectOption("gold"), () => expect(theme).toHaveValue("gold"));
+    const stage = drawer.getByLabel("Wedding stage", { exact: true });
+    await action(stage, "Choose planning as the current stage", () => stage.selectOption("planning"), () => expect(stage).toHaveValue("planning"));
+    await action(stage, "Clear the stage using its explicit empty option", () => stage.selectOption(""), () => expect(stage).toHaveValue(""));
+    await action(stage, "Restore planning before saving", () => stage.selectOption("planning"), () => expect(stage).toHaveValue("planning"));
+    const business = drawer.getByRole("checkbox", { name: /Show the business name/ });
+    await action(business, "Preview the fixture portal under its business name", () => business.check(), () => expect(business).toBeChecked());
+    const fields = [
+      ["Couple / client display name", "Synthetic Couple", "wedding_display_name"],
+      ["Wedding date", "2027-01-24", "wedding_date"],
+      ["Venue name", "Fixture venue", "wedding_venue"],
+      ["City", "Fixture city", "wedding_city"],
+      ["State", "Fixture state", "wedding_state"],
+      ["Creative Strategy Meeting date & time (optional)", "2027-01-15T12:30", "wedding_meeting_at"],
+      ["Full location or address (optional)", "Synthetic venue address", "wedding_location"],
+      ["Short welcome message (optional)", "Welcome to this synthetic portal.", "wedding_welcome_message"],
+      ["Creative strategy scheduling link (https)", "https://example.invalid/fixture-strategy", "wedding_scheduling_url"],
+      ["Internal notes (staff only)", "Private fixture note", null],
+    ] as const;
+    for (const [label, value] of fields) {
+      const field = drawer.getByLabel(label, { exact: true });
+      await action(field, "Set " + label.toLowerCase() + " on the fixture", () => field.fill(value), () => expect(field).toHaveValue(value));
+    }
+    const save = drawer.getByRole("button", { name: "Save access", exact: true });
+    await action(save, "Save the synthetic portal details without activating access", () => save.click(), async () => {
+      await expect(page.getByText("Access updated.", { exact: true })).toBeVisible();
+      expect(changes).toHaveLength(1);
+      expect(changes[0]).toMatchObject({ access_tier: "wedding_client", account_status: "pending", wedding_theme: "gold", wedding_stage: "planning",
+        feature_overrides: expect.objectContaining({ business_name_only: true }) });
+      for (const [, value, key] of fields) {
+        if (key === "wedding_meeting_at") expect(changes[0][key]).toBe(new Date(value).toISOString());
+        else if (key) expect(changes[0][key]).toBe(value);
+        else expect(storedNotes).toBe(value);
+      }
+    }, "workspaces");
+    await page.reload();
+    await access.click();
+    await expect(theme).toHaveValue("gold");
+    await expect(stage).toHaveValue("planning");
+    await expect(business).toBeChecked();
+    for (const [label, value] of fields) await expect(drawer.getByLabel(label, { exact: true })).toHaveValue(value);
+    const activate = drawer.getByRole("button", { name: "Accept deposit & activate portal", exact: true });
+    const deactivate = drawer.getByRole("button", { name: "Deactivate wedding portal", exact: true });
+    await action(activate, "Activate the synthetic portal after the deposit is confirmed locally", () => activate.click(), async () => {
+      await expect(deactivate).toBeVisible();
+      expect(changes[1]).toMatchObject({ account_status: "active", activated_at: expect.any(String), wedding_theme: "gold" });
+    }, "workspaces");
+    await action(deactivate, "Suspend the synthetic portal and preserve saved details", () => deactivate.click(), async () => {
+      await expect(activate).toBeVisible();
+      expect(changes[2]).toMatchObject({ account_status: "suspended", activated_at: null });
+    }, "workspaces");
+    await page.reload();
+    await access.click();
+    await expect(status).toHaveValue("suspended");
+    await expect(theme).toHaveValue("gold");
+  });
+}

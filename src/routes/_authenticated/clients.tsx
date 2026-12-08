@@ -5163,20 +5163,20 @@ function ClientMemberRow({
           className="mt-2 flex flex-wrap items-end gap-2 border-t border-border/50 pt-2"
         >
           <div className="min-w-[130px] flex-1">
-            <label className="mb-1 block text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+            <label htmlFor={`client-first-name-${member.user_id}`} className="mb-1 block text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
               First name
             </label>
-            <input
+            <input id={`client-first-name-${member.user_id}`}
               value={firstName}
               onChange={(e) => setFirstName(e.target.value)}
               className={inputCls}
             />
           </div>
           <div className="min-w-[130px] flex-1">
-            <label className="mb-1 block text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+            <label htmlFor={`client-last-name-${member.user_id}`} className="mb-1 block text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
               Last name
             </label>
-            <input
+            <input id={`client-last-name-${member.user_id}`}
               value={lastName}
               onChange={(e) => setLastName(e.target.value)}
               className={inputCls}
