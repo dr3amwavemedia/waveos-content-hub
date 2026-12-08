@@ -1520,3 +1520,94 @@ for (const device of ["desktop", "phone"] as const) {
     await expect(page.getByText(updated, { exact: true })).toBeVisible();
   });
 }
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Sales " + device + " handles duplicate lead confirmation and saves a new primary contact", async ({ page, baseURL }, info) => {
+    test.setTimeout(70_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-sales", { controlAuditRecords: true });
+    const accountEndpoint = origin + "/rest/v1/crm_accounts";
+    const contactEndpoint = origin + "/rest/v1/crm_contacts";
+    const duplicate = "/rest/v1/rpc/crm_find_duplicates";
+    const newName = "Fixture independent storefront";
+    const contactEmail = "lead-intake@example.invalid";
+    const accounts: Array<Record<string, unknown>> = [];
+    const contacts: Array<Record<string, unknown>> = [];
+    const searches: Array<Record<string, unknown>> = [];
+    await page.route(origin + duplicate, async (route) => {
+      const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };
+      if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+      searches.push(route.request().postDataJSON());
+      await route.fulfill({ headers, json: [{ business_name: "Fixture design agency" }] });
+    });
+    page.on("request", (request) => {
+      if (request.method() !== "POST") return;
+      const url = request.url().split("?")[0];
+      if (url === accountEndpoint) accounts.push(request.postDataJSON());
+      if (url === contactEndpoint) contacts.push(request.postDataJSON());
+    });
+    const action = recordWorkflow("sales-lead-intake-" + device + "-" + info.project.name, "staff-sales", device, "/crm");
+    await page.goto("/crm");
+    const add = page.getByRole("button", { name: "Add lead", exact: true }).first();
+    const form = page.locator("form").filter({ has: page.getByRole("heading", { name: "Add CRM lead" }) });
+    const submit = form.getByRole("button", { name: "Add lead", exact: true });
+    const cancel = form.getByRole("button", { name: "Cancel", exact: true });
+    await action(add, "Open the CRM lead intake", () => add.click(), () => expect(submit).toBeDisabled());
+    await action(cancel, "Close an empty lead without writing", () => cancel.click(), async () => {
+      await expect(form).toBeHidden();
+      expect(accounts).toEqual([]);
+    });
+    await add.click();
+    const fields = {
+      "Business name": newName, Industry: "Retail", "Contact first name": "Audit", "Contact last name": "Sample",
+      Email: contactEmail, Phone: "+12025550132", "Interested services": "Photography, Web",
+      "Lead source": "Referral", "Estimated value ($)": "725", "Next follow-up": "2027-02-11T13:25",
+    };
+    for (const [name, value] of Object.entries(fields)) {
+      const field = name === "Business name" || name === "Contact first name"
+        ? form.getByRole("textbox", { name: new RegExp("^" + name) })
+        : form.getByLabel(name, { exact: true });
+      await action(field, "Enter the lead " + name, () => field.fill(value), () => expect(field).toHaveValue(value));
+    }
+    const priority = form.getByRole("combobox");
+    await action(priority, "Flag the new lead as high priority", () => priority.selectOption("high"), () => expect(priority).toHaveValue("high"));
+    const dismissed = page.waitForEvent("dialog").then(async (dialog) => {
+      expect(dialog.message()).toMatch(/Possible duplicate: Fixture design agency/);
+      await dialog.dismiss();
+    });
+    await action(submit, "Decline the duplicate confirmation and keep the draft", async () => {
+      await submit.click();
+      await dismissed;
+    }, async () => {
+      await expect(submit).toBeEnabled();
+      await expect(form.getByLabel("Email", { exact: true })).toHaveValue(contactEmail);
+      expect(accounts).toEqual([]);
+      expect(contacts).toEqual([]);
+      expect(searches).toEqual([{ _email: contactEmail, _phone: "+12025550132", _business_name: newName }]);
+    }, duplicate);
+    const accepted = page.waitForEvent("dialog").then((dialog) => dialog.accept());
+    const business = () => page.getByText(newName, { exact: true }).filter({ visible: true });
+    await action(submit, "Accept the duplicate prompt and create the sample lead", async () => {
+      await submit.click();
+      await accepted;
+    }, async () => {
+      await expect(form).toBeHidden();
+      await expect(business()).toBeVisible();
+      expect(accounts).toHaveLength(1);
+      expect(accounts[0]).toMatchObject({
+        business_name: newName, email: contactEmail, estimated_value_cents: 72500,
+        interested_services: ["Photography", "Web"], priority: "high",
+      });
+      expect(contacts).toHaveLength(1);
+      expect(contacts[0]).toMatchObject({ account_id: expect.any(String), first_name: "Audit", last_name: "Sample", email: contactEmail, is_primary: true });
+    }, "/rest/v1/crm_accounts");
+    await page.reload();
+    await expect(business()).toBeVisible();
+    const search = page.getByPlaceholder("Search business, contact, email or phone");
+    await action(search, "Find the saved lead by its primary email", () => search.fill(contactEmail), async () => {
+      await expect(business()).toBeVisible();
+      await expect(page.getByText("Fixture design agency", { exact: true }).filter({ visible: true })).toHaveCount(0);
+    });
+  });
+}
