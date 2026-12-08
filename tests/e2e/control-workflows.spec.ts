@@ -2,6 +2,8 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import { fromJSON } from "seroval";
 import { unavailableAnalyticsSource } from "../../src/lib/analytics-transparency";
+import { buildSocialPerformance } from "../../src/lib/social-performance";
+import type { SocialMetricObservation } from "../../src/lib/social-metrics-contract";
 import { auditAccountName, auditDraftId, auditLiveAccount, auditLiveKey, auditVideoId, liveLibraryFixture } from "./support/control-records";
 import { contentId, origin, postTitle, projectId, routedInvoiceId, workspaceId, useFixture } from "./support/waveos-fixture";
 
@@ -6379,6 +6381,430 @@ for (const device of ["desktop", "phone"] as const) {
     await action(draft, "Open the planned draft without scheduling it", () => draft.click(), async () => {
       await expect(page).toHaveURL((url) => url.pathname === "/create" && url.searchParams.get("id") === auditDraftId);
       await expect(page.getByRole("textbox", { name: "Caption", exact: true })).toHaveValue(planned.primary_caption);
+    });
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " exits the synthetic Drive picker and keeps only valid imported media", async ({ page, baseURL }, info) => {
+    test.setTimeout(70_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    await page.addInitScript(() => {
+      type PickerResult = { action: string; docs?: Array<Record<string, unknown>> };
+      let callback: ((message: PickerResult) => void) | undefined;
+      function view() {
+        const chain = {
+          setIncludeFolders: () => chain, setSelectFolderEnabled: () => chain, setEnableDrives: () => chain,
+          setMode: () => chain, setMimeTypes: () => chain, setOwnedByMe: () => chain,
+        };
+        return chain;
+      }
+      function builder() {
+        const chain = {
+          enableFeature: () => chain, setDeveloperKey: () => chain, setAppId: () => chain, setOAuthToken: () => chain,
+          setOrigin: () => chain, addView: () => chain,
+          setCallback: (next: typeof callback) => { callback = next; return chain; },
+          build: () => ({ setVisible: (visible: boolean) => {
+            document.documentElement.dataset.auditGooglePicker = String(visible);
+          } }),
+        };
+        return chain;
+      }
+      Object.defineProperty(window, "google", { configurable: true, value: { picker: {
+        DocsView: view, PickerBuilder: builder, ViewId: { DOCS: "docs" }, DocsViewMode: { GRID: "grid" },
+        Feature: { MULTISELECT_ENABLED: "multi", SUPPORT_DRIVES: "shared" },
+      } } });
+      Object.defineProperty(window, "waveosPickerAudit", { configurable: true, value: (message: PickerResult) => callback?.(message) });
+    });
+    const requests: Record<string, unknown>[] = [];
+    const assetId = "00000000-0000-4000-8000-000000000051";
+    const assetName = "Synthetic imported photograph";
+    await page.route(new URL("/api/external-media/google_drive", baseURL).href, async (route) => {
+      expect(route.request().postDataJSON()).toMatchObject({ workspaceId, action: "status" });
+      await route.fulfill({ json: { configured: true, connected: true, reconnectRequired: false,
+        accessMode: "selected_files", account: null } });
+    });
+    const provider = new URL("/api/external-media/google_drive/files", baseURL).href;
+    await page.route(provider, async (route) => {
+      const data = route.request().postDataJSON();
+      requests.push(data);
+      expect(data.workspaceId).toBe(workspaceId);
+      if (requests.length === 1) return route.fulfill({ status: 409, json: { error: "google_drive_reconnect_required" } });
+      if (data.action === "picker_token") return route.fulfill({ json: { accessToken: "fixture-auth-token",
+        appId: "fixture-app", clientId: "fixture-client", apiKey: "fixture-api-key" } });
+      expect(data.action).toBe("import");
+      return route.fulfill({ json: { imported: [{ id: assetId, name: assetName }] } });
+    });
+    await page.route(origin + "/rest/v1/media_assets**", (route) => route.fulfill({ json: [{
+      id: assetId, workspace_id: workspaceId, name: assetName, mime_type: "image/png", source_provider: "waveos",
+      source_web_url: "/waveos-icon-192.png", size_bytes: 100, archived_at: null,
+    }] }));
+    const path = "/create";
+    const action = recordWorkflow("overnight-drive-picker-" + device + "-" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    const add = page.getByRole("button", { name: "Add media", exact: true });
+    await add.click();
+    const picker = page.getByRole("dialog", { name: "Pick from library", exact: true });
+    const drive = picker.getByRole("button", { name: "Google Drive", exact: true });
+    await drive.click();
+    const open = picker.getByRole("button", { name: "Browse Google Drive", exact: true });
+    const retry = picker.getByRole("button", { name: "Try Google Drive again", exact: true });
+    const exit = page.getByRole("button", { name: "Exit Google Drive", exact: true });
+    await expect(open).toBeVisible({ timeout: 12_000 });
+    await action(open, "Surface only the mocked provider status and offer retry", () => open.click(), async () => {
+      await expect(picker.getByRole("alert")).toHaveText("Reconnect Google Drive, then try again.");
+      await expect(retry).toBeVisible();
+    }, "google_drive picker_token");
+    await action(retry, "Open the simulated picker after a safe retry", () => retry.click(), async () => {
+      await expect(exit).toBeVisible();
+      await expect(page.locator("html")).toHaveAttribute("data-audit-google-picker", "true");
+    }, "google_drive picker_token");
+    await action(exit, "Close the picker without importing or saving anything", () => exit.click(), async () => {
+      await expect(exit).toHaveCount(0);
+      await expect(picker.getByRole("status")).toHaveText("Google Drive closed. No files were added.");
+      expect(requests.every((request) => request.action === "picker_token")).toBe(true);
+    });
+    await open.click();
+    await expect(exit).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(exit).toHaveCount(0);
+    await open.click();
+    await expect(exit).toBeVisible();
+    const pickerResult = (docs: Array<Record<string, unknown>>) => page.evaluate((selected) => {
+      (window as Window & { waveosPickerAudit: (payload: { action: string; docs: Array<Record<string, unknown>> }) => void })
+        .waveosPickerAudit({ action: "picked", docs: selected });
+    }, docs);
+    await pickerResult([{ id: "fixture-checklist", name: "Unsupported.pdf", mimeType: "application/pdf" }]);
+    await expect(picker.getByRole("alert")).toHaveText("Choose an image or video file to add to this post.");
+    expect(requests.every((request) => request.action === "picker_token")).toBe(true);
+    await retry.click();
+    await expect(exit).toBeVisible();
+    await pickerResult([{ id: "fixture-google-photo", name: assetName, mimeType: "image/png", sizeBytes: 100 }]);
+    await expect(picker.getByRole("status")).toContainText("Confirm your selection to attach");
+    expect(requests.filter((request) => request.action === "import")).toEqual([expect.objectContaining({ workspaceId, files: [
+      expect.objectContaining({ id: "fixture-google-photo", name: assetName, mimeType: "image/png", sizeBytes: 100 }),
+    ] })]);
+    const use = picker.getByRole("button", { name: "Use 1 item", exact: true });
+    await action(use, "Attach only the chosen synthetic photo to the draft", () => use.click(), async () => {
+      await expect(picker).toHaveCount(0);
+      await expect(page.getByRole("img", { name: assetName, exact: true })).toBeVisible();
+    });
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Owner " + device + " scopes stored post history and confirms a synthetic lead only once", async ({ page, baseURL }, info) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const baseObservation: SocialMetricObservation = {
+      workspaceId, provider: "zernio", platform: "instagram", providerAccountId: "synthetic-history-ig",
+      providerPostId: "synthetic-history-reel", contentType: "reel", metricKey: "reach", value: 4321,
+      availability: "available", granularity: "lifetime", windowStart: "2026-09-20", windowEnd: "2026-12-08",
+      capturedAt: "2026-12-08T13:00:00Z", sourceReference: "Synthetic provider history", calculationVersion: "fixture",
+    };
+    const observations: SocialMetricObservation[] = [baseObservation, {
+      ...baseObservation, platform: "facebook", providerAccountId: "synthetic-history-fb", providerPostId: "synthetic-history-photo",
+      contentType: "post", value: 1234, windowStart: "2026-12-07",
+    }];
+    const calls: Record<string, unknown>[] = [];
+    const leadRequests: Record<string, unknown>[] = [];
+    const leadName = "Fictional Analytics Lead";
+    const leadEmail = "analytics-lead@example.invalid";
+    let confirmed = false;
+    await isolate(page, baseURL!, async (route) => {
+      const handler = Buffer.from(new URL(route.request().url()).pathname.slice("/_serverFn/".length), "base64url").toString("utf8");
+      if (handler.includes("getSocialPerformance_createServerFn_handler")) {
+        const { data } = fromJSON(route.request().postDataJSON());
+        expect(data).toMatchObject({ workspaceId, includePrevious: true, campaignPlanId: null });
+        calls.push(data);
+        const current = buildSocialPerformance({ observations, days: data.days, endDate: "2026-12-08",
+          filters: data, backfillRuns: [], leads: confirmed ? [{
+            workspaceId, dedupeKey: "fixture-analytics-lead", source: "manual", confirmedAt: "2026-12-08T14:00:00Z",
+          }] : [] });
+        await route.fulfill({ json: { result: { current, storageReady: true } } });
+        return true;
+      }
+      if (handler.includes("listSocialLeads_createServerFn_handler")) {
+        expect(fromJSON(route.request().postDataJSON()).data).toEqual({ workspaceId });
+        await route.fulfill({ json: { result: { storageReady: true, leads: confirmed ? [{
+          id: "synthetic-lead", source: "manual", platform: null, metadata: { name: leadName }, confirmed_at: "2026-12-08T14:00:00Z",
+        }] : [] } } });
+        return true;
+      }
+      if (!handler.includes("confirmSocialLead_createServerFn_handler")) return false;
+      const { data } = fromJSON(route.request().postDataJSON());
+      leadRequests.push(data);
+      const duplicate = confirmed;
+      confirmed = true;
+      await route.fulfill({ json: { result: { created: !duplicate, duplicate } } });
+      return true;
+    });
+    await useFixture(page, "owner", { controlAuditRecords: true });
+    await page.route(origin + "/rest/v1/social_connections**", (route) => route.fulfill({ json: [
+      { id: "fixture-ig", provider: "zernio", workspace_id: workspaceId, platform: "instagram",
+        display_name: "Fictional Instagram", provider_account_id: "synthetic-history-ig", status: "connected" },
+      { id: "fixture-fb", provider: "zernio", workspace_id: workspaceId, platform: "facebook",
+        display_name: "Fictional Facebook", provider_account_id: "synthetic-history-fb", status: "connected" },
+    ] }));
+    const action = recordWorkflow("overnight-analytics-range-" + device + "-" + info.project.name, "owner", device, "/analytics");
+    await page.goto("/analytics");
+    const expand = page.getByRole("button", { name: "View full analytics", exact: true });
+    await expand.click();
+    const panel = page.locator("#full-social-analytics");
+    const range = panel.getByRole("group", { name: "Time range" });
+    const copies = (count: number) => panel.getByText(new RegExp("Synthetic provider history.*" + count + " post copies"));
+    const noData = panel.getByText("No stored post history for this period yet.", { exact: true });
+    await expect(copies(1)).toBeVisible({ timeout: 12_000 });
+    for (const [name, days, count] of [["Day", 1, 0], ["Week", 7, 1], ["3 months", 90, 2],
+      ["6 months", 180, 2], ["12 months", 365, 2], ["Month", 30, 1], ["3 months", 90, 2]] as const) {
+      const button = range.getByRole("button", { name, exact: true });
+      await action(button, "Show the expected stored copies in the " + name + " window", () => button.click(), async () => {
+        await expect(button).toHaveAttribute("aria-pressed", "true");
+        await expect(count ? copies(count) : noData).toBeVisible();
+        expect(calls).toContainEqual(expect.objectContaining({ days, platform: null, accountId: null, contentType: null }));
+      }, "getSocialPerformance");
+    }
+    const filter = async (label: string, option: string, expected: Record<string, unknown>, count: number) => {
+      const trigger = panel.getByRole("combobox", { name: new RegExp("^" + label + "(?: |$)") });
+      const choice = page.getByRole("option", { name: option, exact: true });
+      await action(trigger, "Open stored history filter " + label, () => trigger.click(), () => expect(choice).toBeVisible());
+      await action(choice, "Apply " + option + " to stored post history", () => choice.click(), async () => {
+        await expect(trigger).toContainText(option);
+        await expect(count ? copies(count) : noData).toBeVisible();
+        expect(calls).toContainEqual(expect.objectContaining({ days: 90, ...expected }));
+      }, "getSocialPerformance");
+    };
+    await filter("Connected account", "Instagram · Fictional Instagram", { accountId: "synthetic-history-ig", platform: "instagram" }, 1);
+    await filter("Content type", "Posts", { accountId: "synthetic-history-ig", contentType: "post" }, 0);
+    await filter("Content type", "Reels", { accountId: "synthetic-history-ig", contentType: "reel" }, 1);
+    await filter("Platform", "Facebook", { platform: "facebook", accountId: null, contentType: "reel" }, 0);
+    await filter("Content type", "All content", { platform: "facebook", contentType: null }, 1);
+    await filter("Platform", "All platforms", { platform: null, accountId: null, contentType: null }, 2);
+    const health = panel.locator("summary").filter({ hasText: "History & sync health" });
+    await action(health, "Open the sync health disclosure for this workspace", () => health.click(), () =>
+      expect(panel.getByText("No history has been loaded yet.", { exact: true })).toBeVisible());
+    const leads = panel.locator("summary").filter({ hasText: "Confirmed leads" });
+    const name = panel.getByRole("textbox", { name: "Lead name", exact: true });
+    const email = panel.getByRole("textbox", { name: "Lead email", exact: true });
+    const phone = panel.getByRole("textbox", { name: "Lead phone", exact: true });
+    const submit = panel.getByRole("button", { name: "Confirm lead", exact: true });
+    await action(leads, "Show where authorized managers can add one confirmed lead", () => leads.click(), () => expect(submit).toBeDisabled());
+    await action(name, "Retain the fictional name", () => name.fill(leadName), () => expect(name).toHaveValue(leadName));
+    await action(email, "Retain the fictional email and enable confirmation", () => email.fill(leadEmail), () => expect(submit).toBeEnabled());
+    await action(phone, "Retain the fictional phone", () => phone.fill("212-555-0108"), () => expect(phone).toHaveValue("212-555-0108"));
+    await action(submit, "Reconcile one confirmed lead into the period and clear the form", () => submit.click(), async () => {
+      await expect(leads).toContainText("1 in this period");
+      await expect(panel.getByText(leadName, { exact: true })).toHaveCount(1);
+      await expect(submit).toBeDisabled();
+      expect(leadRequests[0]).toEqual({ workspaceId, name: leadName, email: leadEmail, phone: "212-555-0108" });
+    }, "confirmSocialLead");
+    await email.fill(leadEmail);
+    await action(submit, "Count a repeated synthetic lead exactly once", () => submit.click(), async () => {
+      await expect(page.getByText("This person was already confirmed — counted once.")).toBeVisible();
+      await expect(leads).toContainText("1 in this period");
+      expect(leadRequests).toHaveLength(2);
+    }, "confirmSocialLead");
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Inactive subscriber " + device + " redeems a synthetic access code without Stripe", async ({ page, baseURL }, info) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    const validCode = "WAVE-FIXTURE-ONLY";
+    let granted = false;
+    const attempts: Record<string, unknown>[] = [];
+    const paymentCalls: string[] = [];
+    await isolate(page, baseURL!, async (route) => {
+      const handler = Buffer.from(new URL(route.request().url()).pathname.slice("/_serverFn/".length), "base64url").toString("utf8");
+      if (/createSocialSubscriptionCheckout|createSocialBillingPortal/.test(handler)) paymentCalls.push(handler);
+      if (handler.includes("getSocialSubscription_createServerFn_handler")) {
+        await route.fulfill({ json: { result: {
+          subscription: granted ? { plan: "full", status: "active", account_limit: 6, stripe_customer_id: null,
+            entitlement_source: "complimentary_code", internal_test_access: false, complimentary_access_ends_at: "2028-12-31T12:00:00Z" } : null,
+          plans: { full: { name: "Current" } }, connectedAccounts: 0, invoices: [],
+          complimentaryGrant: granted ? { granted_at: "2026-12-08T14:00:00Z", access_ends_at: "2028-12-31T12:00:00Z" } : null,
+        } } });
+        return true;
+      }
+      if (!handler.includes("redeemComplimentaryAccessCode_createServerFn_handler")) return false;
+      const { data } = fromJSON(route.request().postDataJSON());
+      attempts.push(data);
+      expect(data.workspaceId).toBe(workspaceId);
+      if (data.code !== validCode) {
+        await route.fulfill({ status: 422, body: "Synthetic code unavailable" });
+        return true;
+      }
+      granted = true;
+      await route.fulfill({ json: { result: { plan: "full" } } });
+      return true;
+    });
+    await useFixture(page, "inactive", { controlAuditRecords: true });
+    const path = "/settings";
+    const action = recordWorkflow("overnight-complimentary-redemption-" + device + "-" + info.project.name, "inactive", device, path);
+    await page.goto(path);
+    const billing = page.locator("section").filter({ has: page.getByRole("heading", { name: "Plan and billing", exact: true }) });
+    const code = billing.getByRole("textbox", { name: "Complimentary access code", exact: true });
+    const apply = billing.getByRole("button", { name: "Apply code", exact: true });
+    const grant = billing.getByText("Complimentary WaveOS access", { exact: true });
+    await expect(apply).toBeDisabled();
+    await code.fill("    ");
+    await expect(apply).toBeDisabled();
+    await action(code, "Normalize the fictional access code locally", () => code.fill("wave-invalid"), () => expect(code).toHaveValue("WAVE-INVALID"));
+    await action(apply, "Preserve the form after an isolated rejection", () => apply.click(), async () => {
+      await expect.poll(() => attempts.length).toBe(1);
+      await expect(apply).toBeEnabled();
+      await expect(code).toHaveValue("WAVE-INVALID");
+      await expect(grant).toHaveCount(0);
+    }, "redeemComplimentaryAccessCode");
+    await code.fill(validCode);
+    await action(apply, "Apply the isolated access grant with no checkout", () => apply.click(), async () => {
+      await expect(grant).toBeVisible();
+      await expect(billing.getByText(/No Stripe subscription, payment method, or trial is attached/)).toBeVisible();
+      await expect(code).toHaveCount(0);
+      expect(paymentCalls).toHaveLength(0);
+      expect(attempts).toEqual([{ workspaceId, code: "WAVE-INVALID" }, { workspaceId, code: validCode }]);
+    }, "redeemComplimentaryAccessCode");
+    await page.reload();
+    await expect(grant).toBeVisible();
+    await expect(apply).toHaveCount(0);
+    expect(paymentCalls).toHaveLength(0);
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Media Manager " + device + " replaces one Creative Studio image and resumes the same canvas", async ({ page, baseURL }, info) => {
+    test.setTimeout(65_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1440, height: 852 });
+    await isolate(page, baseURL!);
+    await useFixture(page, "staff-media", { controlAuditRecords: true });
+    const designId = "fixture-media-slots";
+    const title = "Synthetic layers for replacement";
+    const image = { type: "image", sourceType: "media", assetId: null, templateUrl: "/src/assets/templates/filmmaker.jpg",
+      width: 720, height: 600, x: .5, y: .5, opacity: 1, rotation: 0 };
+    const background = { ...image, id: "fixture-slot-one", name: "Audit Background", mediaRole: "background" };
+    const detail = { ...image, id: "fixture-slot-two", name: "Audit Accent Photo", mediaRole: "secondary", x: .26, y: .24 };
+    let design = { id: designId, workspace_id: workspaceId, name: title, format: "square",
+      document: { version: 1, format: "square", background: "#111111", elements: [background, detail] },
+      updated_at: "2026-12-08T12:00:00Z" };
+    let saves = 0;
+    const designs = "/rest/v1/creative_designs";
+    await page.route(origin + designs + "**", async (route) => {
+      const request = route.request();
+      if (request.method() === "GET") return route.fulfill({ json: [design] });
+      expect(request.method()).toBe("PATCH");
+      const filters = new URL(request.url()).searchParams;
+      expect(filters.get("workspace_id")).toBe("eq." + workspaceId);
+      expect(filters.get("id")).toBe("eq." + designId);
+      design = { ...design, ...request.postDataJSON() };
+      saves += 1;
+      return route.fulfill({ json: { id: designId } });
+    });
+    const path = "/creative-studio";
+    const action = recordWorkflow("overnight-studio-media-slots-" + device + "-" + info.project.name, "staff-media", device, path);
+    await page.goto(path);
+    await expect(page.getByRole("heading", { name: "Creative Studio", exact: true }).filter({ visible: true })).toBeVisible();
+    const button = (name: string) => page.getByRole("button", { name, exact: true }).filter({ visible: true });
+    const open = async () => {
+      if (device === "phone") await button("Graphic Design").click();
+      await page.getByRole("button", { name: new RegExp(title + " Square") }).filter({ visible: true }).click();
+      await expect(page.locator(`canvas[aria-label="${title} design preview"]`)).toBeVisible();
+    };
+    await open();
+    const media = button("Media");
+    const replaceBackground = button("Replace Background");
+    const replaceDetail = button("Replace Audit Accent Photo");
+    const replacementHeading = page.getByRole("heading", { name: "Replace image", exact: true }).filter({ visible: true });
+    if (device === "phone") {
+      await action(media, "Open the media tools for a design with two editable slots", () => media.click(), () => expect(replaceBackground).toBeVisible());
+    }
+    await action(replaceBackground, "Select the background slot without changing the document", () => replaceBackground.click(), () =>
+      expect(replacementHeading).toBeVisible());
+    const cancel = button("Cancel replacement");
+    await action(cancel, "Cancel slot replacement and keep both original layers", () => cancel.click(), async () => {
+      await expect(replacementHeading).toHaveCount(0);
+      expect(saves).toBe(0);
+    });
+    await action(replaceDetail, "Target the secondary image before choosing a replacement", () => replaceDetail.click(), () =>
+      expect(replacementHeading).toBeVisible());
+    const summary = page.locator("summary").filter({ hasText: "Sample photography" }).filter({ visible: true });
+    const sample = button("Replace with sample photo 2");
+    await action(summary, "Reveal sample photography only in the replacement flow", () => summary.click(), () => expect(sample).toBeVisible());
+    const sampleUrl = await sample.locator("img").getAttribute("src");
+    expect(sampleUrl).toBeTruthy();
+    await action(sample, "Replace the selected secondary image and leave replacement mode", () => sample.click(), async () => {
+      await expect(replacementHeading).toHaveCount(0);
+      await expect(page.locator(`canvas[aria-label="${title} design preview"]`)).toBeVisible();
+    });
+    if (device === "phone") {
+      await media.click();
+      const edit = button("Edit Audit Accent Photo");
+      await action(edit, "Open crop tools for the secondary image only", () => edit.click(), () =>
+        expect(page.getByRole("dialog", { name: "Crop", exact: true })).toBeVisible());
+      await page.getByRole("dialog", { name: "Crop", exact: true }).getByRole("button", { name: "Close", exact: true }).click();
+      const exit = button("Leave focused editor");
+      await action(exit, "Leave the focused editor without discarding the working design", () => exit.click(), () =>
+        expect(button("Continue editing")).toBeVisible());
+      const resume = button("Continue editing");
+      await action(resume, "Resume work on the same canvas", () => resume.click(), () => expect(exit).toBeVisible());
+      await button("Done").click();
+    }
+    const save = button(device === "phone" ? "Save editable design" : "Save design");
+    await action(save, "Persist exactly one replacement while preserving the other layer", () => save.click(), async () => {
+      await expect(page.getByText("Design saved.", { exact: true })).toBeVisible();
+      expect(saves).toBe(1);
+      expect(design.document.elements).toEqual([
+        expect.objectContaining({ id: background.id, templateUrl: background.templateUrl, mediaRole: "background" }),
+        expect.objectContaining({ id: detail.id, templateUrl: sampleUrl, mediaRole: "secondary", x: detail.x, y: detail.y }),
+      ]);
+    }, designs);
+    await page.reload();
+    await open();
+  });
+}
+
+for (const device of ["desktop", "phone"] as const) {
+  test("Ripple subscriber " + device + " follows Social Media into Create Post and compares scheduling plans", async ({ page, baseURL }, info) => {
+    test.setTimeout(48_000);
+    await page.setViewportSize({ width: device === "phone" ? 393 : 1380, height: 852 });
+    let accessChecked = false;
+    const billingRequests: string[] = [];
+    await isolate(page, baseURL!, async (route) => {
+      const handler = Buffer.from(new URL(route.request().url()).pathname.slice("/_serverFn/".length), "base64url").toString("utf8");
+      if (/Checkout|BillingPortal|publishImmediate/.test(handler)) billingRequests.push(handler);
+      if (handler.includes("getContentReviewAccess_createServerFn_handler")) {
+        accessChecked = true;
+        await route.fulfill({ json: { result: { canManage: false } } });
+        return true;
+      }
+      if (handler.includes("getSocialSubscription_createServerFn_handler")) {
+        await route.fulfill({ json: { result: { subscription: { plan: "standard", status: "active", account_limit: 3,
+          entitlement_source: "stripe", stripe_customer_id: "synthetic-ripple", internal_test_access: false },
+          plans: { standard: { name: "Ripple" } }, connectedAccounts: 1, invoices: [] } } });
+        return true;
+      }
+      return false;
+    });
+    await useFixture(page, "subscriber-ripple", { controlAuditRecords: true });
+    await page.goto("/social");
+    const socialAction = recordWorkflow("overnight-social-create-" + device + "-" + info.project.name, "subscriber-ripple", device, "/social");
+    const newPost = page.getByRole("link", { name: device === "phone" ? "Create Post" : "New post", exact: true }).filter({ visible: true });
+    const caption = page.getByRole("textbox", { name: "Caption", exact: true });
+    await socialAction(newPost, "Open the exact enabled post editor for the Ripple tier", () => newPost.click(), async () => {
+      await expect(page).toHaveURL(/\/create$/);
+      await expect(caption).toBeEditable();
+      await expect(page.locator("#post-publish-time")).toBeDisabled();
+      await expect.poll(() => accessChecked).toBe(true);
+      await expect(page.getByRole("region", { name: "Admin review", exact: true })).toHaveCount(0);
+    }, "getContentReviewAccess");
+    const editorAction = recordWorkflow("overnight-create-tier-" + device + "-" + info.project.name, "subscriber-ripple", device, "/create");
+    const compare = page.getByRole("link", { name: "Compare WaveOS plans", exact: true }).filter({ visible: true });
+    await editorAction(compare, "Open the actual plan and billing screen without starting a purchase", () => compare.click(), async () => {
+      await expect(page).toHaveURL(/\/settings$/);
+      await expect(page.getByRole("heading", { name: "Plan and billing", exact: true })).toBeVisible();
+      expect(billingRequests).toHaveLength(0);
     });
   });
 }
