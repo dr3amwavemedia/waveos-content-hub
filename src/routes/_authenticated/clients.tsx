@@ -1901,7 +1901,7 @@ function ClientInfoTab({
     const contact =
       account.crm_contacts?.find((item) => item.is_primary) ?? account.crm_contacts?.[0];
     setForm({
-      name: account.business_name,
+      name: workspace.name,
       industry: account.industry ?? workspace.industry ?? "",
       timezone: workspace.timezone,
       email: account.email ?? "",
@@ -1937,12 +1937,15 @@ function ClientInfoTab({
     mutationFn: async () => {
       const name = form.name.trim();
       if (!name) throw new Error("Client name is required.");
+      const renamed = name !== workspace.name.trim();
 
-      const { error: nameError } = await db.rpc("admin_update_workspace_name", {
-        _workspace_id: workspace.id,
-        _name: name,
-      });
-      if (nameError) throw nameError;
+      if (renamed) {
+        const { error: nameError } = await db.rpc("admin_update_workspace_name", {
+          _workspace_id: workspace.id,
+          _name: name,
+        });
+        if (nameError) throw nameError;
+      }
 
       const { error: workspaceError } = await supabase
         .from("workspaces")
@@ -1959,7 +1962,7 @@ function ClientInfoTab({
       const { error: crmError } = await db
         .from("crm_accounts")
         .update({
-          business_name: name,
+          ...(renamed ? { business_name: name } : {}),
           industry: form.industry.trim() || null,
           email: form.email.trim() || null,
           phone: form.phone.trim() || null,

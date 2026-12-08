@@ -223,15 +223,14 @@ for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
       expect(saved).toMatchObject({ status: "draft", project_name: "Fixture production board" });
       await expect(page.getByRole("button", { name: "Share", exact: true }).first()).toBeDisabled();
     }, resource);
-    await page.reload();
-    await expect(title.nth(1)).toHaveValue("Fixture close-up");
     await page.getByRole("link", { name: /All storyboards/ }).click();
     const drafts = page.getByRole("button", { name: "Drafts (1)", exact: true });
     const editBoard = page.getByRole("link", { name: "Edit board", exact: true });
     await library(drafts, "Filter the storyboard library to drafts", () => drafts.click(), () => expect(editBoard).toBeVisible());
     await library(editBoard, "Reopen the saved draft from the library", () => editBoard.click(), () =>
       expect(title.nth(1)).toHaveValue("Fixture close-up"));
-    await page.goto(path);
+    await page.getByRole("link", { name: /All storyboards/ }).click();
+    await openNew.click();
     await expect(projectName).toHaveValue("Untitled production");
     await expect(title).toHaveCount(1);
   });
@@ -254,6 +253,8 @@ for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
     await action(phone, "Change the linked phone number", () => phone.fill(syntheticPhone), () => expect(phone).toHaveValue(syntheticPhone));
     const contact = client.getByLabel("First name", { exact: true });
     await contact.fill("Updated sample");
+    const name = client.getByLabel("Client / business name", { exact: true });
+    await expect(name).toHaveValue("Fixture client");
     const save = client.getByRole("button", { name: "Save client info", exact: true });
     await action(save, "Save the workspace, linked CRM and primary contact", () => save.click(), () =>
       expect(page.getByText("Client information updated.", { exact: true })).toBeVisible(), "/rest/v1/crm_accounts");
@@ -261,6 +262,11 @@ for (const [device, width] of [["desktop", 1380], ["phone", 393]] as const) {
     await expect(profileIndustry).toHaveValue("Fixture production");
     await expect(phone).toHaveValue(syntheticPhone);
     await expect(contact).toHaveValue("Updated sample");
+    await expect(name).toHaveValue("Fixture client");
+    await name.fill("Fixture client renamed on purpose");
+    await action(save, "Apply an explicit client rename", () => save.click(), () =>
+      expect(page.getByRole("dialog", { name: "Fixture client renamed on purpose", exact: true })).toBeVisible(),
+    "/rest/v1/rpc/admin_update_workspace_name");
     const deliveries = client.getByRole("button", { name: "Deliverables", exact: true });
     const delivery = client.getByRole("listitem").filter({ hasText: "Sample approved media" });
     await action(deliveries, "Open the client's deliveries", () => deliveries.click(), () => expect(delivery).toBeVisible());
