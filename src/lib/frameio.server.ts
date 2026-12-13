@@ -91,11 +91,10 @@ type FrameioPage<T> = {
   total_count?: number;
 };
 
-async function frameioGet<T>(path: string, experimental = false) {
+async function frameioGet<T>(path: string) {
   const response = await fetch(`https://api.frame.io${path}`, {
     headers: {
       Authorization: `Bearer ${await frameioAccessToken()}`,
-      ...(experimental ? { "api-version": "experimental" } : {}),
     },
   });
   const result = (await response.json()) as T;
@@ -116,7 +115,7 @@ function frameioPagePath(path: string, stickyQuery: Record<string, string>) {
 
 async function frameioPages<T>(
   path: string,
-  options: { experimental?: boolean; stickyQuery?: Record<string, string> } = {},
+  options: { stickyQuery?: Record<string, string> } = {},
 ) {
   const items: T[] = [];
   const stickyQuery = options.stickyQuery ?? {};
@@ -127,10 +126,7 @@ async function frameioPages<T>(
     const requestPath = frameioPagePath(next, stickyQuery);
     if (seen.has(requestPath)) throw new Error("frameio_pagination_loop");
     seen.add(requestPath);
-    const result: FrameioPage<T> = await frameioGet<FrameioPage<T>>(
-      requestPath,
-      options.experimental,
-    );
+    const result: FrameioPage<T> = await frameioGet<FrameioPage<T>>(requestPath);
     items.push(...(Array.isArray(result.data) ? result.data : []));
     next = typeof result.links?.next === "string" ? result.links.next : null;
   }
@@ -217,7 +213,7 @@ function frameioEntryFile(entry: Record<string, unknown>, folderPath: string[]):
 export async function listFrameioShareFiles(accountId: string, shareId: string) {
   const rootEntries = await frameioPages<Record<string, unknown>>(
     `/v4/accounts/${encodeURIComponent(accountId)}/shares/${encodeURIComponent(shareId)}/assets`,
-    { experimental: true, stickyQuery: FRAMEIO_LIST_QUERY },
+    { stickyQuery: FRAMEIO_LIST_QUERY },
   );
   const files = new Map<string, FrameioFile>();
   const containers: Array<{ type: "folder" | "version_stack"; id: string; path: string[] }> = [];
@@ -253,11 +249,7 @@ export async function listFrameioShareFiles(accountId: string, shareId: string) 
     const segment = container.type === "folder" ? "folders" : "version_stacks";
     const children = await frameioPages<Record<string, unknown>>(
       `/v4/accounts/${encodeURIComponent(accountId)}/${segment}/${encodeURIComponent(container.id)}/children`,
-      {
-        // Version-stack children moved to the stable V4 API in September 2025.
-        experimental: container.type === "folder",
-        stickyQuery: FRAMEIO_LIST_QUERY,
-      },
+      { stickyQuery: FRAMEIO_LIST_QUERY },
     );
     collect(children, container.path);
   }
@@ -279,7 +271,6 @@ function frameioDurationSeconds(value: unknown) {
 export async function frameioFileOriginalUrl(accountId: string, fileId: string) {
   const result = await frameioGet<{ data?: Record<string, unknown> }>(
     `/v4/accounts/${encodeURIComponent(accountId)}/files/${encodeURIComponent(fileId)}?include=media_links.original`,
-    true,
   );
   const data = result.data ?? {};
   const links = (data.media_links ?? {}) as Record<string, Record<string, unknown> | undefined>;
@@ -295,7 +286,6 @@ export async function frameioFileOriginalUrl(accountId: string, fileId: string) 
 export async function frameioFileThumbnailUrl(accountId: string, fileId: string) {
   const result = await frameioGet<{ data?: Record<string, unknown> }>(
     `/v4/accounts/${encodeURIComponent(accountId)}/files/${encodeURIComponent(fileId)}?include=media_links.thumbnail`,
-    true,
   );
   return frameioThumbnailLink((result.data ?? {}).media_links);
 }
