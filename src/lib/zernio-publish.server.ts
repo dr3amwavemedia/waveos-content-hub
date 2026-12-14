@@ -390,7 +390,7 @@ export async function publishContentItemWithZernio(
               ...requestBody,
               waveosFingerprint: fingerprints[index],
               waveosTarget: targetSummary,
-            } as unknown as NonNullable<Json>,
+            } as unknown as Json,
             attempted_at: new Date().toISOString(),
             error_code: null,
             error_message: null,
@@ -427,7 +427,7 @@ export async function publishContentItemWithZernio(
             status: result.status,
             provider: "zernio",
             provider_post_id: result.postId,
-            response_snapshot: response as unknown as NonNullable<Json>,
+            response_snapshot: response as unknown as Json,
             post_url: result.postUrl,
             error_code: result.errorCode,
             error_message: result.errorMessage,
@@ -448,7 +448,7 @@ export async function publishContentItemWithZernio(
             status: "failed",
             error_code: providerError.code,
             error_message: providerError.message,
-            response_snapshot: providerError.details as NonNullable<Json>,
+            response_snapshot: providerError.details as Json,
             completed_at: new Date().toISOString(),
           })
           .eq("id", attempt.id)
@@ -538,7 +538,7 @@ export async function refreshZernioPublishAttempt(attemptId: string) {
     .from("publish_attempts")
     .update({
       status: result.status,
-      response_snapshot: response as unknown as NonNullable<Json>,
+      response_snapshot: response as unknown as Json,
       post_url: result.postUrl,
       error_code: result.errorCode,
       error_message: result.errorMessage,
@@ -722,7 +722,7 @@ async function holdScheduledDuplicate(
         request_snapshot: {
           ...prepared.requestBody,
           waveosFingerprint: fingerprints[index],
-        } as unknown as NonNullable<Json>,
+        } as unknown as Json,
         attempted_at: now,
         completed_at: now,
         error_code: DUPLICATE_GUARD_ERROR_CODE,
@@ -820,7 +820,7 @@ export async function unpublishZernioPublishAttempt(input: {
       .update({
         unpublished_at: unpublishedAt,
         unpublished_by: input.actorUserId,
-        unpublish_response: response as unknown as NonNullable<Json>,
+        unpublish_response: response as unknown as Json,
         unpublish_error: null,
       })
       .eq("id", attempt.id)
