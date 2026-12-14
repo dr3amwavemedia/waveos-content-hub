@@ -113,7 +113,7 @@ export const saveContentReview = createServerFn({ method: "POST" })
             variant.caption,
             patch?.caption,
           ),
-          ...(patch?.platform_options ? { platform_options: patch.platform_options as NonNullable<Json> } : {}),
+          ...(patch?.platform_options ? { platform_options: patch.platform_options as Json } : {}),
         })
         .eq("id", variant.id)
         .eq("content_item_id", item.id)
