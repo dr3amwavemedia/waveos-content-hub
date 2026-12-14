@@ -133,8 +133,8 @@ export function parseVisionDeckContent(value: Json): VisionDeckContent {
   return value as unknown as VisionDeckContent;
 }
 
-export function serializeVisionDeckContent(value: VisionDeckContent): NonNullable<Json> {
-  return value as unknown as NonNullable<Json>;
+export function serializeVisionDeckContent(value: VisionDeckContent): Json {
+  return value as unknown as Json;
 }
 
 export function newVisionId(prefix: string): string {
