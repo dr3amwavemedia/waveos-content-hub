@@ -130,9 +130,43 @@ export const createInvoiceCheckout = createServerFn({ method: "POST" })
           { method: "GET" },
         );
         if (previous.status === "complete" || previous.payment_status === "paid") {
-          throw new Error(
-            "A payment is already processing. Refresh the invoice before trying again.",
-          );
+          const paymentId = String(previous.payment_intent ?? previous.id ?? "");
+          const declaredPayment = Number(previous.metadata?.payment_amount_cents ?? NaN);
+          const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+          const { data: recordedPayment, error: ledgerError } = await supabaseAdmin
+            .from("payment_ledger")
+            .select("invoice_id,status,amount_cents")
+            .eq("source", "stripe")
+            .eq("external_id", paymentId)
+            .maybeSingle();
+          if (ledgerError) throw ledgerError;
+
+          // A completed session can legitimately remain on a partially paid
+          // invoice after its payment has already been posted. In that case it
+          // is historical evidence, not an in-flight payment, so allow Stripe
+          // to create the checkout for the remaining balance.
+          const recordedForThisInvoice =
+            recordedPayment?.invoice_id === invoice.id && recordedPayment.status === "posted";
+          const recordedAmount = Number(recordedPayment?.amount_cents ?? declaredPayment);
+          const invoiceIncludesRecordedPayment =
+            Number.isSafeInteger(recordedAmount) && recordedAmount > 0 && paid >= recordedAmount;
+          if (!recordedForThisInvoice || !invoiceIncludesRecordedPayment) {
+            // Only reconcile a paid session automatically when this invoice
+            // has not recorded any payment yet. A nonzero balance without a
+            // matching ledger row is ambiguous and must never be double-counted.
+            if (paid > 0) {
+              throw new Error(
+                "A completed payment needs review before another checkout can open. Contact support.",
+              );
+            }
+            const result = await applyStripeCheckoutPayment(invoice, previous);
+            if (result.kind !== "applied" && result.kind !== "duplicate") {
+              throw new Error(
+                "A completed payment needs review before another checkout can open. Contact support.",
+              );
+            }
+            throw new Error("Payment recorded. Refresh the invoice to see the updated balance.");
+          }
         }
         if (previous.status === "open") {
           await stripeRequest(`/checkout/sessions/${encodeURIComponent(previous.id)}/expire`);
