@@ -365,13 +365,30 @@ export function useSocialConnections(workspaceId: string | null) {
   });
 }
 
-export function useNotifications() {
+export type NotificationScope = {
+  userId: string | null;
+  workspaceId: string | null;
+  includePersonal: boolean;
+};
+
+export function notificationQueryKey({ userId, workspaceId, includePersonal }: NotificationScope) {
+  return ["notifications", userId, workspaceId, includePersonal] as const;
+}
+
+export function useNotifications(scope: NotificationScope) {
+  const { userId, workspaceId, includePersonal } = scope;
   return useQuery({
-    queryKey: ["notifications"],
+    queryKey: notificationQueryKey(scope),
+    enabled: Boolean(userId && workspaceId),
     queryFn: async () => {
-      const { data, error } = await supabase
+      if (!userId || !workspaceId) return [];
+      const query = supabase
         .from("notifications")
         .select("*")
+        .eq("user_id", userId);
+      const { data, error } = await (includePersonal
+        ? query.or(`workspace_id.eq.${workspaceId},workspace_id.is.null`)
+        : query.eq("workspace_id", workspaceId))
         .order("created_at", { ascending: false })
         .limit(30);
       if (error) throw error;
@@ -381,16 +398,21 @@ export function useNotifications() {
   });
 }
 
-export function useMarkNotificationRead() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase
-        .from("notifications")
-        .update({ read_at: new Date().toISOString() })
-        .eq("id", id);
-      if (error) throw error;
-    },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["notifications"] }),
-  });
+export async function markNotificationsRead(
+  { userId, workspaceId, includePersonal }: NotificationScope,
+  notificationId?: string,
+) {
+  if (!userId || !workspaceId) throw new Error("Choose a workspace first.");
+  const { data: auth, error: authError } = await supabase.auth.getUser();
+  if (authError || auth.user?.id !== userId) throw new Error("Please sign in again.");
+  const query = supabase
+    .from("notifications")
+    .update({ read_at: new Date().toISOString() })
+    .eq("user_id", auth.user.id)
+    .is("read_at", null);
+  if (includePersonal) query.or(`workspace_id.eq.${workspaceId},workspace_id.is.null`);
+  else query.eq("workspace_id", workspaceId);
+  if (notificationId) query.eq("id", notificationId);
+  const { error } = await query;
+  if (error) throw error;
 }

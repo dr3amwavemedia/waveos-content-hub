@@ -88,7 +88,7 @@ test("release links allow HTTPS only", () => {
 });
 
 test("dashboard, notifications, and mobile shell preserve truthful and scoped behavior", async () => {
-  const [home, dashboard, notifications, releases, root, calendar, landing] = await Promise.all([
+  const [home, dashboard, notifications, releases, root, calendar, landing, notificationActions] = await Promise.all([
     readFile(new URL("../../src/routes/_authenticated/home.tsx", import.meta.url), "utf8"),
     readFile(
       new URL("../../src/components/app/ocean-intelligence-dashboard.tsx", import.meta.url),
@@ -99,6 +99,7 @@ test("dashboard, notifications, and mobile shell preserve truthful and scoped be
     readFile(new URL("../../src/routes/__root.tsx", import.meta.url), "utf8"),
     readFile(new URL("../../src/routes/_authenticated/calendar.tsx", import.meta.url), "utf8"),
     readFile(new URL("../../src/routes/index.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../../src/hooks/use-content.ts", import.meta.url), "utf8"),
   ]);
 
   assert.match(home, /<OceanIntelligenceDashboard \/>/);
@@ -107,8 +108,9 @@ test("dashboard, notifications, and mobile shell preserve truthful and scoped be
   assert.match(dashboard, /can\("can_use_campaign_manager"\)/);
   assert.match(dashboard, /No privileged status was requested/);
 
-  assert.match(notifications, /\.eq\("user_id", auth\.user\.id\)/);
-  assert.match(notifications, /\.is\("read_at", null\)/);
+  assert.match(notifications, /const queryKey = notificationQueryKey\(scope\)/);
+  assert.match(notifications, /mutationFn: \(\) => markNotificationsRead\(scope\)/);
+  assert.match(notificationActions, /\.eq\("user_id", auth\.user\.id\)\s*\.is\("read_at", null\)/);
   assert.doesNotMatch(notifications, /\.delete\(\)/);
 
   assert.match(releases, /\.lte\("published_at", new Date\(\)\.toISOString\(\)\)/);

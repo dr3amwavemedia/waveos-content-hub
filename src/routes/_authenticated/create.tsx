@@ -1,5 +1,11 @@
 import { RequireFeature } from "@/components/app/require-feature";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { DriveAuthorizedBrowser } from "@/components/media/drive-authorized-browser";
 import {
   studioPostKey,
@@ -23,6 +29,7 @@ import {
   CalendarClock,
   Camera,
   Check,
+  ChevronDown,
   ChevronRight,
   ExternalLink,
   Cloud,
@@ -32,6 +39,7 @@ import {
   FolderOpen,
   ImagePlus,
   Loader2,
+  MoreHorizontal,
   Plus,
   Send,
   Sparkles,
@@ -1008,13 +1016,16 @@ function CreatePost() {
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <button
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
             onClick={() => navigate({ to: "/content" })}
-            className="rounded-lg border border-border bg-elevated p-2 text-muted-foreground hover:text-foreground"
-            aria-label="Back"
+            className="size-11 shrink-0 rounded-xl text-muted-foreground"
+            aria-label="Back to Media Library"
           >
             <ArrowLeft className="h-4 w-4" />
-          </button>
+          </Button>
           <div>
             <h1 className="text-xl font-semibold text-foreground">
               {savedId ? "Edit post" : "Create post"}
@@ -1037,32 +1048,28 @@ function CreatePost() {
                 </Button>
               </div>
             )}
-            <p className="text-xs uppercase tracking-widest text-muted-foreground">
-              {activeWorkspace.name} · Status: {status.replace("_", " ")}
+            <p className="text-sm text-muted-foreground">
+              {activeWorkspace.name} ·{" "}
+              <span className="capitalize">{status.replaceAll("_", " ")}</span>
             </p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
+          <Button
             type="button"
+            variant="ghost"
             disabled={create.isPending || update.isPending || publishing !== null}
             onClick={handleStartNew}
-            className="inline-flex items-center gap-2 rounded-full border border-primary/40 bg-primary/10 px-4 py-2 text-sm font-semibold text-primary hover:bg-primary/20 disabled:opacity-50"
+            className="h-11 rounded-xl px-3"
           >
             <Plus className="h-4 w-4" /> New post
-          </button>
-          {savedId && (
-            <button
-              onClick={handleDelete}
-              className="inline-flex items-center gap-2 rounded-full border border-border px-3 py-2 text-sm text-muted-foreground hover:text-destructive"
-            >
-              <Trash2 className="h-4 w-4" /> Delete
-            </button>
-          )}
-          <button
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
             disabled={locked || create.isPending || update.isPending || publishing !== null}
             onClick={handleSaveDraft}
-            className="hidden items-center gap-2 rounded-full border border-border bg-elevated px-4 py-2 text-sm font-medium text-foreground hover:bg-surface-2 disabled:opacity-50 lg:inline-flex"
+            className="hidden h-11 rounded-xl lg:inline-flex"
           >
             {(create.isPending || update.isPending) && publishing === null ? (
               <Loader2 className="h-4 w-4 animate-spin" />
@@ -1070,9 +1077,32 @@ function CreatePost() {
               <FileText className="h-4 w-4" />
             )}
             {isReview ? "Save changes" : "Save draft"}
-          </button>
+          </Button>
+          {savedId && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-11 rounded-xl"
+                  aria-label="More post actions"
+                >
+                  <MoreHorizontal />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  onSelect={() => void handleDelete()}
+                  className="min-h-11 text-destructive focus:text-destructive"
+                >
+                  <Trash2 /> Delete post
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
 
-          <span className="min-w-[90px] text-xs text-muted-foreground" aria-live="polite">
+          <span className="text-xs text-muted-foreground" aria-live="polite">
             {saveStatus === "saving" && "Saving…"}
             {saveStatus === "saved" && <span className="text-primary">Saved</span>}
             {saveStatus === "error" && <span className="text-destructive">Save failed</span>}
@@ -1156,10 +1186,11 @@ function CreatePost() {
             </div>
           )}
           <div className="order-2 space-y-3 border-b border-border pb-5">
-            <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            <label htmlFor="post-title" className="block text-sm font-medium">
               Post title
             </label>
             <input
+              id="post-title"
               value={title}
               disabled={locked}
               onChange={(e) => setTitle(e.target.value)}
@@ -1167,10 +1198,11 @@ function CreatePost() {
               className="w-full rounded-lg border border-border bg-elevated px-3 py-2 text-sm text-foreground outline-none focus:border-primary/60"
             />
 
-            <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            <label htmlFor="post-caption" className="block text-sm font-medium">
               Caption
             </label>
             <textarea
+              id="post-caption"
               value={caption}
               disabled={locked}
               onChange={(e) => setCaption(e.target.value)}
@@ -1179,37 +1211,44 @@ function CreatePost() {
               spellCheck
               enterKeyHint="done"
               rows={3}
-              placeholder="Write the base caption. You can tailor per platform below."
+              placeholder="Write a caption…"
               className="w-full rounded-lg border border-border bg-elevated px-3 py-2 text-sm text-foreground outline-none focus:border-primary/60"
             />
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>{caption.length} chars</span>
-              <button
+              <span>{caption.length} characters</span>
+              <Button
                 type="button"
+                variant="ghost"
                 disabled={locked || assisting || !platforms.length || !canUseAiAssist}
                 onClick={() => void handleCaptionAssist()}
-                className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3 py-1.5 font-semibold text-primary hover:bg-primary/20 disabled:opacity-50"
+                className="h-11 rounded-xl px-3 text-primary"
               >
                 {assisting ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
                 ) : (
                   <Sparkles className="h-3 w-3" />
                 )}
-                Wave Assist · Brand Voice Draft
-              </button>
+                Draft with Wave Assist
+              </Button>
             </div>
           </div>
 
           <div className="order-1 min-w-0 border-b border-border pb-5">
-            <div className="mb-3 flex items-center justify-between">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-sm font-semibold text-foreground">Media</div>
                 <div className="text-xs text-muted-foreground">
                   Choose from your library. Same media applies to all platforms.
                 </div>
               </div>
-              <Button variant="outline" disabled={locked} onClick={() => setShowLibrary(true)}>
-                <ImagePlus className="h-4 w-4" /> Add Media
+              <Button
+                type="button"
+                variant="outline"
+                className="h-11 rounded-xl"
+                disabled={locked}
+                onClick={() => setShowLibrary(true)}
+              >
+                <ImagePlus className="h-4 w-4" /> Add media
               </Button>
             </div>
             <MediaPreviewRow
@@ -1271,7 +1310,7 @@ function CreatePost() {
 
           <details className="order-3 border-b border-border pb-5" open={undefined}>
             <summary className="cursor-pointer py-2 text-sm font-semibold">
-              Platform settings{platforms.length ? ` · ${platforms.join(", ")}` : ""}
+              Accounts and captions{platforms.length ? ` · ${platforms.length} selected` : ""}
             </summary>
             <div className="mb-4 flex items-center justify-between gap-3">
               <div>
@@ -1354,12 +1393,13 @@ function CreatePost() {
         <aside className="space-y-6">
           <div id="post-schedule" className="surface-card space-y-3 p-5">
             <div className="text-sm font-semibold text-foreground">Schedule</div>
-            <label className="block text-xs uppercase tracking-wider text-muted-foreground">
+            <label htmlFor="post-publish-time" className="block text-xs text-muted-foreground">
               Publish at ({activeWorkspace.timezone})
             </label>
             <div className="flex items-center gap-2">
               <CalendarIcon className="h-4 w-4 text-muted-foreground" />
               <input
+                id="post-publish-time"
                 type="datetime-local"
                 value={scheduledAt}
                 disabled={locked || !canSchedule}
@@ -1395,7 +1435,9 @@ function CreatePost() {
             <PublishDestinations title={destinationTitle} lines={destinations} />
 
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-1">
-              <button
+              <Button
+                type="button"
+                variant="outline"
                 disabled={
                   isReview ||
                   locked ||
@@ -1410,7 +1452,7 @@ function CreatePost() {
                     ? "Schedule this post"
                     : "Scheduling is included with Current and Tidal"
                 }
-                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-primary/40 bg-primary/10 px-4 py-2 text-sm font-semibold text-primary hover:bg-primary/20 disabled:opacity-50"
+                className="h-11 rounded-xl"
               >
                 {publishing === "schedule" ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -1418,13 +1460,14 @@ function CreatePost() {
                   <CalendarClock className="h-4 w-4" />
                 )}
                 Post later
-              </button>
-              <button
+              </Button>
+              <Button
+                type="button"
                 disabled={
                   isReview || locked || publishing !== null || !caption.trim() || !platforms.length
                 }
                 onClick={handlePublishNow}
-                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:brightness-110 disabled:opacity-50"
+                className="h-11 rounded-xl"
               >
                 {publishing === "now" ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -1432,17 +1475,25 @@ function CreatePost() {
                   <Send className="h-4 w-4" />
                 )}
                 Post now
-              </button>
+              </Button>
             </div>
           </div>
 
-          <div className="surface-card space-y-3 p-5">
-            <div className="text-sm font-semibold text-foreground">Publishing checklist</div>
-            <CheckRow line={caption.trim().length > 0} label="Caption written" />
-            <CheckRow line={pickedMedia.length > 0} label="Media attached" />
-            <CheckRow line={platforms.length > 0} label="Platform selected" />
-            <CheckRow line={!!savedId} label="Draft saved" />
-          </div>
+          <details className="group surface-card px-5">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 py-2 text-sm font-medium [&::-webkit-details-marker]:hidden">
+              Publishing checklist
+              <ChevronDown
+                className="size-4 text-muted-foreground transition-transform group-open:rotate-180 motion-reduce:transition-none"
+                aria-hidden="true"
+              />
+            </summary>
+            <div className="space-y-3 pb-5 pt-1">
+              <CheckRow line={caption.trim().length > 0} label="Caption written" />
+              <CheckRow line={pickedMedia.length > 0} label="Media attached" />
+              <CheckRow line={platforms.length > 0} label="Platform selected" />
+              <CheckRow line={!!savedId} label="Draft saved" />
+            </div>
+          </details>
         </aside>
       </div>
       <div
@@ -1452,7 +1503,9 @@ function CreatePost() {
         <PublishDestinations compact title={destinationTitle} lines={destinations} />
         <div className="mt-2 grid grid-cols-3 gap-2">
           <Button
+            type="button"
             variant="outline"
+            className="h-11 min-w-0 whitespace-normal rounded-xl px-2 text-xs sm:text-sm"
             disabled={
               locked ||
               saveStatus === "saving" ||
@@ -1462,11 +1515,12 @@ function CreatePost() {
             }
             onClick={handleSaveDraft}
           >
-            <FileText className="size-4" />
-            {isReview ? "Save changes" : "Save Draft"}
+            {saveStatus === "saving" ? "Saving…" : isReview ? "Save changes" : "Save draft"}
           </Button>
           <Button
-            variant="secondary"
+            type="button"
+            variant="ghost"
+            className="h-11 min-w-0 rounded-xl px-2 text-xs sm:text-sm"
             disabled={isReview || locked || publishing !== null || !canSchedule}
             onClick={() => {
               if (scheduledAt) void handleScheduleLater();
@@ -1476,17 +1530,17 @@ function CreatePost() {
                   ?.scrollIntoView({ behavior: "smooth", block: "center" });
             }}
           >
-            <CalendarClock className="size-4" />
             Schedule
           </Button>
           <Button
+            type="button"
+            className="h-11 min-w-0 rounded-xl px-2 text-xs sm:text-sm"
             disabled={
               isReview || locked || publishing !== null || !caption.trim() || !platforms.length
             }
             onClick={handlePublishNow}
           >
-            <Send className="size-4" />
-            Publish
+            {publishing === "now" ? "Posting…" : "Post now"}
           </Button>
         </div>
       </div>
