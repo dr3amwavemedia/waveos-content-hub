@@ -204,6 +204,13 @@
       "when": 1793769231872,
       "tag": "0028_media_transcripts",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797792499870,
+      "tag": "0029_add_invoice_discount_fields_and_line_total",
+      "breakpoints": true
     }
   ]
 }
