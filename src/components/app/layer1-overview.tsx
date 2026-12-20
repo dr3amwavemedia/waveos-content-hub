@@ -32,7 +32,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { useCurrentUser } from "@/hooks/use-waveos";
 import { useWorkspace } from "@/components/app/workspace-context";
 import { isValidHttpsUrl } from "@/lib/url-validation";
-import { invoiceItemsFromJson } from "@/lib/invoice-items";
+import { invoiceDiscountLabel } from "@/lib/invoice-discount";
+import { invoiceItemsFromJson, invoiceLineTotal, invoiceQuantityLabel } from "@/lib/invoice-items";
 import { cn } from "@/lib/utils";
 import { STATUS_LABELS } from "@/lib/permissions";
 import type { Database } from "@/integrations/supabase/types";
@@ -1122,12 +1123,17 @@ export function InvoiceCard({
         </div>
       )}
       {discountCents > 0 && (
-        <p className="text-sm text-emerald-400">
-          Discount applied: {formatMoney(discountCents, invoice.currency)}
-          {invoice.discount_type === "percentage" && invoice.discount_value != null
-            ? ` (${(invoice.discount_value / 100).toFixed(2).replace(/\.00$/, "")}%)`
-            : ""}
-        </p>
+        <div>
+          <p className="break-words text-sm text-emerald-400">
+            {invoiceDiscountLabel(invoice.discount_name, invoice.discount_type, invoice.discount_value)}
+            {" · −"}{formatMoney(discountCents, invoice.currency)}
+          </p>
+          {invoice.discount_memo && (
+            <p className="mt-1 whitespace-pre-wrap break-words text-sm text-muted-foreground">
+              {invoice.discount_memo}
+            </p>
+          )}
+        </div>
       )}
       {serviceFeeCents > 0 && (
         <div className="flex items-center justify-between rounded-lg border border-border/60 px-3 py-2 text-sm">
@@ -1149,13 +1155,14 @@ export function InvoiceCard({
             <div key={index} className="flex justify-between gap-3 border-t border-border/50 pt-2">
               <div>
                 {item.title && <p className="font-medium text-foreground">{item.title}</p>}
-                <p className="text-muted-foreground">{item.description}</p>
+                {item.description !== item.title && <p className="text-muted-foreground">{item.description}</p>}
                 <p className="text-xs text-muted-foreground">
-                  {item.quantity} × {formatMoney(item.unitCents, invoice.currency)}
+                  {invoiceQuantityLabel(item)} × {formatMoney(item.unitCents, invoice.currency)}
+                  {item.unit === "hour" ? "/hr" : ""}
                 </p>
               </div>
               <span className="shrink-0 font-medium text-foreground">
-                {formatMoney(item.quantity * item.unitCents, invoice.currency)}
+                {formatMoney(invoiceLineTotal(item), invoice.currency)}
               </span>
             </div>
           ))}

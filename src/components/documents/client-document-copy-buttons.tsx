@@ -52,6 +52,8 @@ export function ClientInvoiceCopyButton({
             subtotalCents: invoice.subtotal_cents,
             discountType: invoice.discount_type,
             discountValue: invoice.discount_value,
+            discountName: invoice.discount_name,
+            discountMemo: invoice.discount_memo,
             serviceFeePercent: invoice.service_fee_percent,
             serviceFeeCents: invoice.service_fee_cents,
             processingFeeAtCheckout: invoice.processing_fee_at_checkout,

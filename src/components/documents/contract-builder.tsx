@@ -11,7 +11,7 @@ import {
   businessProfile,
 } from "@/lib/business-profile";
 import { formatMoney } from "@/lib/invoice-document";
-import { invoiceItemsFromJson } from "@/lib/invoice-items";
+import { invoiceItemsFromJson, invoiceLineTotal, invoiceQuantityLabel } from "@/lib/invoice-items";
 import { errorMessage } from "@/lib/error-message";
 import {
   contractFieldsForTemplate,
@@ -81,7 +81,7 @@ function invoiceServiceText(invoice: {
   return items
     .map(
       (item) =>
-        `${item.title ?? item.description}: ${item.description} — ${item.quantity} × ${formatMoney(item.unitCents, invoice.currency)} = ${formatMoney(item.quantity * item.unitCents, invoice.currency)}`,
+        `${item.title ?? item.description}: ${item.description} — ${invoiceQuantityLabel(item)} × ${formatMoney(item.unitCents, invoice.currency)}${item.unit === "hour" ? "/hr" : ""} = ${formatMoney(invoiceLineTotal(item), invoice.currency)}`,
     )
     .join("\n");
 }

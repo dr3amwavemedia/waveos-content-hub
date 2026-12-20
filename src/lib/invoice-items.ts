@@ -5,21 +5,31 @@ export type DraftInvoiceItem = InvoiceLineItem & {
   templateVersion?: number;
 };
 
+export function invoiceLineTotal(item: InvoiceLineItem): number {
+  return Math.round((Math.round(item.quantity * 100) * item.unitCents) / 100);
+}
+
+export function invoiceQuantityLabel(item: InvoiceLineItem): string {
+  return item.unit === "hour"
+    ? `${item.quantity} ${item.quantity === 1 ? "hr" : "hrs"}`
+    : String(item.quantity);
+}
+
 export function invoiceItemTotal(items: InvoiceLineItem[]): number {
-  return items.reduce((total, item) => total + item.quantity * item.unitCents, 0);
+  return items.reduce((total, item) => total + invoiceLineTotal(item), 0);
 }
 
 export function validInvoiceItems(items: InvoiceLineItem[]): boolean {
   return (
     items.every(
       (item) =>
-        (item.title === undefined || item.title.trim().length > 0) &&
         item.description.trim().length > 0 &&
-        Number.isSafeInteger(item.quantity) &&
+        Number.isSafeInteger(Math.round(item.quantity * 100)) &&
+        Math.round(item.quantity * 100) / 100 === item.quantity &&
         item.quantity > 0 &&
         Number.isSafeInteger(item.unitCents) &&
         item.unitCents >= 0,
-    ) && Number.isSafeInteger(invoiceItemTotal(items))
+    ) && invoiceItemTotal(items) <= 2_147_483_647
   );
 }
 
@@ -31,12 +41,13 @@ export function invoiceItemsFromJson(value: unknown): DraftInvoiceItem[] {
     const description = String(item.description ?? "").trim();
     const title = typeof item.title === "string" ? item.title.trim() : undefined;
     const quantity = Number(item.quantity);
-    const unitCents = Number(item.unitCents);
+    const unitCents = Number(item.unit_cents ?? item.unitCents);
     const normalized: DraftInvoiceItem = {
       ...(title ? { title } : {}),
       description,
       quantity,
       unitCents,
+      ...(item.unit === "hour" ? { unit: "hour" } : {}),
       ...(typeof item.templateId === "string" ? { templateId: item.templateId } : {}),
       ...(typeof item.templateVersion === "number" && Number.isSafeInteger(item.templateVersion)
         ? { templateVersion: item.templateVersion }

@@ -9,11 +9,15 @@ import { Button } from "@/components/ui/button";
 import {
   invoiceItemsFromJson,
   invoiceItemTotal,
+  invoiceLineTotal,
+  invoiceQuantityLabel,
+  moneyInputToCents,
   validInvoiceItems,
   type DraftInvoiceItem,
 } from "@/lib/invoice-items";
 import {
   invoiceDiscount,
+  invoiceDiscountLabel,
   storedDiscountDisplay,
   type InvoiceDiscountType,
 } from "@/lib/invoice-discount";
@@ -153,6 +157,8 @@ type InvoiceListItem = Pick<
   | "subtotal_cents"
   | "discount_type"
   | "discount_value"
+  | "discount_name"
+  | "discount_memo"
   | "service_fee_percent"
   | "service_fee_cents"
   | "processing_fee_at_checkout"
@@ -3384,30 +3390,11 @@ function InvoicesTab({
   const q = useQuery({
     queryKey: ["client-invoices", workspaceId],
     queryFn: async () => {
-      const invoiceColumns =
-        "id,number,description,amount_cents,currency,status,hosted_url,issued_at,due_at,paid_at,amount_paid_cents,payment_plan,billing_month,published_at,subtotal_cents,discount_type,discount_value,service_fee_percent,service_fee_cents,processing_fee_at_checkout,checkout_payment_type,checkout_payment_cents,delivery_lock_enabled,payment_provider,provider_payment_id";
       const { data, error } = await supabase
         .from("client_invoices")
-        .select(`${invoiceColumns},line_items`)
+        .select("*")
         .eq("workspace_id", workspaceId)
         .order("issued_at", { ascending: false });
-      if (
-        error &&
-        (error.code === "42703" ||
-          error.code === "PGRST204" ||
-          error.message.includes("line_items"))
-      ) {
-        const fallback = await supabase
-          .from("client_invoices")
-          .select(invoiceColumns)
-          .eq("workspace_id", workspaceId)
-          .order("issued_at", { ascending: false });
-        if (fallback.error) throw fallback.error;
-        return (fallback.data ?? []).map((row) => ({
-          ...row,
-          line_items: [],
-        })) as InvoiceListItem[];
-      }
       if (error) throw error;
       return (data ?? []) as InvoiceListItem[];
     },
@@ -3537,16 +3524,16 @@ function InvoicesTab({
                         <span className="font-medium text-foreground">
                           {item.title ?? item.description}
                         </span>
-                        {item.title && <span> — {item.description}</span>}
+                        {item.title && item.title !== item.description && <span> — {item.description}</span>}
                         <span className="ml-1 whitespace-nowrap">
-                          {item.quantity} ×{" "}
+                          {invoiceQuantityLabel(item)} ×{" "}
                           {(item.unitCents / 100).toLocaleString("en-US", {
                             style: "currency",
                             currency: i.currency,
-                          })}{" "}
+                          })}{item.unit === "hour" ? "/hr" : ""}{" "}
                           ={" "}
                           <span className="font-medium text-foreground">
-                            {((item.quantity * item.unitCents) / 100).toLocaleString("en-US", {
+                            {(invoiceLineTotal(item) / 100).toLocaleString("en-US", {
                               style: "currency",
                               currency: i.currency,
                             })}
@@ -3658,6 +3645,23 @@ function dateInputToIso(value: string): string | null {
   return value ? `${value}T12:00:00.000Z` : null;
 }
 
+type InvoiceItemInput = Pick<DraftInvoiceItem, "templateId" | "templateVersion" | "unit"> & {
+  title: string;
+  description: string;
+  quantity: string;
+  rate: string;
+};
+
+function invoiceItemInput(item: DraftInvoiceItem): InvoiceItemInput {
+  const { quantity, unitCents, ...details } = item;
+  return {
+    ...details,
+    title: item.title ?? "",
+    quantity: String(quantity),
+    rate: (unitCents / 100).toFixed(2),
+  };
+}
+
 function InvoiceForm({
   workspaceId,
   invoice,
@@ -3673,9 +3677,20 @@ function InvoiceForm({
   const mobileSteps = ["Invoice", "Pricing", "Payment", "Preview", "Save"];
   const [number, setNumber] = useState(invoice?.number ?? "");
   const [description, setDescription] = useState(invoice?.description ?? "");
-  const [items, setItems] = useState<DraftInvoiceItem[]>(() =>
-    invoiceItemsFromJson(invoice?.line_items),
+  const [itemInputs, setItemInputs] = useState<InvoiceItemInput[]>(() =>
+    invoiceItemsFromJson(invoice?.line_items).map(invoiceItemInput),
   );
+  const items = itemInputs.map(({ title, description, quantity, rate, ...details }) => ({
+    ...details,
+    title: title.trim() || undefined,
+    description: description.trim() || title.trim(),
+    quantity: Number(quantity),
+    unitCents: moneyInputToCents(rate.startsWith(".") ? `0${rate}` : rate) ?? -1,
+  }));
+  const addItem = (item: DraftInvoiceItem) =>
+    setItemInputs((current) => [...current, invoiceItemInput(item)]);
+  const updateItem = (index: number, change: Partial<InvoiceItemInput>) =>
+    setItemInputs((current) => current.map((row, i) => (i === index ? { ...row, ...change } : row)));
   const [amount, setAmount] = useState(
     (invoice?.subtotal_cents ?? invoice?.amount_cents) === null ||
       (invoice?.subtotal_cents ?? invoice?.amount_cents) === undefined
@@ -3690,6 +3705,8 @@ function InvoiceForm({
   const [discountValue, setDiscountValue] = useState(
     storedDiscountDisplay(invoice?.discount_type, invoice?.discount_value),
   );
+  const [discountName, setDiscountName] = useState(invoice?.discount_name ?? "");
+  const [discountMemo, setDiscountMemo] = useState(invoice?.discount_memo ?? "");
   const [serviceFeeEnabled, setServiceFeeEnabled] = useState(
     invoice ? invoice.service_fee_percent > 0 : true,
   );
@@ -3826,6 +3843,12 @@ function InvoiceForm({
         subtotal_cents: discount.subtotalCents,
         discount_type: discount.discountType,
         discount_value: discount.discountValue,
+        ...(discountName.trim() || discountMemo.trim() || invoice?.discount_name || invoice?.discount_memo
+          ? {
+              discount_name: discount.discountCents > 0 ? discountName.trim() || null : null,
+              discount_memo: discount.discountCents > 0 ? discountMemo.trim() || null : null,
+            }
+          : {}),
         service_fee_percent: serviceFeeEnabled ? DEFAULT_SERVICE_FEE_BASIS_POINTS : 0,
         service_fee_cents: serviceFeeCents,
         processing_fee_at_checkout: processingFeeAtCheckout,
@@ -3877,13 +3900,13 @@ function InvoiceForm({
       const { data, error } = result;
       if (error) {
         if (
-          (error.message.includes("line_items") || error.message.includes("published_at")) &&
+          /line_items|published_at|discount_name|discount_memo/.test(error.message) &&
           (error.code === "PGRST204" ||
             error.code === "42703" ||
             error.message.includes("schema cache"))
         ) {
           throw new Error(
-            "Invoice items cannot be saved until the invoice line-items database migration is applied. Your draft is still on this screen.",
+            "The database needs the invoice migration before these changes can be saved. Your draft is still on this screen.",
           );
         }
         if (error.message.includes("client_invoices_hosted_url_https")) {
@@ -3982,6 +4005,7 @@ function InvoiceForm({
         qc.invalidateQueries({ queryKey: ["layer1", "autopay", workspaceId] }),
         qc.invalidateQueries({ queryKey: ["invoice-autopay", invoice?.id] }),
         qc.invalidateQueries({ queryKey: ["wedding", "invoices", workspaceId] }),
+        qc.invalidateQueries({ queryKey: ["client-document-records", "invoices", workspaceId] }),
       ]);
       toast.success(invoice ? "Invoice updated." : "Invoice added.");
       onDone();
@@ -3991,7 +4015,8 @@ function InvoiceForm({
 
   const hostedUrlValid = !hostedUrl.trim() || isValidHttpsUrl(hostedUrl);
   const currencyValid = /^[A-Za-z]{3}$/.test(currency.trim());
-  const subtotalAmount = items.length ? (invoiceItemTotal(items) / 100).toFixed(2) : amount;
+  const itemsValid = validInvoiceItems(items);
+  const subtotalAmount = items.length ? (Math.max(0, invoiceItemTotal(items)) / 100).toFixed(2) : amount;
   const discountValid =
     discountType === "none" ||
     (Number.isFinite(Number(discountValue)) &&
@@ -4018,7 +4043,7 @@ function InvoiceForm({
         ? "fixed"
         : "remaining";
   const amountValid = items.length
-    ? validInvoiceItems(items)
+    ? itemsValid && Number(subtotalAmount) > 0
     : Number.isFinite(Number(amount)) && Number(amount) > 0;
   const paidValid =
     status === "paid" ||
@@ -4073,7 +4098,7 @@ function InvoiceForm({
         <div>
           <p className="text-sm font-semibold text-foreground">What is the client paying for?</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            For a custom or one-time invoice, description + amount is all you need. Saved services and invoice items are optional below.
+            Enter a single amount or build a breakdown with service lines below.
           </p>
         </div>
         <Field label="Description">
@@ -4110,102 +4135,103 @@ function InvoiceForm({
         </div>
       </div>
 
-      <details className="rounded-xl border border-border bg-background/40">
-        <summary className="cursor-pointer list-none px-4 py-3 text-sm font-semibold text-foreground">
-          Add saved services or invoice items <span className="font-normal text-muted-foreground">(optional)</span>
-        </summary>
-        <div className="space-y-3 border-t border-border p-3">
-          <CatalogItemPicker
-            currency={currency}
-            onAdd={(item) => setItems((current) => [...current, item])}
-          />
-          <InvoiceItemPicker
-            currency={currency}
-            onAdd={(item) => setItems((current) => [...current, item])}
-          />
+      <section className="space-y-3 rounded-xl border border-border bg-background/40 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold">Service lines</h3>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setItemInputs((current) => [
+              ...current,
+              { title: "", description: "", quantity: "1", rate: "" },
+            ])}
+          >
+            <Plus className="h-4 w-4" /> Add line item
+          </Button>
         </div>
-      </details>
-      {items.length > 0 && (
-        <div className="space-y-2 rounded-lg border border-border p-3">
-          <p className="text-sm font-medium">Invoice items</p>
-          {items.map((item, index) => (
-            <div
-              key={`${item.templateId ?? "manual"}-${index}`}
-              className="space-y-2 rounded-lg border border-border/60 p-2"
-            >
-              <input
-                aria-label={`Item ${index + 1} title`}
-                value={item.title ?? ""}
-                onChange={(e) =>
-                  setItems((current) =>
-                    current.map((row, i) =>
-                      i === index ? { ...row, title: e.target.value } : row,
-                    ),
-                  )
-                }
-                placeholder="Item title"
-                className={inputCls}
-              />
-              <div className="grid gap-2 sm:grid-cols-[1fr_80px_120px_auto]">
+        {itemInputs.map((item, index) => (
+          <fieldset key={index} className="space-y-3 rounded-lg border border-border/60 p-3">
+            <legend className="px-1 text-sm font-medium">Item {index + 1}</legend>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <Field label="Service name">
+                <input
+                  aria-label={`Item ${index + 1} service name`}
+                  value={item.title}
+                  onChange={(e) => updateItem(index, { title: e.target.value })}
+                  placeholder="Production coverage"
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Description (optional)">
                 <input
                   aria-label={`Item ${index + 1} description`}
                   value={item.description}
-                  onChange={(e) =>
-                    setItems((current) =>
-                      current.map((row, i) =>
-                        i === index ? { ...row, description: e.target.value } : row,
-                      ),
-                    )
-                  }
+                  onChange={(e) => updateItem(index, { description: e.target.value })}
                   className={inputCls}
                 />
+              </Field>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <Field label="Bill by">
+                <select
+                  aria-label={`Item ${index + 1} billing unit`}
+                  value={item.unit ?? "item"}
+                  onChange={(e) => updateItem(index, { unit: e.target.value === "hour" ? "hour" : undefined })}
+                  className={inputCls}
+                >
+                  <option value="item">Item</option>
+                  <option value="hour">Hour</option>
+                </select>
+              </Field>
+              <Field label={item.unit === "hour" ? "Hours" : "Quantity"}>
                 <input
-                  aria-label={`Item ${index + 1} quantity`}
+                  aria-label={`Item ${index + 1} ${item.unit === "hour" ? "hours" : "quantity"}`}
                   type="number"
-                  min="1"
-                  step="1"
+                  min="0.01"
+                  step="0.01"
                   value={item.quantity}
-                  onChange={(e) =>
-                    setItems((current) =>
-                      current.map((row, i) =>
-                        i === index ? { ...row, quantity: Number(e.target.value) } : row,
-                      ),
-                    )
-                  }
+                  onChange={(e) => updateItem(index, { quantity: e.target.value })}
                   className={inputCls}
                 />
+              </Field>
+              <Field label={item.unit === "hour" ? "Hourly rate" : "Rate per item"}>
                 <input
-                  aria-label={`Item ${index + 1} unit price`}
+                  aria-label={`Item ${index + 1} rate`}
                   type="number"
                   min="0"
                   step="0.01"
-                  value={(item.unitCents / 100).toFixed(2)}
-                  onChange={(e) =>
-                    setItems((current) =>
-                      current.map((row, i) =>
-                        i === index
-                          ? { ...row, unitCents: Math.round(Number(e.target.value) * 100) }
-                          : row,
-                      ),
-                    )
-                  }
+                  value={item.rate}
+                  onChange={(e) => updateItem(index, { rate: e.target.value })}
                   className={inputCls}
+                  placeholder="0.00"
                 />
-                <button
-                  type="button"
-                  onClick={() => setItems((current) => current.filter((_, i) => i !== index))}
-                  className="min-h-11 rounded-lg border border-border px-3 text-sm"
-                >
-                  Remove
-                </button>
+              </Field>
+              <div className="text-sm">
+                <p className="text-xs text-muted-foreground">Line total</p>
+                <p className="mt-2 font-semibold">
+                  {currency.toUpperCase()} {((items[index].unitCents >= 0 && Number.isFinite(items[index].quantity)
+                    ? invoiceLineTotal(items[index])
+                    : 0) / 100).toFixed(2)}
+                </p>
               </div>
             </div>
-          ))}
-          <p className="text-xs text-muted-foreground">
-            Total updates automatically. Template item values are copied into this invoice.
-          </p>
-        </div>
-      )}
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setItemInputs((current) => current.filter((_, i) => i !== index))}
+            >
+              Remove item {index + 1}
+            </Button>
+          </fieldset>
+        ))}
+        <details className="rounded-lg border border-border">
+          <summary className="cursor-pointer px-3 py-2 text-sm font-medium">Add saved services or templates</summary>
+          <div className="space-y-3 border-t border-border p-3">
+            <CatalogItemPicker currency={currency} onAdd={addItem} />
+            <InvoiceItemPicker currency={currency} onAdd={addItem} />
+          </div>
+        </details>
+      </section>
       </MobileWorkflowSection>
       <MobileWorkflowSection active={mobileStep === 1}>
       <div className="flex flex-col gap-3 rounded-xl border border-primary/50 bg-primary/10 p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -4313,6 +4339,31 @@ function InvoiceForm({
               <p className="mt-1 text-xs text-destructive">Enter a discount below the subtotal.</p>
             )}
           </Field>
+        )}
+        {discountType !== "none" && (
+          <>
+            <Field label="Discount name (optional)">
+              <input
+                aria-label="Discount name"
+                value={discountName}
+                onChange={(event) => setDiscountName(event.target.value)}
+                placeholder="Repeat client discount"
+                maxLength={100}
+                className={inputCls}
+              />
+            </Field>
+            <Field label="Discount memo shown to the client (optional)">
+              <textarea
+                aria-label="Discount memo shown to the client"
+                value={discountMemo}
+                onChange={(event) => setDiscountMemo(event.target.value)}
+                placeholder="Thanks for booking Dream Wave Media again."
+                maxLength={500}
+                rows={2}
+                className={inputCls}
+              />
+            </Field>
+          </>
         )}
         <div className="rounded-lg border border-border bg-surface/70 px-3 py-2">
           <p className="text-xs font-medium text-muted-foreground">Invoice total</p>
@@ -4607,7 +4658,27 @@ function InvoiceForm({
       </MobileWorkflowSection>
       {mobileStep === 3 && <div className="space-y-4 rounded-xl border border-border bg-background p-4 sm:hidden" aria-label="Invoice preview">
         <div className="border-b border-border pb-3"><p className="text-xs text-primary">Dream Wave Media</p><h3 className="mt-1 text-lg font-semibold">Invoice {number || "Draft"}</h3><p className="mt-1 text-sm text-muted-foreground">{description || "Services"}</p></div>
-        {items.map((item,index) => <div key={index} className="flex justify-between gap-3 text-sm"><span className="min-w-0 break-words">{item.quantity} × {item.title || item.description}</span><span className="shrink-0">{currency} {(item.quantity * item.unitCents / 100).toFixed(2)}</span></div>)}
+        {items.map((item, index) => (
+          <div key={index} className="flex justify-between gap-3 text-sm">
+            <div className="min-w-0 break-words">
+              <p>{item.title || item.description}</p>
+              <p className="text-muted-foreground">
+                {invoiceQuantityLabel(item)} × {currency} {(item.unitCents / 100).toFixed(2)}
+                {item.unit === "hour" ? "/hr" : ""}
+              </p>
+            </div>
+            <span className="shrink-0">{currency} {(invoiceLineTotal(item) / 100).toFixed(2)}</span>
+          </div>
+        ))}
+        {previewDiscount.discountCents > 0 && (
+          <div className="text-sm">
+            <div className="flex justify-between gap-3">
+              <span>{invoiceDiscountLabel(discountName, previewDiscount.discountType, previewDiscount.discountValue)}</span>
+              <span className="shrink-0">−{currency} {(previewDiscount.discountCents / 100).toFixed(2)}</span>
+            </div>
+            {discountMemo.trim() && <p className="mt-1 break-words text-muted-foreground">{discountMemo.trim()}</p>}
+          </div>
+        )}
         <div className="flex justify-between border-t border-border pt-3 font-semibold"><span>Total</span><span>{currency} {effectiveAmount}</span></div>
         <p className="text-xs text-muted-foreground">{paymentPlan.replaceAll("_", " ")} · {dueAt ? `Due ${dueAt}` : "No due date"}</p>
         {serviceFeeEnabled && <p className="text-xs text-muted-foreground">{previewProcessingFeeAtCheckout ? "Processing fee added at checkout" : "Processing fee included"}: {currency} {(previewServiceFeeCents / 100).toFixed(2)}</p>}
