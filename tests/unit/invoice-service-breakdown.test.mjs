@@ -5,7 +5,7 @@ import ts from "typescript";
 import * as discountHelpers from "../../src/lib/invoice-discount.ts";
 import * as paymentSchedule from "../../src/lib/invoice-payment-schedule.ts";
 import * as itemHelpers from "../../src/lib/invoice-items.ts";
-const { invoiceItemsFromJson, invoiceItemTotal, invoiceLineTotal, validInvoiceItems } = itemHelpers;
+const { appendInvoiceItem, invoiceItemInput, invoiceItemsFromJson, invoiceItemTotal, invoiceLineTotal, validInvoiceItems } = itemHelpers;
 
 const [production, editing, travel] = invoiceItemsFromJson([
   { title: "Production", description: "Production", quantity: 3.5, unitCents: 37500, unit: "hour" },
@@ -18,6 +18,20 @@ test("reads both stored price formats and totals multiple services with fraction
   assert.equal(editing.unitCents, 17500);
   assert.equal(invoiceLineTotal(production), 131250);
   assert.equal(invoiceItemTotal([production, editing, travel]), 156250);
+});
+
+test("adding a service carries a single invoice amount into the first editable line", () => {
+  const editing = invoiceItemInput({ description: "Editing", quantity: 1, unitCents: 17500 });
+  const lines = appendInvoiceItem([], editing, "Production coverage", "1125.00");
+  assert.deepEqual(lines[0], {
+    title: "Production coverage",
+    description: "",
+    quantity: "1",
+    rate: "1125.00",
+  });
+  assert.deepEqual(lines[1], editing);
+  assert.equal(appendInvoiceItem(lines, editing, "Production coverage", "1125.00").length, 3);
+  assert.deepEqual(appendInvoiceItem([], editing, "", ""), [editing]);
 });
 
 test("rounds each line to whole cents and rejects unsupported quantities or prices", () => {

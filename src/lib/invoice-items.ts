@@ -5,6 +5,36 @@ export type DraftInvoiceItem = InvoiceLineItem & {
   templateVersion?: number;
 };
 
+export type InvoiceItemInput = Pick<DraftInvoiceItem, "templateId" | "templateVersion" | "unit"> & {
+  title: string;
+  description: string;
+  quantity: string;
+  rate: string;
+};
+
+export function invoiceItemInput(item: DraftInvoiceItem): InvoiceItemInput {
+  const { quantity, unitCents, ...details } = item;
+  return {
+    ...details,
+    title: item.title ?? "",
+    quantity: String(quantity),
+    rate: (unitCents / 100).toFixed(2),
+  };
+}
+
+export function appendInvoiceItem(
+  current: InvoiceItemInput[],
+  item: InvoiceItemInput,
+  description: string,
+  amount: string,
+): InvoiceItemInput[] {
+  if (current.length || (!description.trim() && !amount.trim())) return [...current, item];
+  return [
+    { title: description.trim() || "Service", description: "", quantity: "1", rate: amount },
+    item,
+  ];
+}
+
 export function invoiceLineTotal(item: InvoiceLineItem): number {
   return Math.round((Math.round(item.quantity * 100) * item.unitCents) / 100);
 }

@@ -4,9 +4,10 @@ import { ContractSigningActions } from "@/components/documents/contract-signing-
 import { ContractBuilder } from "@/components/documents/contract-builder";
 import { InvoiceItemPicker } from "@/components/documents/invoice-item-picker";
 import { CatalogItemPicker } from "@/components/documents/catalog-item-picker";
-import { MobileWorkflowSteps, MobileWorkflowSection, MobileWorkflowFooter } from "@/components/app/mobile-workflow";
 import { Button } from "@/components/ui/button";
 import {
+  appendInvoiceItem,
+  invoiceItemInput,
   invoiceItemsFromJson,
   invoiceItemTotal,
   invoiceLineTotal,
@@ -14,6 +15,7 @@ import {
   moneyInputToCents,
   validInvoiceItems,
   type DraftInvoiceItem,
+  type InvoiceItemInput,
 } from "@/lib/invoice-items";
 import {
   invoiceDiscount,
@@ -3645,23 +3647,6 @@ function dateInputToIso(value: string): string | null {
   return value ? `${value}T12:00:00.000Z` : null;
 }
 
-type InvoiceItemInput = Pick<DraftInvoiceItem, "templateId" | "templateVersion" | "unit"> & {
-  title: string;
-  description: string;
-  quantity: string;
-  rate: string;
-};
-
-function invoiceItemInput(item: DraftInvoiceItem): InvoiceItemInput {
-  const { quantity, unitCents, ...details } = item;
-  return {
-    ...details,
-    title: item.title ?? "",
-    quantity: String(quantity),
-    rate: (unitCents / 100).toFixed(2),
-  };
-}
-
 function InvoiceForm({
   workspaceId,
   invoice,
@@ -3673,8 +3658,6 @@ function InvoiceForm({
 }) {
   const qc = useQueryClient();
   const recordManualPayment = useServerFn(recordManualInvoicePayment);
-  const [mobileStep, setMobileStep] = useState(0);
-  const mobileSteps = ["Invoice", "Pricing", "Payment", "Preview", "Save"];
   const [number, setNumber] = useState(invoice?.number ?? "");
   const [description, setDescription] = useState(invoice?.description ?? "");
   const [itemInputs, setItemInputs] = useState<InvoiceItemInput[]>(() =>
@@ -3687,8 +3670,14 @@ function InvoiceForm({
     quantity: Number(quantity),
     unitCents: moneyInputToCents(rate.startsWith(".") ? `0${rate}` : rate) ?? -1,
   }));
-  const addItem = (item: DraftInvoiceItem) =>
-    setItemInputs((current) => [...current, invoiceItemInput(item)]);
+  const appendItem = (item: InvoiceItemInput) => {
+    setItemInputs((current) => appendInvoiceItem(current, item, description, amount));
+    if (!itemInputs.length) {
+      setDescription("");
+      setAmount("");
+    }
+  };
+  const addItem = (item: DraftInvoiceItem) => appendItem(invoiceItemInput(item));
   const updateItem = (index: number, change: Partial<InvoiceItemInput>) =>
     setItemInputs((current) => current.map((row, i) => (i === index ? { ...row, ...change } : row)));
   const [amount, setAmount] = useState(
@@ -3836,9 +3825,10 @@ function InvoiceForm({
         if (!generated.data) throw new Error("Could not assign an invoice number.");
         invoiceNumber = generated.data;
       }
+      const invoiceDescription = description.trim() || items[0]?.title || items[0]?.description || null;
       const values = {
         number: invoiceNumber || null,
-        description: description.trim() || null,
+        description: invoiceDescription,
         amount_cents: cents,
         subtotal_cents: discount.subtotalCents,
         discount_type: discount.discountType,
@@ -3966,7 +3956,7 @@ function InvoiceForm({
             serviceFeeEnabled && !processingFeeAtCheckout ? DEFAULT_SERVICE_FEE_BASIS_POINTS : 0,
           service_fee_cents: serviceFeeEnabled && !processingFeeAtCheckout ? serviceFeeCents : 0,
           currency: currency.trim().toUpperCase(),
-          description: description.trim() || invoiceNumber || "Dream Wave Media service",
+          description: invoiceDescription || invoiceNumber || "Dream Wave Media service",
           status:
             autopayQ.data?.stripe_payment_method_id && !authorizationChanged
               ? "active"
@@ -4071,87 +4061,234 @@ function InvoiceForm({
 
   return (
     <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (canSave) save.mutate();
+      aria-label={invoice ? "Edit invoice" : "Create invoice"}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (canSave && !save.isPending) save.mutate();
       }}
-      className="space-y-3 rounded-lg border border-dashed border-border bg-surface/40 p-3"
+      className="space-y-4 rounded-xl border border-border bg-surface/40 p-3 sm:p-4"
     >
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <p className="text-sm font-semibold text-foreground">
-            {invoice ? `Edit ${invoice.number || "invoice"}` : "New invoice"}
-          </p>
-          <p className="text-xs text-muted-foreground sm:hidden">You can leave this editor without saving.</p>
-        </div>
-        <button
-          type="button"
-          onClick={onDone}
-          className="min-h-10 rounded-lg border border-border px-3 text-xs font-semibold sm:hidden"
-        >
-          Cancel
-        </button>
-      </div>
-      <MobileWorkflowSteps steps={mobileSteps} step={mobileStep} onChange={setMobileStep} />
-      <MobileWorkflowSection active={mobileStep === 0}>
-      <div className="space-y-4 rounded-xl border border-primary/35 bg-primary/5 p-4">
-        <div>
-          <p className="text-sm font-semibold text-foreground">What is the client paying for?</p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Enter a single amount or build a breakdown with service lines below.
-          </p>
-        </div>
-        <Field label="Description">
-          <textarea
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-            rows={3}
-            placeholder="Example: 3-hour corporate seminar video coverage + 60–90 second highlight reel"
-            className={inputCls}
-          />
-        </Field>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={items.length ? "Amount (calculated from items)" : "Amount"}>
-            <input
-              aria-label="Invoice amount"
-              type="number"
-              min="0"
-              step="0.01"
-              value={subtotalAmount}
-              readOnly={items.length > 0}
-              onChange={(event) => setAmount(event.target.value)}
-              className={inputCls}
-              placeholder="1250.00"
-            />
-          </Field>
-          <Field label="Currency">
-            <input
-              value={currency}
-              onChange={(event) => setCurrency(event.target.value)}
-              maxLength={3}
-              className={inputCls}
-            />
-          </Field>
-        </div>
-      </div>
-
-      <section className="space-y-3 rounded-xl border border-border bg-background/40 p-3">
+      <section
+        aria-labelledby="invoice-details-heading"
+        className="space-y-3 rounded-xl border border-border bg-background/40 p-4"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold">Service lines</h3>
+          <h3 id="invoice-details-heading" className="font-semibold">
+            {invoice ? `Edit ${invoice.number || "invoice"}` : "New invoice"}
+          </h3>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Due date">
+            <input
+              type="date"
+              aria-label="Due date"
+              value={dueAt}
+              onChange={(e) => setDueAt(e.target.value)}
+              className={inputCls}
+            />
+          </Field>
+          <Field label="Invoice status">
+            <select
+              aria-label="Invoice status"
+              value={status}
+              onChange={(e) => setStatus(e.target.value as InvoiceStatus)}
+              className={inputCls}
+            >
+              {(
+                [
+                  "deposit",
+                  "paid",
+                  "unpaid",
+                  "draft",
+                  "sent",
+                  "overdue",
+                  "void",
+                ] as InvoiceStatus[]
+              ).map((s) => (
+                <option key={s} value={s}>
+                  {s[0].toUpperCase() + s.slice(1)}
+                </option>
+              ))}
+            </select>
+          </Field>
+          {status === "paid" &&
+            !(
+              invoice?.payment_provider === "stripe" &&
+              invoice?.provider_payment_id
+            ) && (
+              <>
+                <Field label="How was this paid?">
+                  <select
+                    value={manualPaymentMethod}
+                    onChange={(e) => setManualPaymentMethod(e.target.value)}
+                    className={inputCls}
+                    required
+                  >
+                    <option value="">Choose payment method</option>
+                    <option value="cash">Cash</option>
+                    <option value="check">Check</option>
+                    <option value="zelle">Zelle</option>
+                    <option value="ach">ACH / bank transfer</option>
+                    <option value="venmo_cashapp">Venmo / Cash App</option>
+                    <option value="card_other">Card outside Stripe</option>
+                    <option value="other">Other</option>
+                  </select>
+                </Field>
+                <Field label="Payment date">
+                  <input
+                    type="date"
+                    value={manualPaidDate}
+                    onChange={(e) => setManualPaidDate(e.target.value)}
+                    className={inputCls}
+                    required
+                  />
+                </Field>
+                <Field label="Reference / note (optional)">
+                  <input
+                    value={manualPaymentReference}
+                    onChange={(e) => setManualPaymentReference(e.target.value)}
+                    className={inputCls}
+                    placeholder="Check #, Zelle name, confirmation…"
+                  />
+                </Field>
+              </>
+            )}
+        </div>
+        <details
+          className="rounded-lg border border-border"
+          open={
+            !currencyValid || !issuedAt || !hostedUrlValid ? true : undefined
+          }
+        >
+          <summary className="cursor-pointer px-3 py-2 text-sm font-medium">
+            Invoice details
+          </summary>
+          <div className="grid gap-3 border-t border-border p-3 sm:grid-cols-2">
+            {invoice ? (
+              <Field label="Invoice number">
+                <input
+                  aria-label="Invoice number"
+                  value={number}
+                  onChange={(event) => setNumber(event.target.value)}
+                  className={inputCls}
+                />
+              </Field>
+            ) : (
+              <div>
+                <p className="mb-1.5 text-xs text-muted-foreground">Invoice number</p>
+                <p className="text-sm">Assigned automatically</p>
+              </div>
+            )}
+            <Field label="Issue date">
+              <input
+                type="date"
+                aria-label="Issue date"
+                value={issuedAt}
+                onChange={(e) => setIssuedAt(e.target.value)}
+                className={inputCls}
+                required
+              />
+            </Field>
+            <Field label="Currency">
+              <input
+                aria-label="Currency"
+                value={currency}
+                maxLength={3}
+                onChange={(event) => setCurrency(event.target.value)}
+                className={inputCls}
+              />
+              {!currencyValid && (
+                <p className="mt-1 text-xs text-destructive">
+                  Enter a three-letter currency code.
+                </p>
+              )}
+            </Field>
+            <Field label="External invoice link">
+              <input
+                type="url"
+                aria-label="External invoice link"
+                value={hostedUrl}
+                onChange={(e) => setHostedUrl(e.target.value)}
+                className={inputCls}
+                placeholder="https://…"
+              />
+              {!hostedUrlValid && (
+                <p className="mt-1 text-xs text-destructive">
+                  {URL_VALIDATION_MESSAGE}
+                </p>
+              )}
+            </Field>
+            {items.length > 0 && (
+              <Field label="Invoice note">
+                <textarea
+                  aria-label="Invoice note"
+                  value={description}
+                  onChange={(event) => setDescription(event.target.value)}
+                  rows={2}
+                  className={inputCls}
+                />
+              </Field>
+            )}
+          </div>
+        </details>
+      </section>
+      <section
+        aria-labelledby="invoice-items-heading"
+        className="space-y-3 rounded-xl border border-border bg-background/40 p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 id="invoice-items-heading" className="font-semibold">
+            Items
+          </h3>
           <Button
             type="button"
             variant="outline"
-            onClick={() => setItemInputs((current) => [
-              ...current,
-              { title: "", description: "", quantity: "1", rate: "" },
-            ])}
+            onClick={() =>
+              appendItem({
+                title: "",
+                description: "",
+                quantity: "1",
+                rate: "",
+              })
+            }
           >
             <Plus className="h-4 w-4" /> Add line item
           </Button>
         </div>
+        {!itemInputs.length && (
+          <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
+            <Field label="Service description">
+              <textarea
+                aria-label="Service description"
+                rows={2}
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                className={inputCls}
+                placeholder="Production coverage"
+              />
+            </Field>
+            <Field label="Amount">
+              <input
+                aria-label="Invoice amount"
+                type="number"
+                min="0"
+                step="0.01"
+                value={amount}
+                onChange={(event) => setAmount(event.target.value)}
+                className={inputCls}
+                placeholder="0.00"
+              />
+            </Field>
+          </div>
+        )}
         {itemInputs.map((item, index) => (
-          <fieldset key={index} className="space-y-3 rounded-lg border border-border/60 p-3">
-            <legend className="px-1 text-sm font-medium">Item {index + 1}</legend>
+          <fieldset
+            key={index}
+            className="space-y-3 rounded-lg border border-border/60 p-3"
+          >
+            <legend className="px-1 text-sm font-medium">
+              Item {index + 1}
+            </legend>
             <div className="grid gap-2 sm:grid-cols-2">
               <Field label="Service name">
                 <input
@@ -4166,7 +4303,9 @@ function InvoiceForm({
                 <input
                   aria-label={`Item ${index + 1} description`}
                   value={item.description}
-                  onChange={(e) => updateItem(index, { description: e.target.value })}
+                  onChange={(e) =>
+                    updateItem(index, { description: e.target.value })
+                  }
                   className={inputCls}
                 />
               </Field>
@@ -4176,7 +4315,11 @@ function InvoiceForm({
                 <select
                   aria-label={`Item ${index + 1} billing unit`}
                   value={item.unit ?? "item"}
-                  onChange={(e) => updateItem(index, { unit: e.target.value === "hour" ? "hour" : undefined })}
+                  onChange={(e) =>
+                    updateItem(index, {
+                      unit: e.target.value === "hour" ? "hour" : undefined,
+                    })
+                  }
                   className={inputCls}
                 >
                   <option value="item">Item</option>
@@ -4190,11 +4333,15 @@ function InvoiceForm({
                   min="0.01"
                   step="0.01"
                   value={item.quantity}
-                  onChange={(e) => updateItem(index, { quantity: e.target.value })}
+                  onChange={(e) =>
+                    updateItem(index, { quantity: e.target.value })
+                  }
                   className={inputCls}
                 />
               </Field>
-              <Field label={item.unit === "hour" ? "Hourly rate" : "Rate per item"}>
+              <Field
+                label={item.unit === "hour" ? "Hourly rate" : "Rate per item"}
+              >
                 <input
                   aria-label={`Item ${index + 1} rate`}
                   type="number"
@@ -4209,499 +4356,462 @@ function InvoiceForm({
               <div className="text-sm">
                 <p className="text-xs text-muted-foreground">Line total</p>
                 <p className="mt-2 font-semibold">
-                  {currency.toUpperCase()} {((items[index].unitCents >= 0 && Number.isFinite(items[index].quantity)
-                    ? invoiceLineTotal(items[index])
-                    : 0) / 100).toFixed(2)}
+                  {currency.toUpperCase()}{" "}
+                  {(
+                    (items[index].unitCents >= 0 &&
+                    Number.isFinite(items[index].quantity)
+                      ? invoiceLineTotal(items[index])
+                      : 0) / 100
+                  ).toFixed(2)}
                 </p>
               </div>
             </div>
             <Button
               type="button"
               variant="ghost"
-              onClick={() => setItemInputs((current) => current.filter((_, i) => i !== index))}
+              onClick={() =>
+                setItemInputs((current) =>
+                  current.filter((_, i) => i !== index),
+                )
+              }
             >
               Remove item {index + 1}
             </Button>
           </fieldset>
         ))}
         <details className="rounded-lg border border-border">
-          <summary className="cursor-pointer px-3 py-2 text-sm font-medium">Add saved services or templates</summary>
+          <summary className="cursor-pointer px-3 py-2 text-sm font-medium">
+            Add saved items
+          </summary>
           <div className="space-y-3 border-t border-border p-3">
             <CatalogItemPicker currency={currency} onAdd={addItem} />
             <InvoiceItemPicker currency={currency} onAdd={addItem} />
           </div>
         </details>
       </section>
-      </MobileWorkflowSection>
-      <MobileWorkflowSection active={mobileStep === 1}>
-      <div className="flex flex-col gap-3 rounded-xl border border-primary/50 bg-primary/10 p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="flex items-center gap-2">
-            <p className="text-sm font-semibold text-foreground">Service fee</p>
-            <span
-              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide ${
-                serviceFeeEnabled
-                  ? "bg-emerald-500/15 text-emerald-400"
-                  : "bg-muted text-muted-foreground"
-              }`}
-            >
-              {serviceFeeEnabled ? "On" : "Off"}
-            </span>
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Add 2.9% at Stripe Checkout. The invoice keeps the agreed base amount.
-          </p>
-          {serviceFeeEnabled && (
-            <p className="mt-1 text-xs font-medium text-primary">
-              Checkout fee: {currency.toUpperCase()} {(previewServiceFeeCents / 100).toFixed(2)} ·
-              card total {currency.toUpperCase()}{" "}
-              {((previewDiscount.totalCents + previewServiceFeeCents) / 100).toFixed(2)}
-            </p>
-          )}
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={serviceFeeEnabled}
-          aria-label="Add 2.9% service fee"
-          onClick={() => setServiceFeeEnabled((enabled) => !enabled)}
-          className={`inline-flex min-h-11 min-w-36 items-center justify-center rounded-lg border px-4 py-2 text-sm font-semibold transition-colors ${
-            serviceFeeEnabled
-              ? "border-emerald-400/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-              : "border-border bg-background text-foreground hover:border-primary/50 hover:text-primary"
-          }`}
+      <section
+        aria-labelledby="invoice-payment-heading"
+        className="space-y-3 rounded-xl border border-border bg-background/40 p-4"
+      >
+        <h3 id="invoice-payment-heading" className="font-semibold">
+          Payment
+        </h3>
+        <details
+          className="rounded-lg border border-border"
+          open={discountType !== "none" || undefined}
         >
-          {serviceFeeEnabled ? "Fee on — remove" : "Fee off — add 2.9%"}
-        </button>
-      </div>
-      </MobileWorkflowSection>
-      <MobileWorkflowSection active={mobileStep === 1}>
-      <div className="grid gap-3 sm:grid-cols-3">
-        {invoice ? (
-          <Field label="Number">
-            <input
-              value={number}
-              onChange={(e) => setNumber(e.target.value)}
-              className={inputCls}
-            />
-          </Field>
-        ) : (
-          <div className="rounded-lg border border-border bg-background px-3 py-2">
-            <p className="text-xs font-medium text-muted-foreground">Invoice number</p>
-            <p className="mt-1 text-sm font-semibold text-foreground">Assigned automatically</p>
-            <p className="mt-0.5 text-[11px] text-muted-foreground">
-              WaveOS assigns the next agency invoice number when you save.
-            </p>
-          </div>
-        )}
-        <div className="rounded-lg border border-border bg-background px-3 py-2">
-          <p className="text-xs font-medium text-muted-foreground">Subtotal</p>
-          <p className="mt-1 text-sm font-semibold text-foreground">
-            {currency.toUpperCase()} {subtotalAmount || "0.00"}
-          </p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">
-            Edit description and amount on the Invoice step.
-          </p>
-        </div>
-        <div className="rounded-lg border border-border bg-background px-3 py-2">
-          <p className="text-xs font-medium text-muted-foreground">Currency</p>
-          <p className="mt-1 text-sm font-semibold text-foreground">{currency.toUpperCase()}</p>
-          {!currencyValid && <p className="mt-1 text-xs text-destructive">Use a three-letter currency code.</p>}
-        </div>
-      </div>
-      </MobileWorkflowSection>
-      <MobileWorkflowSection active={mobileStep === 1}>
-      <div className="grid gap-3 rounded-lg border border-border/70 bg-background/40 p-3 sm:grid-cols-2">
-        <Field label="Discount">
-          <select
-            value={discountType}
-            onChange={(event) => setDiscountType(event.target.value as InvoiceDiscountType)}
-            className={inputCls}
-          >
-            <option value="none">No discount</option>
-            <option value="fixed">Fixed amount</option>
-            <option value="percentage">Percentage</option>
-          </select>
-        </Field>
-        {discountType !== "none" && (
-          <Field label={discountType === "fixed" ? "Discount amount" : "Discount percent"}>
-            <input
-              type="number"
-              min="0"
-              max={discountType === "percentage" ? "100" : subtotalAmount || undefined}
-              step="0.01"
-              value={discountValue}
-              onChange={(event) => setDiscountValue(event.target.value)}
-              className={inputCls}
-              placeholder={discountType === "fixed" ? "100.00" : "10"}
-            />
-            {!discountValid && (
-              <p className="mt-1 text-xs text-destructive">Enter a discount below the subtotal.</p>
-            )}
-          </Field>
-        )}
-        {discountType !== "none" && (
-          <>
-            <Field label="Discount name (optional)">
-              <input
-                aria-label="Discount name"
-                value={discountName}
-                onChange={(event) => setDiscountName(event.target.value)}
-                placeholder="Repeat client discount"
-                maxLength={100}
-                className={inputCls}
-              />
-            </Field>
-            <Field label="Discount memo shown to the client (optional)">
-              <textarea
-                aria-label="Discount memo shown to the client"
-                value={discountMemo}
-                onChange={(event) => setDiscountMemo(event.target.value)}
-                placeholder="Thanks for booking Dream Wave Media again."
-                maxLength={500}
-                rows={2}
-                className={inputCls}
-              />
-            </Field>
-          </>
-        )}
-        <div className="rounded-lg border border-border bg-surface/70 px-3 py-2">
-          <p className="text-xs font-medium text-muted-foreground">Invoice total</p>
-          <p className="mt-1 text-lg font-semibold text-foreground">
-            {currency.toUpperCase()} {effectiveAmount}
-          </p>
-          {serviceFeeEnabled && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              {previewProcessingFeeAtCheckout
-                ? `Stripe adds ${currency.toUpperCase()} ${(previewServiceFeeCents / 100).toFixed(2)} when the client clicks Pay.`
-                : `Includes ${currency.toUpperCase()} ${(previewServiceFeeCents / 100).toFixed(2)} service fee for this existing or automatic-payment invoice.`}
-            </p>
-          )}
-        </div>
-        <p className="text-xs text-muted-foreground sm:col-span-2">
-          Manual Stripe payments show the processing fee as a separate checkout line. Existing
-          issued invoices and automatic charges keep their original recorded totals.
-        </p>
-      </div>
-      </MobileWorkflowSection>
-      <MobileWorkflowSection active={mobileStep === 2}>
-      <div className="space-y-3 rounded-xl border border-border/70 bg-background/40 p-3">
-        <div>
-          <p className="text-sm font-semibold text-foreground">Client payment options</p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Pay in full is always available. Turn on one scheduled-payment option if you want to
-            offer the client more flexibility.
-          </p>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="flex min-h-24 flex-col justify-between rounded-xl border border-emerald-400/30 bg-emerald-500/5 p-3">
-            <div>
-              <p className="text-sm font-semibold text-foreground">Pay in full</p>
-              <p className="mt-1 text-xs text-muted-foreground">Full remaining balance</p>
-            </div>
-            <span className="mt-3 w-fit rounded-full bg-emerald-500/15 px-2 py-1 text-[11px] font-semibold uppercase text-emerald-400">
-              Always on
-            </span>
-          </div>
-          <PaymentOptionSwitch
-            label="Deposit"
-            description="Collect a deposit, then the balance."
-            enabled={paymentPlan === "deposit_balance"}
-            onToggle={() => {
-              const enabled = paymentPlan !== "deposit_balance";
-              setPaymentPlan(enabled ? "deposit_balance" : "one_time");
-              setCheckoutPaymentAmount(
-                enabled
-                  ? checkoutPaymentAmount || (Number(effectiveAmount || 0) / 2).toFixed(2)
-                  : "",
-              );
-            }}
-          />
-          <PaymentOptionSwitch
-            label="Installment payments"
-            description="Offer a fixed amount per payment."
-            enabled={paymentPlan === "installments"}
-            onToggle={() => {
-              const enabled = paymentPlan !== "installments";
-              setPaymentPlan(enabled ? "installments" : "one_time");
-              setCheckoutPaymentAmount(
-                enabled
-                  ? checkoutPaymentAmount || (Number(effectiveAmount || 0) / 2).toFixed(2)
-                  : "",
-              );
-            }}
-          />
-          <PaymentOptionSwitch
-            label="Monthly retainer"
-            description="Bill a set amount for a specific month."
-            enabled={paymentPlan === "monthly_retainer"}
-            onToggle={() => {
-              const enabled = paymentPlan !== "monthly_retainer";
-              setPaymentPlan(enabled ? "monthly_retainer" : "one_time");
-              if (enabled) setCheckoutPaymentAmount("");
-            }}
-          />
-        </div>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Total received so far">
-          <input
-            type="number"
-            min="0"
-            max={effectiveAmount || undefined}
-            step="0.01"
-            value={status === "paid" ? effectiveAmount : amountPaid}
-            disabled={status === "paid"}
-            onChange={(e) => setAmountPaid(e.target.value)}
-            className={inputCls}
-            placeholder="Enter confirmed payments"
-          />
-          {!paidValid && (
-            <p className="text-xs text-destructive">
-              Received amount must be between zero and the invoice total.
-            </p>
-          )}
-          <button
-            type="button"
-            className="mt-1 text-xs text-primary"
-            disabled={!effectiveAmount || status === "paid"}
-            onClick={() =>
-              setAmountPaid((Math.round((Number(effectiveAmount) * 100) / 2) / 100).toFixed(2))
-            }
-          >
-            Set 50% received
-          </button>
-        </Field>
-        {checkoutPaymentType !== "remaining" && (
-          <Field
-            label={checkoutPaymentType === "deposit" ? "Deposit amount" : "Fixed payment amount"}
-          >
-            <input
-              type="number"
-              min="0.01"
-              max={effectiveAmount || undefined}
-              step="0.01"
-              value={checkoutPaymentAmount}
-              onChange={(e) => setCheckoutPaymentAmount(e.target.value)}
-              className={inputCls}
-              placeholder={checkoutPaymentType === "deposit" ? "500.00" : "250.00"}
-            />
-            <p className="mt-1 text-xs text-muted-foreground">
-              {checkoutPaymentType === "deposit"
-                ? "After the first payment, the button collects the remaining balance."
-                : "Each payment uses this amount; the final payment is reduced to the exact balance."}
-            </p>
-            {!checkoutPaymentValid && (
-              <p className="mt-1 text-xs text-destructive">
-                Enter an amount greater than zero and no more than the invoice total.
-              </p>
-            )}
-          </Field>
-        )}
-        <div className="rounded-lg border border-primary/25 bg-primary/5 p-3 sm:col-span-2">
-          <p className="text-xs font-semibold uppercase tracking-wide text-primary">
-            Stripe Checkout preview
-          </p>
-          <p className="mt-1 text-sm text-foreground">
-            {checkoutPaymentType === "deposit"
-              ? `Deposit · ${currency.toUpperCase()} ${checkoutPaymentAmount || "0.00"} due now, then the remaining balance.`
-              : checkoutPaymentType === "fixed"
-                ? `Installment · ${currency.toUpperCase()} ${checkoutPaymentAmount || "0.00"} per payment; the final payment adjusts to the exact balance.`
-                : `Full balance · ${currency.toUpperCase()} ${Math.max(0, Number(effectiveAmount) - Number(amountPaid || 0)).toFixed(2)} due now.`}
-          </p>
-        </div>
-        {paymentPlan === "monthly_retainer" && (
-          <Field label="Billing month">
-            <input
-              type="month"
-              required
-              value={billingMonth}
-              onChange={(e) => setBillingMonth(e.target.value)}
-              className={inputCls}
-            />
-            <p className="mt-1 text-xs text-muted-foreground">
-              This option is saved on the invoice and can be changed later. Add one invoice per
-              billing month so each retainer payment keeps its own receipt and history.
-            </p>
-          </Field>
-        )}
-      </div>
-      <div className="space-y-3 rounded-lg border border-primary/25 bg-primary/5 p-3">
-        <div className="flex min-h-12 items-center justify-between gap-4">
-          <div>
-            <p className="text-sm font-semibold text-foreground">Automatic payments</p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              The client must authorize their card before a scheduled charge.
-            </p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={autopayEnabled}
-            onClick={() => setAutopayEnabled((enabled) => !enabled)}
-            className={cn(
-              "inline-flex min-h-11 min-w-20 items-center justify-center rounded-full border px-3 text-xs font-semibold uppercase transition",
-              autopayEnabled
-                ? "border-emerald-400/50 bg-emerald-500/15 text-emerald-300"
-                : "border-border bg-background text-muted-foreground",
-            )}
-          >
-            {autopayEnabled ? "On" : "Off"}
-          </button>
-        </div>
-        {autopayEnabled && (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Automatic charge type">
+          <summary className="cursor-pointer px-3 py-2.5 text-sm font-medium">
+            {discountType === "none" ? "Add discount" : "Discount"}
+          </summary>
+          <div className="grid gap-3 border-t border-border p-3 sm:grid-cols-2">
+            <Field label="Discount">
               <select
-                value={autopayFrequency}
-                onChange={(event) => setAutopayFrequency(event.target.value)}
+                value={discountType}
+                onChange={(event) =>
+                  setDiscountType(event.target.value as InvoiceDiscountType)
+                }
                 className={inputCls}
               >
-                <option value="one_time">One-time fixed service</option>
-                <option value="monthly">Monthly retainer</option>
+                <option value="none">No discount</option>
+                <option value="fixed">Fixed amount</option>
+                <option value="percentage">Percentage</option>
               </select>
             </Field>
-            <Field
-              label={
-                autopayFrequency === "monthly" ? "First monthly charge" : "Charge date and time"
-              }
-            >
-              <input
-                type="datetime-local"
-                value={autopayAt}
-                onChange={(event) => setAutopayAt(event.target.value)}
-                className={inputCls}
-                required
-              />
-            </Field>
-            <p className="text-xs leading-5 text-muted-foreground sm:col-span-2">
-              The client must authorize their card in Stripe before any automatic charge. Admins can
-              edit this date until the charge is processed. Monthly retainers repeat on the same
-              calendar day.
-            </p>
-            {autopayQ.data && (
-              <p className="text-xs font-medium text-primary sm:col-span-2">
-                Authorization status: {autopayQ.data.status.replaceAll("_", " ")}
-              </p>
+            {discountType !== "none" && (
+              <Field
+                label={
+                  discountType === "fixed"
+                    ? "Discount amount"
+                    : "Discount percent"
+                }
+              >
+                <input
+                  type="number"
+                  min="0"
+                  max={
+                    discountType === "percentage"
+                      ? "100"
+                      : subtotalAmount || undefined
+                  }
+                  step="0.01"
+                  value={discountValue}
+                  onChange={(event) => setDiscountValue(event.target.value)}
+                  className={inputCls}
+                  placeholder={discountType === "fixed" ? "100.00" : "10"}
+                />
+                {!discountValid && (
+                  <p className="mt-1 text-xs text-destructive">
+                    Enter a discount below the subtotal.
+                  </p>
+                )}
+              </Field>
+            )}
+            {discountType !== "none" && (
+              <>
+                <Field label="Discount name (optional)">
+                  <input
+                    aria-label="Discount name"
+                    value={discountName}
+                    onChange={(event) => setDiscountName(event.target.value)}
+                    placeholder="Repeat client discount"
+                    maxLength={100}
+                    className={inputCls}
+                  />
+                </Field>
+                <Field label="Discount memo shown to the client (optional)">
+                  <textarea
+                    aria-label="Discount memo shown to the client"
+                    value={discountMemo}
+                    onChange={(event) => setDiscountMemo(event.target.value)}
+                    placeholder="Thanks for booking Dream Wave Media again."
+                    maxLength={500}
+                    rows={2}
+                    className={inputCls}
+                  />
+                </Field>
+              </>
             )}
           </div>
-        )}
-      </div>
-      </MobileWorkflowSection>
-      <MobileWorkflowSection active={mobileStep === 4}>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="Status">
-          <select
-            value={status}
-            onChange={(e) => setStatus(e.target.value as InvoiceStatus)}
-            className={inputCls}
-          >
-            {(
-              ["deposit", "paid", "unpaid", "draft", "sent", "overdue", "void"] as InvoiceStatus[]
-            ).map((s) => (
-              <option key={s}>{s}</option>
-            ))}
-          </select>
-        </Field>
-        {status === "paid" && !(invoice?.payment_provider === "stripe" && invoice?.provider_payment_id) && (
-          <>
-            <Field label="How was this paid?">
-              <select value={manualPaymentMethod} onChange={(e)=>setManualPaymentMethod(e.target.value)} className={inputCls} required>
-                <option value="">Choose payment method</option>
-                <option value="cash">Cash</option>
-                <option value="check">Check</option>
-                <option value="zelle">Zelle</option>
-                <option value="ach">ACH / bank transfer</option>
-                <option value="venmo_cashapp">Venmo / Cash App</option>
-                <option value="card_other">Card outside Stripe</option>
-                <option value="other">Other</option>
+        </details>
+        <details
+          className="rounded-lg border border-border"
+          open={paymentPlan !== "one_time" || autopayEnabled || undefined}
+        >
+          <summary className="cursor-pointer px-3 py-2.5 text-sm font-medium">
+            Client payment options
+          </summary>
+          <div className="space-y-3 border-t border-border p-3">
+            <Field label="Payment schedule">
+              <select
+                aria-label="Payment schedule"
+                value={paymentPlan}
+                onChange={(event) => {
+                  const plan = event.target.value;
+                  setPaymentPlan(plan);
+                  setCheckoutPaymentAmount(
+                    plan === "deposit_balance" || plan === "installments"
+                      ? checkoutPaymentAmount ||
+                          (Number(effectiveAmount) / 2).toFixed(2)
+                      : "",
+                  );
+                }}
+                className={inputCls}
+              >
+                <option value="one_time">Pay in full</option>
+                <option value="deposit_balance">Deposit + balance</option>
+                <option value="installments">Installments</option>
+                <option value="monthly_retainer">Monthly retainer</option>
               </select>
             </Field>
-            <Field label="Payment date">
-              <input type="date" value={manualPaidDate} onChange={(e)=>setManualPaidDate(e.target.value)} className={inputCls} required />
+            <div className="grid gap-3 sm:grid-cols-2">
+              {checkoutPaymentType !== "remaining" && (
+                <Field
+                  label={
+                    checkoutPaymentType === "deposit"
+                      ? "Deposit amount"
+                      : "Fixed payment amount"
+                  }
+                >
+                  <input
+                    type="number"
+                    min="0.01"
+                    max={effectiveAmount || undefined}
+                    step="0.01"
+                    value={checkoutPaymentAmount}
+                    onChange={(e) => setCheckoutPaymentAmount(e.target.value)}
+                    className={inputCls}
+                    placeholder={
+                      checkoutPaymentType === "deposit" ? "500.00" : "250.00"
+                    }
+                  />
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {checkoutPaymentType === "deposit"
+                      ? "After the first payment, the button collects the remaining balance."
+                      : "Each payment uses this amount; the final payment is reduced to the exact balance."}
+                  </p>
+                  {!checkoutPaymentValid && (
+                    <p className="mt-1 text-xs text-destructive">
+                      Enter an amount greater than zero and no more than the
+                      invoice total.
+                    </p>
+                  )}
+                </Field>
+              )}
+              <div className="rounded-lg bg-muted/30 p-3 sm:col-span-2">
+                <p className="text-xs font-semibold uppercase tracking-wide text-primary">
+                  Stripe Checkout preview
+                </p>
+                <p className="mt-1 text-sm text-foreground">
+                  {checkoutPaymentType === "deposit"
+                    ? `Deposit · ${currency.toUpperCase()} ${checkoutPaymentAmount || "0.00"} due now, then the remaining balance.`
+                    : checkoutPaymentType === "fixed"
+                      ? `Installment · ${currency.toUpperCase()} ${checkoutPaymentAmount || "0.00"} per payment; the final payment adjusts to the exact balance.`
+                      : `Full balance · ${currency.toUpperCase()} ${Math.max(0, Number(effectiveAmount) - Number(amountPaid || 0)).toFixed(2)} due now.`}
+                </p>
+              </div>
+              {paymentPlan === "monthly_retainer" && (
+                <Field label="Billing month">
+                  <input
+                    type="month"
+                    required
+                    value={billingMonth}
+                    onChange={(e) => setBillingMonth(e.target.value)}
+                    className={inputCls}
+                  />
+                </Field>
+              )}
+            </div>
+            <div className="space-y-3 rounded-lg border border-border p-3">
+              <div className="flex min-h-12 items-center justify-between gap-4">
+                <div>
+                  <p className="text-sm font-semibold text-foreground">
+                    Automatic payments
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {"The client must authorize their card before a scheduled charge."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autopayEnabled}
+                  onClick={() => setAutopayEnabled((enabled) => !enabled)}
+                  className={cn(
+                    "inline-flex min-h-11 min-w-20 items-center justify-center rounded-full border px-3 text-xs font-semibold uppercase transition",
+                    autopayEnabled
+                      ? "border-emerald-400/50 bg-emerald-500/15 text-emerald-300"
+                      : "border-border bg-background text-muted-foreground",
+                  )}
+                >
+                  {autopayEnabled ? "On" : "Off"}
+                </button>
+              </div>
+              {autopayEnabled && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Automatic charge type">
+                    <select
+                      value={autopayFrequency}
+                      onChange={(event) =>
+                        setAutopayFrequency(event.target.value)
+                      }
+                      className={inputCls}
+                    >
+                      <option value="one_time">One-time fixed service</option>
+                      <option value="monthly">Monthly retainer</option>
+                    </select>
+                  </Field>
+                  <Field
+                    label={
+                      autopayFrequency === "monthly"
+                        ? "First monthly charge"
+                        : "Charge date and time"
+                    }
+                  >
+                    <input
+                      type="datetime-local"
+                      value={autopayAt}
+                      onChange={(event) => setAutopayAt(event.target.value)}
+                      className={inputCls}
+                      required
+                    />
+                  </Field>
+                  {autopayQ.data && (
+                    <p className="text-xs font-medium text-primary sm:col-span-2">
+                      Authorization status:{" "}
+                      {autopayQ.data.status.replaceAll("_", " ")}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3">
+              <div>
+                <p className="text-sm font-medium">Stripe processing fee</p>
+                <p className="text-xs text-muted-foreground">
+                  {previewProcessingFeeAtCheckout
+                    ? "Add 2.9% at Stripe Checkout."
+                    : "2.9% included in the invoice total when enabled."}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={serviceFeeEnabled}
+                aria-label="Add 2.9% service fee"
+                onClick={() => setServiceFeeEnabled((enabled) => !enabled)}
+                className={`inline-flex min-h-11 min-w-36 items-center justify-center rounded-lg border px-4 py-2 text-sm font-semibold transition-colors ${
+                  serviceFeeEnabled
+                    ? "border-emerald-400/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                    : "border-border bg-background text-foreground hover:border-primary/50 hover:text-primary"
+                }`}
+              >
+                {serviceFeeEnabled ? "Fee on — remove" : "Fee off — add 2.9%"}
+              </button>
+            </div>
+          </div>
+        </details>
+        <details
+          className="rounded-lg border border-border"
+          open={!paidValid || undefined}
+        >
+          <summary className="cursor-pointer px-3 py-2.5 text-sm font-medium">
+            Record amount already received
+          </summary>
+          <div className="border-t border-border p-3">
+            <Field label="Total received so far">
+              <input
+                type="number"
+                min="0"
+                max={effectiveAmount || undefined}
+                step="0.01"
+                value={status === "paid" ? effectiveAmount : amountPaid}
+                disabled={status === "paid"}
+                onChange={(e) => setAmountPaid(e.target.value)}
+                className={inputCls}
+                placeholder="Enter confirmed payments"
+              />
+              {!paidValid && (
+                <p className="text-xs text-destructive">
+                  Received amount must be between zero and the invoice total.
+                </p>
+              )}
+              <button
+                type="button"
+                className="mt-1 text-xs text-primary"
+                disabled={!effectiveAmount || status === "paid"}
+                onClick={() =>
+                  setAmountPaid(
+                    (
+                      Math.round((Number(effectiveAmount) * 100) / 2) / 100
+                    ).toFixed(2),
+                  )
+                }
+              >
+                Set 50% received
+              </button>
             </Field>
-            <Field label="Reference / note (optional)">
-              <input value={manualPaymentReference} onChange={(e)=>setManualPaymentReference(e.target.value)} className={inputCls} placeholder="Check #, Zelle name, confirmation…" />
-            </Field>
-          </>
-        )}
-        <Field label="Issued">
-          <input
-            type="date"
-            value={issuedAt}
-            onChange={(e) => setIssuedAt(e.target.value)}
-            className={inputCls}
-            required
-          />
-        </Field>
-        <Field label="Due">
-          <input
-            type="date"
-            value={dueAt}
-            onChange={(e) => setDueAt(e.target.value)}
-            className={inputCls}
-          />
-        </Field>
-      </div>
-      <Field label="Hosted URL">
-        <input
-          type="url"
-          value={hostedUrl}
-          onChange={(e) => setHostedUrl(e.target.value)}
-          className={inputCls}
-          placeholder="https://…"
-        />
-        {!hostedUrlValid && (
-          <p className="mt-1 text-xs text-destructive">{URL_VALIDATION_MESSAGE}</p>
-        )}
-      </Field>
-      </MobileWorkflowSection>
-      {mobileStep === 3 && <div className="space-y-4 rounded-xl border border-border bg-background p-4 sm:hidden" aria-label="Invoice preview">
-        <div className="border-b border-border pb-3"><p className="text-xs text-primary">Dream Wave Media</p><h3 className="mt-1 text-lg font-semibold">Invoice {number || "Draft"}</h3><p className="mt-1 text-sm text-muted-foreground">{description || "Services"}</p></div>
-        {items.map((item, index) => (
-          <div key={index} className="flex justify-between gap-3 text-sm">
-            <div className="min-w-0 break-words">
-              <p>{item.title || item.description}</p>
-              <p className="text-muted-foreground">
-                {invoiceQuantityLabel(item)} × {currency} {(item.unitCents / 100).toFixed(2)}
-                {item.unit === "hour" ? "/hr" : ""}
+          </div>
+        </details>
+        <dl className="space-y-1.5 px-1 text-sm">
+          <div className="flex justify-between gap-3">
+            <dt className="text-muted-foreground">Subtotal</dt>
+            <dd>
+              {currency.toUpperCase()} {subtotalAmount || "0.00"}
+            </dd>
+          </div>
+          {previewDiscount.discountCents > 0 && (
+            <div className="flex justify-between gap-3">
+              <dt className="min-w-0 break-words">
+                {invoiceDiscountLabel(
+                  discountName,
+                  previewDiscount.discountType,
+                  previewDiscount.discountValue,
+                )}
+              </dt>
+              <dd className="shrink-0">
+                −{currency.toUpperCase()}{" "}
+                {(previewDiscount.discountCents / 100).toFixed(2)}
+              </dd>
+            </div>
+          )}
+          {previewServiceFeeCents > 0 && !previewProcessingFeeAtCheckout && (
+            <div className="flex justify-between gap-3">
+              <dt>Processing fee</dt>
+              <dd>
+                {currency.toUpperCase()}{" "}
+                {(previewServiceFeeCents / 100).toFixed(2)}
+              </dd>
+            </div>
+          )}
+          <div className="flex justify-between gap-3 border-t border-border pt-2 font-semibold">
+            <dt>Invoice total</dt>
+            <dd>
+              {currency.toUpperCase()} {effectiveAmount}
+            </dd>
+          </div>
+          {previewServiceFeeCents > 0 && previewProcessingFeeAtCheckout && (
+            <div className="flex justify-between gap-3 text-xs text-muted-foreground">
+              <dt>Online processing fee at checkout</dt>
+              <dd>
+                {currency.toUpperCase()}{" "}
+                {(previewServiceFeeCents / 100).toFixed(2)}
+              </dd>
+            </div>
+          )}
+        </dl>
+      </section>
+      <details className="rounded-lg border border-border bg-background/40">
+        <summary className="cursor-pointer px-4 py-3 text-sm font-medium">
+          Preview invoice
+        </summary>
+        <div
+          className="space-y-3 border-t border-border p-4"
+          aria-label="Invoice preview"
+        >
+          <div className="border-b border-border pb-2">
+            <h3 className="font-semibold">
+              {number ? `Invoice ${number}` : "New invoice"}
+            </h3>
+            {description && (
+              <p className="text-sm text-muted-foreground">{description}</p>
+            )}
+          </div>
+          {items.map((item, index) => (
+            <div key={index} className="flex justify-between gap-3 text-sm">
+              <div className="min-w-0 break-words">
+                <p>{item.title || item.description}</p>
+                <p className="text-muted-foreground">
+                  {invoiceQuantityLabel(item)} × {currency}{" "}
+                  {(item.unitCents / 100).toFixed(2)}
+                  {item.unit === "hour" ? "/hr" : ""}
+                </p>
+              </div>
+              <span className="shrink-0">
+                {currency} {(invoiceLineTotal(item) / 100).toFixed(2)}
+              </span>
+            </div>
+          ))}
+          {previewDiscount.discountCents > 0 && (
+            <div className="flex justify-between gap-3 text-sm">
+              <div className="min-w-0 break-words">
+                <p>
+                  {invoiceDiscountLabel(
+                    discountName,
+                    previewDiscount.discountType,
+                    previewDiscount.discountValue,
+                  )}
+                </p>
+                {discountMemo.trim() && (
+                  <p className="text-muted-foreground">{discountMemo.trim()}</p>
+                )}
+              </div>
+              <p className="shrink-0">
+                −{currency.toUpperCase()}{" "}
+                {(previewDiscount.discountCents / 100).toFixed(2)}
               </p>
             </div>
-            <span className="shrink-0">{currency} {(invoiceLineTotal(item) / 100).toFixed(2)}</span>
+          )}
+          <div className="flex justify-between gap-3 border-t border-border pt-2 font-semibold">
+            <span>Total</span>
+            <span>
+              {currency.toUpperCase()} {effectiveAmount}
+            </span>
           </div>
-        ))}
-        {previewDiscount.discountCents > 0 && (
-          <div className="text-sm">
-            <div className="flex justify-between gap-3">
-              <span>{invoiceDiscountLabel(discountName, previewDiscount.discountType, previewDiscount.discountValue)}</span>
-              <span className="shrink-0">−{currency} {(previewDiscount.discountCents / 100).toFixed(2)}</span>
-            </div>
-            {discountMemo.trim() && <p className="mt-1 break-words text-muted-foreground">{discountMemo.trim()}</p>}
-          </div>
-        )}
-        <div className="flex justify-between border-t border-border pt-3 font-semibold"><span>Total</span><span>{currency} {effectiveAmount}</span></div>
-        <p className="text-xs text-muted-foreground">{paymentPlan.replaceAll("_", " ")} · {dueAt ? `Due ${dueAt}` : "No due date"}</p>
-        {serviceFeeEnabled && <p className="text-xs text-muted-foreground">{previewProcessingFeeAtCheckout ? "Processing fee added at checkout" : "Processing fee included"}: {currency} {(previewServiceFeeCents / 100).toFixed(2)}</p>}
-      </div>}
-      <div className="hidden justify-end gap-2 sm:flex">
-        <button
-          type="button"
-          onClick={onDone}
-          className="rounded-lg border border-border bg-surface/60 px-3 py-1.5 text-xs text-foreground hover:bg-elevated"
-        >
+        </div>
+      </details>
+      <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background p-2 sm:justify-end">
+        <Button type="button" variant="ghost" onClick={onDone}>
           Cancel
-        </button>
-        <button
-          type="submit"
-          disabled={!canSave || save.isPending}
-          className="inline-flex items-center gap-2 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground disabled:opacity-60"
-        >
-          {save.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          {invoice ? "Save changes" : "Add invoice"}
-        </button>
+        </Button>
+        <Button type="submit" disabled={!canSave || save.isPending}>
+          {save.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+          {status === "draft"
+            ? "Save draft"
+            : invoice
+              ? "Save changes"
+              : "Save invoice"}
+        </Button>
       </div>
-      <MobileWorkflowFooter step={mobileStep} total={mobileSteps.length} onChange={setMobileStep} canNext={mobileStep === 0 ? amountValid : mobileStep === 1 ? discountValid && currencyValid : mobileStep === 2 ? checkoutPaymentValid && paidValid : true} final={<Button type="submit" className="min-h-12" disabled={!canSave || save.isPending}>{save.isPending && <Loader2 className="animate-spin" />} {invoice ? "Save changes" : "Save invoice"}</Button>} />
-      <Button type="button" variant="ghost" className="min-h-11 w-full sm:hidden" onClick={onDone}>Cancel</Button>
     </form>
   );
 }
@@ -5698,46 +5808,6 @@ function InviteLinkModal({
 
 const inputCls =
   "w-full rounded-lg border border-input bg-surface/60 px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/40";
-
-function PaymentOptionSwitch({
-  label,
-  description,
-  enabled,
-  onToggle,
-}: {
-  label: string;
-  description: string;
-  enabled: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <div
-      className={cn(
-        "flex min-h-24 flex-col justify-between rounded-xl border p-3 transition-colors",
-        enabled ? "border-primary/50 bg-primary/10" : "border-border bg-background",
-      )}
-    >
-      <div>
-        <p className="text-sm font-semibold text-foreground">{label}</p>
-        <p className="mt-1 text-xs text-muted-foreground">{description}</p>
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={enabled}
-        onClick={onToggle}
-        className={cn(
-          "mt-3 min-h-11 w-full rounded-full border px-3 text-xs font-semibold uppercase transition",
-          enabled
-            ? "border-primary/50 bg-primary/15 text-primary"
-            : "border-border text-muted-foreground",
-        )}
-      >
-        {enabled ? "On" : "Off"}
-      </button>
-    </div>
-  );
-}
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
