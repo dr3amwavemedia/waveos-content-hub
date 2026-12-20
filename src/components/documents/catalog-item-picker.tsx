@@ -51,6 +51,7 @@ export function CatalogItemPicker({
       description: catalogLineDescription(item, billing),
       quantity: item.quantity_default || 1,
       unitCents,
+      ...(item.pricing_type === "hourly" ? { unit: "hour" } : {}),
     });
     setSelectedId(null);
     setFinalPrice("");
@@ -100,7 +101,7 @@ export function CatalogItemPicker({
           ))}
         </div>
       )}
-      {items.length > 5 && <Button variant="ghost" className="min-h-11 w-full text-xs text-primary sm:hidden" onClick={() => setExpanded((value) => !value)}>{expanded ? "Show fewer" : `Show all ${items.length} services`}</Button>}
+      {items.length > 5 && <Button type="button" variant="ghost" className="min-h-11 w-full text-xs text-primary sm:hidden" onClick={() => setExpanded((value) => !value)}>{expanded ? "Show fewer" : `Show all ${items.length} services`}</Button>}
       {selected && (
         <div className="space-y-2 rounded-lg border border-primary/25 bg-primary/5 p-3">
           <div className="flex flex-wrap items-center gap-2">

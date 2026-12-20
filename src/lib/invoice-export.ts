@@ -11,6 +11,8 @@ export type ExportInvoice = {
   paid_at: string | null;
   line_items?: unknown;
   subtotal_cents?: number | null;
+  discount_name?: string | null;
+  discount_memo?: string | null;
   discount_type?: string | null;
   discount_value?: number | null;
   service_fee_percent?: number | null;
