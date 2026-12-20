@@ -38,3 +38,14 @@ export function storedDiscountDisplay(
   if (!type || value == null) return "";
   return (value / 100).toFixed(2);
 }
+
+export function invoiceDiscountLabel(
+  name: string | null | undefined,
+  type: string | null | undefined,
+  value: number | null | undefined,
+): string {
+  const label = name?.trim() || "Discount";
+  return type === "percentage" && value != null
+    ? `${label} (${(value / 100).toFixed(2).replace(/\.00$/, "")}%)`
+    : label;
+}

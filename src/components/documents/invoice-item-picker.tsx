@@ -75,7 +75,7 @@ export function InvoiceItemPicker({
           ))}
         </div>
       )}
-      {filtered.length > 5 && <Button variant="ghost" className="min-h-11 w-full text-xs text-primary sm:hidden" onClick={() => setExpanded((value) => !value)}>{expanded ? "Show fewer" : `Show all ${filtered.length} items`}</Button>}
+      {filtered.length > 5 && <Button type="button" variant="ghost" className="min-h-11 w-full text-xs text-primary sm:hidden" onClick={() => setExpanded((value) => !value)}>{expanded ? "Show fewer" : `Show all ${filtered.length} items`}</Button>}
     </div>
   );
 }

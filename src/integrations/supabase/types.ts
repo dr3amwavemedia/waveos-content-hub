@@ -871,6 +871,8 @@ export type Database = {
           currency: string
           delivery_lock_enabled: boolean
           description: string | null
+          discount_memo: string | null
+          discount_name: string | null
           discount_type: string | null
           discount_value: number | null
           due_at: string | null
@@ -906,6 +908,8 @@ export type Database = {
           currency?: string
           delivery_lock_enabled?: boolean
           description?: string | null
+          discount_memo?: string | null
+          discount_name?: string | null
           discount_type?: string | null
           discount_value?: number | null
           due_at?: string | null
@@ -941,6 +945,8 @@ export type Database = {
           currency?: string
           delivery_lock_enabled?: boolean
           description?: string | null
+          discount_memo?: string | null
+          discount_name?: string | null
           discount_type?: string | null
           discount_value?: number | null
           due_at?: string | null

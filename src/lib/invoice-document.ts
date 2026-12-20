@@ -1,4 +1,6 @@
 import { businessFooterLine, businessProfile, type BusinessProfile } from "@/lib/business-profile";
+import { invoiceDiscountLabel } from "@/lib/invoice-discount";
+import { invoiceItemTotal, invoiceLineTotal, invoiceQuantityLabel } from "@/lib/invoice-items";
 import { nextInvoicePaymentCents } from "@/lib/invoice-payment-schedule";
 
 export interface InvoiceLineItem {
@@ -6,6 +8,7 @@ export interface InvoiceLineItem {
   description: string;
   quantity: number;
   unitCents: number;
+  unit?: "hour";
 }
 
 export interface InvoiceDocument {
@@ -17,6 +20,8 @@ export interface InvoiceDocument {
   subtotalCents?: number | null;
   discountType?: string | null;
   discountValue?: number | null;
+  discountName?: string | null;
+  discountMemo?: string | null;
   serviceFeePercent?: number | null;
   serviceFeeCents?: number | null;
   processingFeeAtCheckout?: boolean;
@@ -59,10 +64,7 @@ function formatDate(value: string | null | undefined): string {
 }
 
 export function invoiceTotalsFor(invoice: InvoiceDocument) {
-  const lineSubtotal = (invoice.lineItems ?? []).reduce(
-    (sum, item) => sum + Math.round(item.quantity * item.unitCents),
-    0,
-  );
+  const lineSubtotal = invoiceItemTotal(invoice.lineItems ?? []);
   const subtotal =
     invoice.subtotalCents ?? (invoice.lineItems?.length ? lineSubtotal : invoice.amountCents);
   const total = invoice.amountCents ?? subtotal;
@@ -113,9 +115,9 @@ export function invoiceDocumentHtml(
   const rows = items
     .map(
       (item) =>
-        `<tr><td>${item.title ? `<strong>${esc(item.title)}</strong><br>` : ""}${esc(item.description)}</td><td class="num">${esc(item.quantity)}</td><td class="num">${esc(
+        `<tr><td>${item.title ? `<strong>${esc(item.title)}</strong>` : ""}${item.title === item.description ? "" : `${item.title ? "<br>" : ""}${esc(item.description)}`}</td><td class="num">${esc(invoiceQuantityLabel(item))}</td><td class="num">${esc(
           formatMoney(item.unitCents, invoice.currency),
-        )}</td><td class="num">${esc(formatMoney(Math.round(item.quantity * item.unitCents), invoice.currency))}</td></tr>`,
+        )}${item.unit === "hour" ? "/hr" : ""}</td><td class="num">${esc(formatMoney(invoiceLineTotal(item), invoice.currency))}</td></tr>`,
     )
     .join("");
 
@@ -124,9 +126,7 @@ export function invoiceDocumentHtml(
     ...(discount > 0
       ? [
           [
-            invoice.discountType === "percentage" && invoice.discountValue != null
-              ? `Discount (${(invoice.discountValue / 100).toFixed(2).replace(/\.00$/, "")}%)`
-              : "Discount",
+            invoiceDiscountLabel(invoice.discountName, invoice.discountType, invoice.discountValue),
             `−${formatMoney(discount, invoice.currency)}`,
           ],
         ]
@@ -207,6 +207,7 @@ ${invoice.paidAt ? `<div><span>Paid on</span>${esc(formatDate(invoice.paidAt))}<
 </div>
 <table><thead><tr><th>Description</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead><tbody>${rows}</tbody></table>
 <table class="totals"><tbody>${summary}</tbody></table>
+${discount > 0 && invoice.discountMemo ? `<div class="notes">${esc(invoice.discountMemo)}</div>` : ""}
 ${checkoutFeeNote}
 ${invoice.notes ? `<div class="notes">${esc(invoice.notes)}</div>` : ""}
 ${
