@@ -1,4 +1,5 @@
 import { DeliveryOpenButton } from "@/components/deliveries/delivery-open-button";
+import { ShareDeliveryButton } from "@/components/deliveries/share-delivery-button";
 import { DeliveryLockedAction } from "@/components/deliveries/locked-delivery-card";
 import { canOpenDelivery } from "@/lib/delivery-access";
 import { createFileRoute } from "@tanstack/react-router";
@@ -104,6 +105,14 @@ function WeddingContentRoute() {
                 {deliveryActionLabel(featured)} <ArrowRight className="h-4 w-4" />
                 </DeliveryOpenButton>
               ) : null}
+                <ShareDeliveryButton
+                  deliveryId={featured.id}
+                  title={featured.title}
+                  locked={featured.locked}
+                  canOpen={canOpenDelivery(featured)}
+                  className="mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-full border text-sm font-semibold"
+                  style={{ borderColor: palette.border, color: palette.ink }}
+                />
             </div>
           </section>
 
@@ -135,6 +144,14 @@ function WeddingContentRoute() {
                     {deliveryActionLabel(d)} <ArrowRight className="h-4 w-4" />
                     </DeliveryOpenButton>
                   ) : null}
+                <ShareDeliveryButton
+                  deliveryId={d.id}
+                  title={d.title}
+                  locked={d.locked}
+                  canOpen={canOpenDelivery(d)}
+                  className="mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-full border text-sm font-semibold"
+                  style={{ borderColor: palette.border, color: palette.ink }}
+                />
                 </div>
               ))}
             </div>

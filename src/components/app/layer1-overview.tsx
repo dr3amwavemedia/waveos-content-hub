@@ -43,6 +43,7 @@ import {
 import { useClientDeliveries } from "@/hooks/use-client-deliveries";
 import { useImpersonateClient } from "@/hooks/use-impersonation";
 import { DeliveryOpenButton } from "@/components/deliveries/delivery-open-button";
+import { ShareDeliveryButton } from "@/components/deliveries/share-delivery-button";
 import { LockedDeliveryCard } from "@/components/deliveries/locked-delivery-card";
 import { invoiceDiscountLabel } from "@/lib/invoice-discount";
 import { invoiceItemsFromJson, invoiceLineTotal, invoiceQuantityLabel } from "@/lib/invoice-items";
@@ -1296,6 +1297,7 @@ export function DeliveryCard({ delivery }: { delivery: Delivery }) {
       )}
 
       {canOpen && (
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
           <DeliveryOpenButton
             deliveryId={delivery.id}
             className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition-all hover:brightness-110 sm:w-auto"
@@ -1303,6 +1305,13 @@ export function DeliveryCard({ delivery }: { delivery: Delivery }) {
             {ctaLabel}
             <ExternalLink className="h-4 w-4" />
           </DeliveryOpenButton>
+          <ShareDeliveryButton
+            deliveryId={delivery.id}
+            title={delivery.title}
+            locked={delivery.locked}
+            canOpen={canOpen}
+          />
+        </div>
       )}
       {canOpen && <PortalReturnHint />}
     </div>

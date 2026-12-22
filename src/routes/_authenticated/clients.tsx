@@ -1,4 +1,5 @@
 import { DocumentDraftTools } from "@/components/app/document-draft-tools";
+import { ReviewLinksPanel } from "@/components/deliveries/review-links-panel";
 import { DocumentsTab } from "@/components/documents/documents-tab";
 import { ContractSigningActions } from "@/components/documents/contract-signing-actions";
 import { ContractBuilder } from "@/components/documents/contract-builder";
@@ -2865,6 +2866,7 @@ function DeliveriesTab({ workspaceId }: { workspaceId: string }) {
           ))}
         </ul>
       )}
+      <ReviewLinksPanel workspaceId={workspaceId} deliveries={q.data ?? []} />
     </div>
   );
 }

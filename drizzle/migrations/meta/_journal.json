@@ -225,6 +225,13 @@
       "when": 1797915949959,
       "tag": "0031_gated_client_delivery_access",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797917211295,
+      "tag": "0032_delivery_review_links",
+      "breakpoints": true
     }
   ]
 }
