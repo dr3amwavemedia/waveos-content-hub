@@ -63,6 +63,7 @@ function PaymentReturn() {
     void queryClient.invalidateQueries({ queryKey: ["layer1", "invoices"] });
     void queryClient.invalidateQueries({ queryKey: ["client-invoices"] });
     void queryClient.invalidateQueries({ queryKey: ["layer1", "deliveries"] });
+    void queryClient.invalidateQueries({ queryKey: ["layer1", "frameio"] });
     void queryClient.invalidateQueries({ queryKey: ["your-content"] });
   }, [query.data?.confirmed, queryClient]);
 
