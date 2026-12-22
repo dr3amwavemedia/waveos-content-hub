@@ -20,6 +20,15 @@ export type PreviewClientIdentity = {
   email?: string;
 };
 
+/** Synchronous read for request helpers that run outside React. */
+export function isViewingAsClient(): boolean {
+  try {
+    return typeof window !== "undefined" && sessionStorage.getItem(KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 type Listener = () => void;
 const listeners = new Set<Listener>();
 

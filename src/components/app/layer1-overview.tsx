@@ -21,6 +21,7 @@ import {
   FileText,
   Film,
   Image as ImageIcon,
+  Lock,
   Mail,
   MessageSquare,
   Phone,
@@ -32,6 +33,16 @@ import { supabase } from "@/integrations/supabase/client";
 import { useCurrentUser } from "@/hooks/use-waveos";
 import { useWorkspace } from "@/components/app/workspace-context";
 import { isValidHttpsUrl } from "@/lib/url-validation";
+import {
+  DELIVERY_LOCKED_COPY,
+  canOpenDelivery,
+  deliveryProviderLabel,
+  isDownloadDeliveryHost,
+  type ClientDelivery,
+} from "@/lib/delivery-access";
+import { useClientDeliveries } from "@/hooks/use-client-deliveries";
+import { useImpersonateClient } from "@/hooks/use-impersonation";
+import { DeliveryLockedNotice, DeliveryOpenButton } from "@/components/deliveries/delivery-open-button";
 import { invoiceDiscountLabel } from "@/lib/invoice-discount";
 import { invoiceItemsFromJson, invoiceLineTotal, invoiceQuantityLabel } from "@/lib/invoice-items";
 import { cn } from "@/lib/utils";
@@ -69,7 +80,7 @@ type AutopaySchedule = Pick<
   | "currency"
   | "status"
 >;
-type Delivery = Database["public"]["Tables"]["client_deliveries"]["Row"];
+type Delivery = ClientDelivery;
 type DeliveryKind = Database["public"]["Enums"]["delivery_kind"];
 export type Contract = {
   id: string;
@@ -126,26 +137,6 @@ const DELIVERY_KIND_LABEL: Record<DeliveryKind, string> = {
   link: "Link",
   other: "Delivery",
 };
-
-function deliveryProvider(url: string): string {
-  try {
-    const host = new URL(url).hostname.replace(/^www\./, "");
-    if (host.includes("frame.io")) return "Frame.io";
-    if (host.includes("pixieset")) return "Pixieset";
-    if (host.includes("bloom.io")) return "Bloom.io";
-    if (host.includes("drive.google")) return "Google Drive";
-    if (host.includes("dropbox")) return "Dropbox";
-    if (host.includes("vimeo")) return "Vimeo";
-    if (host.includes("youtube") || host.includes("youtu.be")) return "YouTube";
-    return host;
-  } catch {
-    return "External link";
-  }
-}
-
-function isDownloadProvider(url: string): boolean {
-  return /pixieset|drive\.google|dropbox/i.test(url);
-}
 
 function formatMoney(cents: number | null, currency: string): string | null {
   if (cents == null) return null;
@@ -291,20 +282,8 @@ export function Layer1Overview() {
     },
   });
 
-  const deliveriesQ = useQuery({
-    queryKey: ["layer1", "deliveries", wsId],
-    enabled: !!wsId,
-    staleTime: 30_000,
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("client_deliveries")
-        .select("*")
-        .eq("workspace_id", wsId!)
-        .order("delivered_at", { ascending: false });
-      if (error) throw error;
-      return (data ?? []) as Delivery[];
-    },
-  });
+  const deliveriesQ = useClientDeliveries(wsId);
+  const { on: viewingAsClient } = useImpersonateClient();
 
   const approvalsQ = useQuery({
     queryKey: ["layer1", "approvals", wsId],
@@ -322,11 +301,12 @@ export function Layer1Overview() {
   });
 
   const frameioQ = useQuery({
-    queryKey: ["layer1", "frameio", wsId],
+    queryKey: ["layer1", "frameio", wsId, viewingAsClient],
     enabled: !!wsId,
     staleTime: 60_000,
     queryFn: async () => {
       const status = await getFrameioWorkspaceStatus(wsId!);
+      // A held share reports itself as not connected, so no file links load.
       if (!status.connected) return null;
       return listFrameioWorkspaceMedia(wsId!, "");
     },
@@ -664,8 +644,8 @@ function AttentionCenter({
     delivery
       ? {
           to: "/deliveries" as const,
-          label: "Latest delivery is available",
-          detail: delivery.title,
+          label: delivery.locked ? "Latest delivery is locked" : "Latest delivery is available",
+          detail: delivery.locked ? DELIVERY_LOCKED_COPY : delivery.title,
           icon: Film,
         }
       : null,
@@ -738,6 +718,7 @@ type PrimaryAction =
   | { kind: "pay"; invoice: Invoice }
   | { kind: "review"; delivery: Delivery }
   | { kind: "final"; delivery: Delivery }
+  | { kind: "locked"; delivery: Delivery }
   | { kind: "contact" }
   | { kind: "none" };
 
@@ -751,7 +732,8 @@ function derivePrimaryAction(inv: Invoice | null, del: Delivery | null): Primary
     if (isOverdue && isValidHttpsUrl(inv.hosted_url)) return { kind: "overdue", invoice: inv };
     if (awaitingPayment && isValidHttpsUrl(inv.hosted_url)) return { kind: "pay", invoice: inv };
   }
-  if (del && isValidHttpsUrl(del.url)) {
+  if (del?.locked) return { kind: "locked", delivery: del };
+  if (del && canOpenDelivery(del)) {
     // "Review" for early-stage kinds; "final" once it looks like a final delivery.
     if (del.is_pinned) return { kind: "final", delivery: del };
     return { kind: "review", delivery: del };
@@ -764,7 +746,7 @@ function PrimaryActionBanner({ action }: { action: PrimaryAction }) {
 
   let title: string;
   let body: string;
-  let cta: { label: string; href?: string; to?: string };
+  let cta: { label: string; href?: string; to?: string; deliveryId?: string };
   let tone: "default" | "warning" = "default";
   let Icon = ArrowRight;
 
@@ -792,7 +774,7 @@ function PrimaryActionBanner({ action }: { action: PrimaryAction }) {
       body = action.delivery.title
         ? `Review "${action.delivery.title}" and share your thoughts with Dream Wave Media.`
         : "New content from Dream Wave Media is ready for your review.";
-      cta = { label: "Review Your Content", href: action.delivery.url };
+      cta = { label: "Review Your Content", deliveryId: action.delivery.id };
       break;
     case "final":
       Icon = Download;
@@ -801,11 +783,19 @@ function PrimaryActionBanner({ action }: { action: PrimaryAction }) {
         ? `Your final deliverables for "${action.delivery.title}" are ready to view or download.`
         : "Your final deliverables from Dream Wave Media are ready.";
       cta = {
-        label: isDownloadProvider(action.delivery.url)
+        label: isDownloadDeliveryHost(action.delivery.link_host)
           ? "Download Final Files"
           : "View Your Content",
-        href: action.delivery.url,
+        deliveryId: action.delivery.id,
       };
+      break;
+    case "locked":
+      Icon = Lock;
+      title = "Your content is locked";
+      body = action.delivery.title
+        ? `"${action.delivery.title}" is ready. ${DELIVERY_LOCKED_COPY}`
+        : `Your delivery is ready. ${DELIVERY_LOCKED_COPY}`;
+      cta = { label: "View Your Content", to: "/deliveries" };
       break;
     case "contact":
     default:
@@ -850,7 +840,15 @@ function PrimaryActionBanner({ action }: { action: PrimaryAction }) {
             <p className="mt-1 max-w-xl text-sm leading-6 text-muted-foreground">{body}</p>
           </div>
         </div>
-        {cta.href ? (
+        {cta.deliveryId ? (
+          <DeliveryOpenButton
+            deliveryId={cta.deliveryId}
+            className="inline-flex w-fit shrink-0 items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-[var(--shadow-glow)] transition-all hover:brightness-110"
+          >
+            {cta.label}
+            <ExternalLink className="h-4 w-4" />
+          </DeliveryOpenButton>
+        ) : cta.href ? (
           <a
             href={cta.href}
             target="_blank"
@@ -1221,11 +1219,11 @@ export function InvoiceCard({
 }
 
 export function DeliveryCard({ delivery }: { delivery: Delivery }) {
-  const provider = deliveryProvider(delivery.url);
+  const provider = delivery.locked ? "Locked" : deliveryProviderLabel(delivery.link_host);
   const kindLabel = DELIVERY_KIND_LABEL[delivery.kind];
   const delivered = formatDate(delivery.delivered_at);
-  const canDownload = isDownloadProvider(delivery.url);
-  const canOpen = isValidHttpsUrl(delivery.url);
+  const canDownload = !delivery.locked && isDownloadDeliveryHost(delivery.link_host);
+  const canOpen = canOpenDelivery(delivery);
   const ctaLabel = delivery.is_pinned
     ? canDownload
       ? "Download Final Files"
@@ -1270,16 +1268,18 @@ export function DeliveryCard({ delivery }: { delivery: Delivery }) {
         </dl>
       )}
 
-      {canOpen && (
-        <a
-          href={delivery.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition-all hover:brightness-110 sm:w-auto"
-        >
-          {ctaLabel}
-          <ExternalLink className="h-4 w-4" />
-        </a>
+      {delivery.locked ? (
+        <DeliveryLockedNotice />
+      ) : (
+        canOpen && (
+          <DeliveryOpenButton
+            deliveryId={delivery.id}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition-all hover:brightness-110 sm:w-auto"
+          >
+            {ctaLabel}
+            <ExternalLink className="h-4 w-4" />
+          </DeliveryOpenButton>
+        )
       )}
       {canOpen && <PortalReturnHint />}
     </div>
