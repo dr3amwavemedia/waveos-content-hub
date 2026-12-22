@@ -90,4 +90,8 @@ test("desktop overview, mobile home and account navigation share the resolver", 
   }
   // Workspace names are still read from the workspace itself, not rewritten.
   assert.match(readFileSync("src/hooks/use-waveos.ts", "utf8"), /name: w\.name,/);
+  assert.match(
+    readFileSync("src/routes/_authenticated/clients.tsx", "utf8"),
+    /Show the business name as a company label in the client portal/,
+  );
 });
