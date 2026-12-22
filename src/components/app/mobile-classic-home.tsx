@@ -6,6 +6,7 @@ import { MobileRecentMedia } from "@/components/app/mobile-recent-media";
 import { useWorkspace } from "@/components/app/workspace-context";
 import { usePermissions } from "@/hooks/use-permissions";
 import { useCurrentUser } from "@/hooks/use-waveos";
+import { resolveAccountIdentity } from "@/lib/identity-display";
 import { supabase } from "@/integrations/supabase/client";
 
 function greeting() {
@@ -85,7 +86,15 @@ export function MobileClassicHome() {
     },
   });
 
-  const firstName = user?.firstName?.trim().split(/\s+/)[0] || "there";
+  const firstName =
+    resolveAccountIdentity({
+      firstName: user?.firstName,
+      lastName: user?.lastName,
+      isStaff: user?.isStaff,
+      workspaceName: activeWorkspace?.name,
+      businessNameOnly: activeWorkspace?.businessNameOnly,
+      fallback: "",
+    }).greetingName || "there";
 
   return (
     <section className="mobile-classic-home space-y-5 sm:hidden" aria-label="Mobile overview">

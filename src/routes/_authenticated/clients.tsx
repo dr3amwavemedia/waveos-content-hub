@@ -2448,7 +2448,7 @@ function AccessTab({
             onChange={(event) => setBusinessNameOnly(event.target.checked)}
           />
           <span className="text-sm">
-            Show the business name in the client portal instead of the person’s name
+            Show the business name as a company label in the client portal
           </span>
         </label>
         <Field label="Access tier">
