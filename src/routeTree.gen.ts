@@ -67,6 +67,7 @@ import { Route as StoryboardTokenRouteImport } from './routes/storyboard.$token'
 import { Route as VisionTokenRouteImport } from './routes/vision/$token'
 import { Route as DotlovableOauthConsentRouteImport } from './routes/[.]lovable.oauth.consent'
 import { Route as AuthenticatedVisionBoardBoardIdRouteImport } from './routes/_authenticated/vision-board.$boardId'
+import { Route as ApiDeliveriesOpenRouteImport } from './routes/api/deliveries.open'
 import { Route as ApiExternalMediaProviderRouteImport } from './routes/api/external-media/$provider'
 import { Route as ApiFrameioCallbackRouteImport } from './routes/api/frameio.callback'
 import { Route as ApiFrameioMediaRouteImport } from './routes/api/frameio.media'
@@ -390,6 +391,11 @@ const AuthenticatedVisionBoardBoardIdRoute =
     path: '/$boardId',
     getParentRoute: () => AuthenticatedVisionBoardRoute,
   } as any)
+const ApiDeliveriesOpenRoute = ApiDeliveriesOpenRouteImport.update({
+  id: '/api/deliveries/open',
+  path: '/api/deliveries/open',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiExternalMediaProviderRoute =
   ApiExternalMediaProviderRouteImport.update({
     id: '/api/external-media/$provider',
@@ -551,6 +557,7 @@ export interface FileRoutesByFullPath {
   '/vision/$token': typeof VisionTokenRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
   '/vision-board/$boardId': typeof AuthenticatedVisionBoardBoardIdRoute
+  '/api/deliveries/open': typeof ApiDeliveriesOpenRoute
   '/api/external-media/$provider': typeof ApiExternalMediaProviderRouteWithChildren
   '/api/frameio/callback': typeof ApiFrameioCallbackRoute
   '/api/frameio/media': typeof ApiFrameioMediaRoute
@@ -629,6 +636,7 @@ export interface FileRoutesByTo {
   '/vision/$token': typeof VisionTokenRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
   '/vision-board/$boardId': typeof AuthenticatedVisionBoardBoardIdRoute
+  '/api/deliveries/open': typeof ApiDeliveriesOpenRoute
   '/api/external-media/$provider': typeof ApiExternalMediaProviderRouteWithChildren
   '/api/frameio/callback': typeof ApiFrameioCallbackRoute
   '/api/frameio/media': typeof ApiFrameioMediaRoute
@@ -709,6 +717,7 @@ export interface FileRoutesById {
   '/vision/$token': typeof VisionTokenRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
   '/_authenticated/vision-board/$boardId': typeof AuthenticatedVisionBoardBoardIdRoute
+  '/api/deliveries/open': typeof ApiDeliveriesOpenRoute
   '/api/external-media/$provider': typeof ApiExternalMediaProviderRouteWithChildren
   '/api/frameio/callback': typeof ApiFrameioCallbackRoute
   '/api/frameio/media': typeof ApiFrameioMediaRoute
@@ -789,6 +798,7 @@ export interface FileRouteTypes {
     | '/vision/$token'
     | '/.lovable/oauth/consent'
     | '/vision-board/$boardId'
+    | '/api/deliveries/open'
     | '/api/external-media/$provider'
     | '/api/frameio/callback'
     | '/api/frameio/media'
@@ -867,6 +877,7 @@ export interface FileRouteTypes {
     | '/vision/$token'
     | '/.lovable/oauth/consent'
     | '/vision-board/$boardId'
+    | '/api/deliveries/open'
     | '/api/external-media/$provider'
     | '/api/frameio/callback'
     | '/api/frameio/media'
@@ -946,6 +957,7 @@ export interface FileRouteTypes {
     | '/vision/$token'
     | '/.lovable/oauth/consent'
     | '/_authenticated/vision-board/$boardId'
+    | '/api/deliveries/open'
     | '/api/external-media/$provider'
     | '/api/frameio/callback'
     | '/api/frameio/media'
@@ -985,6 +997,7 @@ export interface RootRouteChildren {
   StoryboardTokenRoute: typeof StoryboardTokenRoute
   VisionTokenRoute: typeof VisionTokenRoute
   DotlovableOauthConsentRoute: typeof DotlovableOauthConsentRoute
+  ApiDeliveriesOpenRoute: typeof ApiDeliveriesOpenRoute
   ApiExternalMediaProviderRoute: typeof ApiExternalMediaProviderRouteWithChildren
   ApiOutlookCalendarRoute: typeof ApiOutlookCalendarRoute
   ApiOutlookCallbackRoute: typeof ApiOutlookCallbackRoute
@@ -1410,6 +1423,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedVisionBoardBoardIdRouteImport
       parentRoute: typeof AuthenticatedVisionBoardRoute
     }
+    '/api/deliveries/open': {
+      id: '/api/deliveries/open'
+      path: '/api/deliveries/open'
+      fullPath: '/api/deliveries/open'
+      preLoaderRoute: typeof ApiDeliveriesOpenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/external-media/$provider': {
       id: '/api/external-media/$provider'
       path: '/api/external-media/$provider'
@@ -1700,6 +1720,7 @@ const rootRouteChildren: RootRouteChildren = {
   StoryboardTokenRoute: StoryboardTokenRoute,
   VisionTokenRoute: VisionTokenRoute,
   DotlovableOauthConsentRoute: DotlovableOauthConsentRoute,
+  ApiDeliveriesOpenRoute: ApiDeliveriesOpenRoute,
   ApiExternalMediaProviderRoute: ApiExternalMediaProviderRouteWithChildren,
   ApiOutlookCalendarRoute: ApiOutlookCalendarRoute,
   ApiOutlookCallbackRoute: ApiOutlookCallbackRoute,

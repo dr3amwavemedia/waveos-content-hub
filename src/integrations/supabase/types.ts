@@ -5640,6 +5640,22 @@ export type Database = {
         Args: { _user_id: string; _workspace_id: string }
         Returns: boolean
       }
+      list_client_deliveries: {
+        Args: { _as_client?: boolean; _workspace_id: string }
+        Returns: {
+          delivered_at: string
+          description: string
+          has_link: boolean
+          id: string
+          is_pinned: boolean
+          kind: Database["public"]["Enums"]["delivery_kind"]
+          link_host: string
+          locked: boolean
+          title: string
+          updated_at: string
+          workspace_id: string
+        }[]
+      }
       log_activity: {
         Args: {
           _action: string
@@ -5658,6 +5674,13 @@ export type Database = {
       notify_delivery_revisions_updated: {
         Args: { _delivery_id: string }
         Returns: number
+      }
+      open_client_delivery: {
+        Args: { _as_client?: boolean; _delivery_id: string }
+        Returns: {
+          status: string
+          url: string
+        }[]
       }
       outlook_complete_connection: {
         Args: {

@@ -218,6 +218,13 @@
       "when": 1797913363111,
       "tag": "0030_enforce_client_delivery_payment_access",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797915949959,
+      "tag": "0031_gated_client_delivery_access",
+      "breakpoints": true
     }
   ]
 }

@@ -1,4 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
+import { isViewingAsClient } from "@/hooks/use-impersonation";
 import type { MediaPreviewKind } from "@/lib/frameio-media-preview";
 
 async function frameioRequest<T>(body: Record<string, unknown>, path = "/api/frameio") {
@@ -10,7 +11,10 @@ async function frameioRequest<T>(body: Record<string, unknown>, path = "/api/fra
       Authorization: `Bearer ${data.session.access_token}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify(body),
+    // In View as Client, delivery media is answered as the client would get it.
+    body: JSON.stringify(
+      path === "/api/frameio/media" && isViewingAsClient() ? { ...body, asClient: true } : body,
+    ),
   });
   const result = (await response.json().catch(() => ({}))) as T & { error?: string };
   if (!response.ok) throw new Error(result.error ?? "Frame.io request failed.");
@@ -42,7 +46,7 @@ export type FrameioProviderFile = {
 };
 
 export const getFrameioWorkspaceStatus = (workspaceId: string) =>
-  frameioRequest<{ configured: boolean; connected: boolean; label?: string }>(
+  frameioRequest<{ configured: boolean; connected: boolean; label?: string; locked?: boolean }>(
     {
       action: "status",
       workspaceId,
@@ -81,7 +85,7 @@ const PREVIEW_CACHE_MS = 5 * 60 * 1000;
 const previewCache = new Map<string, { at: number; value: Promise<FrameioMediaPreview> }>();
 
 export function getFrameioMediaPreviewUrl(workspaceId: string, assetId: string) {
-  const key = `${workspaceId}:${assetId}`;
+  const key = `${workspaceId}:${assetId}:${isViewingAsClient() ? "client" : "self"}`;
   const cached = previewCache.get(key);
   if (cached && Date.now() - cached.at < PREVIEW_CACHE_MS) return cached.value;
   const value = frameioRequest<Partial<FrameioMediaPreview>>(

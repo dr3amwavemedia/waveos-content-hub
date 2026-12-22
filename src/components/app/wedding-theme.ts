@@ -1,9 +1,12 @@
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
+import { useClientDeliveries } from "@/hooks/use-client-deliveries";
+import type { ClientDelivery } from "@/lib/delivery-access";
 
-export type WeddingDelivery = Database["public"]["Tables"]["client_deliveries"]["Row"];
+export type WeddingDelivery = ClientDelivery;
 
 export const WEDDING_STAGES = [
   { value: "invitation_accepted", label: "Invitation accepted" },
@@ -82,21 +85,16 @@ export function useWeddingWorkspace(workspaceId: string | undefined) {
 }
 
 export function useWeddingDeliveries(workspaceId: string | undefined, enabled: boolean) {
-  return useQuery({
-    queryKey: ["wedding", "deliveries", workspaceId],
-    enabled: !!workspaceId && enabled,
-    staleTime: 30_000,
-    queryFn: async (): Promise<WeddingDelivery[]> => {
-      const { data, error } = await supabase
-        .from("client_deliveries")
-        .select("*")
-        .eq("workspace_id", workspaceId!)
-        .order("is_pinned", { ascending: false })
-        .order("delivered_at", { ascending: false });
-      if (error) throw error;
-      return (data ?? []) as WeddingDelivery[];
-    },
-  });
+  // Same sanitized, payment-aware list as the rest of the portal; pinned first.
+  const query = useClientDeliveries(workspaceId, enabled);
+  const data = useMemo(
+    () =>
+      query.data
+        ? [...query.data].sort((a, b) => Number(b.is_pinned) - Number(a.is_pinned))
+        : undefined,
+    [query.data],
+  );
+  return { ...query, data };
 }
 
 export function formatWeddingDate(value: string | null | undefined): string | null {

@@ -64,6 +64,7 @@ function PaymentReturn() {
     void queryClient.invalidateQueries({ queryKey: ["client-invoices"] });
     void queryClient.invalidateQueries({ queryKey: ["layer1", "deliveries"] });
     void queryClient.invalidateQueries({ queryKey: ["your-content"] });
+    void queryClient.invalidateQueries({ queryKey: ["layer1", "frameio"] });
   }, [query.data?.confirmed, queryClient]);
 
   const view = useMemo(() => {
