@@ -85,6 +85,16 @@ export const releaseContentWithoutApproval = createServerFn({ method: "POST" })
           }
           return status ?? (action === "schedule" ? "scheduled" : "approved");
         },
+        closePendingReview: async (note) => {
+          const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+          // The decision stays "pending": the review was skipped, not approved.
+          const { error } = await supabaseAdmin
+            .from("approvals")
+            .update({ note })
+            .eq("content_item_id", data.contentId)
+            .eq("decision", "pending");
+          if (error) console.error("approval bypass review note failed", error.code);
+        },
         writeAudit: async (entry) => {
           const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
           const { error } = await supabaseAdmin

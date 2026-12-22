@@ -235,3 +235,26 @@ test("every unlocked delivery entry point offers Share and locked ones do not", 
   assert.match(read("src/routes/_authenticated/clients.tsx"), /<ReviewLinksPanel/);
   assert.match(read("src/components/deliveries/review-links-panel.tsx"), /revokeDeliveryReviewLink/);
 });
+
+test("a link cannot reach a delivery in another workspace or outside a DWM client workspace", async () => {
+  // The live lookup returns nothing when the delivery's workspace differs from the link's.
+  const moved = await scenario({ missingTarget: true });
+  assert.deepEqual(await decideReviewLink(moved.token, moved.deps, NOW), {
+    outcome: "unavailable",
+    reason: "invalid_target",
+  });
+  const server = read("src/lib/delivery-share.server.ts");
+  assert.match(server, /if \(!delivery \|\| delivery\.workspace_id !== link\.workspace_id\) return null;/);
+  // A token for one link never resolves another link's row.
+  const a = await scenario();
+  const b = await scenario();
+  assert.deepEqual(await decideReviewLink(a.token, b.deps, NOW), {
+    outcome: "unavailable",
+    reason: "not_found",
+  });
+  // No log line or guest response carries the destination.
+  for (const file of ["src/lib/delivery-share.server.ts", "src/lib/delivery-share.functions.ts", "src/routes/review.$token.tsx"]) {
+    for (const line of read(file).split("\n").filter((l) => /console\./.test(l)))
+      assert.doesNotMatch(line, /url|location|token\b/i, file);
+  }
+});
