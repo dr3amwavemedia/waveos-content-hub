@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { ExternalLink, File, Image as ImageIcon, Lock, Video } from "lucide-react";
+import { ExternalLink, File, Film, Image as ImageIcon, Video } from "lucide-react";
 import { DeliveryCard } from "@/components/app/layer1-overview";
 import { DeliveryGallery } from "@/components/deliveries/delivery-gallery";
 import { useWorkspace } from "@/components/app/workspace-context";
 import { useClientDeliveries } from "@/hooks/use-client-deliveries";
 import { useImpersonateClient } from "@/hooks/use-impersonation";
-import { DELIVERY_LOCKED_COPY } from "@/lib/delivery-access";
+import { LockedDeliveryCard } from "@/components/deliveries/locked-delivery-card";
 import {
   getFrameioWorkspaceStatus,
   listFrameioWorkspaceMedia,
@@ -31,7 +31,7 @@ function YourContentRoute() {
     refetchInterval: (query) => (query.state.data?.locked ? 20_000 : false),
     queryFn: async () => {
       const status = await getFrameioWorkspaceStatus(workspaceId!);
-      if (status.locked) return { locked: true as const, files: [], label: null };
+      if (status.locked) return { locked: true as const, files: [], label: status.label ?? null };
       if (!status.connected) return null;
       return { locked: false as const, ...(await listFrameioWorkspaceMedia(workspaceId!, "")) };
     },
@@ -101,13 +101,13 @@ function YourContentRoute() {
       ) : frameioLocked ? (
         <section className="space-y-3">
           <h2 className="text-lg font-semibold">Frame.io delivery</h2>
-          <p
-            role="status"
-            className="flex items-center gap-2 rounded-xl border border-border bg-elevated p-4 text-sm text-muted-foreground"
-          >
-            <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
-            {DELIVERY_LOCKED_COPY}
-          </p>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <LockedDeliveryCard
+              title={frameioQ.data?.label ?? "Your Frame.io delivery"}
+              meta="Frame.io media"
+              icon={<Film className="h-5 w-5" />}
+            />
+          </div>
         </section>
       ) : (
         !!frameioQ.data?.files.length && (

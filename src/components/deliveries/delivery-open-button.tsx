@@ -1,8 +1,7 @@
 import { useEffect, useRef, type CSSProperties, type FormEvent, type ReactNode } from "react";
-import { Lock } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useImpersonateClient } from "@/hooks/use-impersonation";
-import { DELIVERY_LOCKED_COPY, DELIVERY_OPEN_PATH } from "@/lib/delivery-access";
+import { DELIVERY_OPEN_PATH } from "@/lib/delivery-access";
 
 /**
  * Opens a delivery through WaveOS instead of linking to the provider. The
@@ -76,20 +75,5 @@ export function DeliveryOpenButton({
         {children}
       </button>
     </form>
-  );
-}
-
-export function DeliveryLockedNotice({ className }: { className?: string }) {
-  return (
-    <p
-      role="status"
-      className={
-        className ??
-        "inline-flex w-full items-center justify-center gap-2 rounded-full border border-border bg-elevated px-4 py-2.5 text-sm font-medium text-muted-foreground sm:w-auto"
-      }
-    >
-      <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
-      {DELIVERY_LOCKED_COPY}
-    </p>
   );
 }

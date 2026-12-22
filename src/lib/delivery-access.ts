@@ -2,6 +2,8 @@
 // imports so the server route, the portal UI and the unit tests share it.
 
 export const DELIVERY_LOCKED_COPY = "Locked until invoice is paid in full.";
+export const DELIVERY_PAY_TO_OPEN_COPY =
+  "Pay the remaining invoice balance to open the full delivery. It unlocks automatically as soon as payment is complete.";
 export const DELIVERY_OPEN_PATH = "/api/deliveries/open";
 
 /** A delivery as the portal receives it: the stored link is never included. */

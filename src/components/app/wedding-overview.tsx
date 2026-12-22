@@ -1,4 +1,5 @@
-import { DeliveryLockedNotice, DeliveryOpenButton } from "@/components/deliveries/delivery-open-button";
+import { DeliveryOpenButton } from "@/components/deliveries/delivery-open-button";
+import { DeliveryLockedAction } from "@/components/deliveries/locked-delivery-card";
 import { canOpenDelivery } from "@/lib/delivery-access";
 import { ExpandableSection } from "./expandable-section";
 import { Link } from "@tanstack/react-router";
@@ -387,7 +388,9 @@ export function WeddingOverview() {
                 </p>
               )}
               {latest.locked ? (
-                <DeliveryLockedNotice className="mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-full border border-stone-200 bg-stone-50 px-4 text-sm font-medium text-stone-600" />
+                <div className="mt-4">
+                  <DeliveryLockedAction invoiceHash="wedding-invoices" variant="light" />
+                </div>
               ) : canOpenDelivery(latest) ? (
                 <DeliveryOpenButton
                   deliveryId={latest.id}

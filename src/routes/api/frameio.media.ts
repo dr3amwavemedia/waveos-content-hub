@@ -42,7 +42,15 @@ export const Route = createFileRoute("/api/frameio/media")({
             { _workspace_id: workspaceId } as never,
           );
           if ((unlocked as unknown) !== true)
-            return json({ configured: true, connected: false, locked: true, files: [] });
+            // Only the share's display name accompanies the locked state: no
+            // file names, thumbnails or links are read from Frame.io.
+            return json({
+              configured: true,
+              connected: false,
+              locked: true,
+              label: source.label,
+              files: [],
+            });
         }
 
         if (body.action === "status")

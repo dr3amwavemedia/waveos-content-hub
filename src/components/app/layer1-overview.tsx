@@ -42,7 +42,8 @@ import {
 } from "@/lib/delivery-access";
 import { useClientDeliveries } from "@/hooks/use-client-deliveries";
 import { useImpersonateClient } from "@/hooks/use-impersonation";
-import { DeliveryLockedNotice, DeliveryOpenButton } from "@/components/deliveries/delivery-open-button";
+import { DeliveryOpenButton } from "@/components/deliveries/delivery-open-button";
+import { LockedDeliveryCard } from "@/components/deliveries/locked-delivery-card";
 import { invoiceDiscountLabel } from "@/lib/invoice-discount";
 import { invoiceItemsFromJson, invoiceLineTotal, invoiceQuantityLabel } from "@/lib/invoice-items";
 import { cn } from "@/lib/utils";
@@ -306,10 +307,13 @@ export function Layer1Overview() {
     staleTime: 60_000,
     queryFn: async () => {
       const status = await getFrameioWorkspaceStatus(wsId!);
-      // A held share reports itself as not connected, so no file links load.
+      // A held share returns only its name, so no file links or thumbnails load.
+      if (status.locked) return { locked: true as const, label: status.label ?? null, files: [] };
       if (!status.connected) return null;
-      return listFrameioWorkspaceMedia(wsId!, "");
+      return { locked: false as const, ...(await listFrameioWorkspaceMedia(wsId!, "")) };
     },
+    refetchOnWindowFocus: "always",
+    refetchInterval: (query) => (query.state.data?.locked ? 20_000 : false),
   });
 
   const primaryInvoice = useMemo<Invoice | null>(() => {
@@ -421,6 +425,19 @@ export function Layer1Overview() {
         invoice={primaryInvoice}
         delivery={primaryDelivery}
       />
+
+      {frameioQ.data?.locked && (
+        <section className="space-y-3">
+          <p className="text-xs font-medium uppercase tracking-[0.18em] text-primary">Frame.io</p>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <LockedDeliveryCard
+              title={frameioQ.data.label ?? "Your Frame.io delivery"}
+              meta="Frame.io media"
+              icon={<Film className="h-5 w-5" />}
+            />
+          </div>
+        </section>
+      )}
 
       {frameioQ.data && frameioQ.data.files.length > 0 && (
         <section className="space-y-3">
@@ -793,8 +810,8 @@ function PrimaryActionBanner({ action }: { action: PrimaryAction }) {
       Icon = Lock;
       title = "Your content is locked";
       body = action.delivery.title
-        ? `"${action.delivery.title}" is ready. ${DELIVERY_LOCKED_COPY}`
-        : `Your delivery is ready. ${DELIVERY_LOCKED_COPY}`;
+        ? `"${action.delivery.title}" is ready. Pay the remaining invoice balance to open the full delivery.`
+        : "Your delivery is ready. Pay the remaining invoice balance to open the full delivery.";
       cta = { label: "View Your Content", to: "/deliveries" };
       break;
     case "contact":
@@ -1237,6 +1254,16 @@ export function DeliveryCard({ delivery }: { delivery: Delivery }) {
         ? FileText
         : ImageIcon;
 
+  if (delivery.locked)
+    return (
+      <LockedDeliveryCard
+        title={delivery.title}
+        meta={kindLabel}
+        delivered={delivered}
+        icon={<KindIcon className="h-5 w-5" />}
+      />
+    );
+
   return (
     <div className="surface-card space-y-5 p-5 sm:p-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1268,10 +1295,7 @@ export function DeliveryCard({ delivery }: { delivery: Delivery }) {
         </dl>
       )}
 
-      {delivery.locked ? (
-        <DeliveryLockedNotice />
-      ) : (
-        canOpen && (
+      {canOpen && (
           <DeliveryOpenButton
             deliveryId={delivery.id}
             className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition-all hover:brightness-110 sm:w-auto"
@@ -1279,7 +1303,6 @@ export function DeliveryCard({ delivery }: { delivery: Delivery }) {
             {ctaLabel}
             <ExternalLink className="h-4 w-4" />
           </DeliveryOpenButton>
-        )
       )}
       {canOpen && <PortalReturnHint />}
     </div>
