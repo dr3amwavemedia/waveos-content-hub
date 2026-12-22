@@ -1774,6 +1774,64 @@ export type Database = {
           },
         ]
       }
+      delivery_review_links: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          delivery_id: string | null
+          expires_at: string
+          id: string
+          last_opened_at: string | null
+          open_count: number
+          revoked_at: string | null
+          revoked_by: string | null
+          token_hash: string
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          delivery_id?: string | null
+          expires_at?: string
+          id?: string
+          last_opened_at?: string | null
+          open_count?: number
+          revoked_at?: string | null
+          revoked_by?: string | null
+          token_hash: string
+          workspace_id: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          delivery_id?: string | null
+          expires_at?: string
+          id?: string
+          last_opened_at?: string | null
+          open_count?: number
+          revoked_at?: string | null
+          revoked_by?: string | null
+          token_hash?: string
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "delivery_review_links_delivery_id_fkey"
+            columns: ["delivery_id"]
+            isOneToOne: false
+            referencedRelation: "client_deliveries"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "delivery_review_links_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       document_templates: {
         Row: {
           body: Json

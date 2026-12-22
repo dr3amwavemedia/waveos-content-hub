@@ -8,6 +8,7 @@ import { useWorkspace } from "@/components/app/workspace-context";
 import { useClientDeliveries } from "@/hooks/use-client-deliveries";
 import { useImpersonateClient } from "@/hooks/use-impersonation";
 import { LockedDeliveryCard } from "@/components/deliveries/locked-delivery-card";
+import { ShareDeliveryButton } from "@/components/deliveries/share-delivery-button";
 import {
   getFrameioWorkspaceStatus,
   listFrameioWorkspaceMedia,
@@ -121,6 +122,12 @@ function YourContentRoute() {
                 {frameioQ.data.files.length} {frameioQ.data.files.length === 1 ? "file" : "files"}
               </p>
             </div>
+            <ShareDeliveryButton
+              deliveryId={null}
+              title={frameioQ.data.label ?? "Frame.io delivery"}
+              locked={false}
+              canOpen
+            />
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
               {frameioQ.data.files.map((file) => (
                 <FrameioCard key={file.id} file={file} />

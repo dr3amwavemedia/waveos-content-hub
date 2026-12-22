@@ -62,6 +62,7 @@ import { Route as AuthenticatedVisionStudioRouteImport } from './routes/_authent
 import { Route as AuthenticatedWeddingContentRouteImport } from './routes/_authenticated/wedding-content'
 import { Route as ApiFrameioRouteImport } from './routes/api/frameio'
 import { Route as PromoTokenRouteImport } from './routes/promo/$token'
+import { Route as ReviewTokenRouteImport } from './routes/review.$token'
 import { Route as SocialConnectionsCallbackRouteImport } from './routes/social-connections.callback'
 import { Route as StoryboardTokenRouteImport } from './routes/storyboard.$token'
 import { Route as VisionTokenRouteImport } from './routes/vision/$token'
@@ -364,6 +365,11 @@ const PromoTokenRoute = PromoTokenRouteImport.update({
   path: '/promo/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ReviewTokenRoute = ReviewTokenRouteImport.update({
+  id: '/review/$token',
+  path: '/review/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SocialConnectionsCallbackRoute =
   SocialConnectionsCallbackRouteImport.update({
     id: '/social-connections/callback',
@@ -552,6 +558,7 @@ export interface FileRoutesByFullPath {
   '/wedding-content': typeof AuthenticatedWeddingContentRoute
   '/api/frameio': typeof ApiFrameioRouteWithChildren
   '/promo/$token': typeof PromoTokenRoute
+  '/review/$token': typeof ReviewTokenRoute
   '/social-connections/callback': typeof SocialConnectionsCallbackRoute
   '/storyboard/$token': typeof StoryboardTokenRoute
   '/vision/$token': typeof VisionTokenRoute
@@ -631,6 +638,7 @@ export interface FileRoutesByTo {
   '/wedding-content': typeof AuthenticatedWeddingContentRoute
   '/api/frameio': typeof ApiFrameioRouteWithChildren
   '/promo/$token': typeof PromoTokenRoute
+  '/review/$token': typeof ReviewTokenRoute
   '/social-connections/callback': typeof SocialConnectionsCallbackRoute
   '/storyboard/$token': typeof StoryboardTokenRoute
   '/vision/$token': typeof VisionTokenRoute
@@ -712,6 +720,7 @@ export interface FileRoutesById {
   '/_authenticated/wedding-content': typeof AuthenticatedWeddingContentRoute
   '/api/frameio': typeof ApiFrameioRouteWithChildren
   '/promo/$token': typeof PromoTokenRoute
+  '/review/$token': typeof ReviewTokenRoute
   '/social-connections/callback': typeof SocialConnectionsCallbackRoute
   '/storyboard/$token': typeof StoryboardTokenRoute
   '/vision/$token': typeof VisionTokenRoute
@@ -793,6 +802,7 @@ export interface FileRouteTypes {
     | '/wedding-content'
     | '/api/frameio'
     | '/promo/$token'
+    | '/review/$token'
     | '/social-connections/callback'
     | '/storyboard/$token'
     | '/vision/$token'
@@ -872,6 +882,7 @@ export interface FileRouteTypes {
     | '/wedding-content'
     | '/api/frameio'
     | '/promo/$token'
+    | '/review/$token'
     | '/social-connections/callback'
     | '/storyboard/$token'
     | '/vision/$token'
@@ -952,6 +963,7 @@ export interface FileRouteTypes {
     | '/_authenticated/wedding-content'
     | '/api/frameio'
     | '/promo/$token'
+    | '/review/$token'
     | '/social-connections/callback'
     | '/storyboard/$token'
     | '/vision/$token'
@@ -993,6 +1005,7 @@ export interface RootRouteChildren {
   Char91DotwellKnownChar93OauthProtectedResourceRoute: typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
   ApiFrameioRoute: typeof ApiFrameioRouteWithChildren
   PromoTokenRoute: typeof PromoTokenRoute
+  ReviewTokenRoute: typeof ReviewTokenRoute
   SocialConnectionsCallbackRoute: typeof SocialConnectionsCallbackRoute
   StoryboardTokenRoute: typeof StoryboardTokenRoute
   VisionTokenRoute: typeof VisionTokenRoute
@@ -1388,6 +1401,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PromoTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/review/$token': {
+      id: '/review/$token'
+      path: '/review/$token'
+      fullPath: '/review/$token'
+      preLoaderRoute: typeof ReviewTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/social-connections/callback': {
       id: '/social-connections/callback'
       path: '/social-connections/callback'
@@ -1716,6 +1736,7 @@ const rootRouteChildren: RootRouteChildren = {
     Char91DotwellKnownChar93OauthProtectedResourceRoute,
   ApiFrameioRoute: ApiFrameioRouteWithChildren,
   PromoTokenRoute: PromoTokenRoute,
+  ReviewTokenRoute: ReviewTokenRoute,
   SocialConnectionsCallbackRoute: SocialConnectionsCallbackRoute,
   StoryboardTokenRoute: StoryboardTokenRoute,
   VisionTokenRoute: VisionTokenRoute,
