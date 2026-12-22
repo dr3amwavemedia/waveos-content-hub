@@ -1,4 +1,5 @@
-import { DeliveryLockedNotice, DeliveryOpenButton } from "@/components/deliveries/delivery-open-button";
+import { DeliveryOpenButton } from "@/components/deliveries/delivery-open-button";
+import { DeliveryLockedAction } from "@/components/deliveries/locked-delivery-card";
 import { canOpenDelivery } from "@/lib/delivery-access";
 import { createFileRoute } from "@tanstack/react-router";
 import { ArrowRight, Film } from "lucide-react";
@@ -91,7 +92,9 @@ function WeddingContentRoute() {
                 <p className="mt-3 text-sm leading-6 text-stone-600">{featured.description}</p>
               )}
               {featured.locked ? (
-                <DeliveryLockedNotice className="mt-5 flex min-h-12 w-full items-center justify-center gap-2 rounded-full border border-stone-200 bg-stone-50 px-4 text-sm font-medium text-stone-600" />
+                <div className="mt-5">
+                  <DeliveryLockedAction invoiceHash="wedding-invoices" variant="light" />
+                </div>
               ) : canOpenDelivery(featured) ? (
                 <DeliveryOpenButton
                   deliveryId={featured.id}
@@ -120,7 +123,9 @@ function WeddingContentRoute() {
                     <p className="mt-1 text-sm text-stone-500">{formatWeddingDate(d.delivered_at)}</p>
                   )}
                   {d.locked ? (
-                    <DeliveryLockedNotice className="mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-full border border-stone-200 bg-stone-50 px-4 text-sm font-medium text-stone-600" />
+                    <div className="mt-4">
+                  <DeliveryLockedAction invoiceHash="wedding-invoices" variant="light" />
+                </div>
                   ) : canOpenDelivery(d) ? (
                     <DeliveryOpenButton
                       deliveryId={d.id}

@@ -176,5 +176,51 @@ test("Frame.io delivery media applies the payment hold for clients and View as C
   assert.ok(check > 0);
   assert.ok(check < frameioRoute.indexOf('if (body.action === "status")'));
   assert.match(frameioRoute, /auth\.manageable !== true \|\| body\.asClient === true/);
-  assert.match(frameioRoute, /connected: false, locked: true, files: \[\]/);
+  const locked = frameioRoute.slice(check, frameioRoute.indexOf('if (body.action === "status")'));
+  assert.match(locked, /connected: false,\s+locked: true,\s+label: source\.label,\s+files: \[\],/);
+  assert.doesNotMatch(locked, /share_url|listFrameioShareFiles|viewUrl/);
+});
+
+const lockedCard = read("src/components/deliveries/locked-delivery-card.tsx");
+const holdRule = read("supabase/migrations/20261222023755_enforce_client_delivery_payment_access.sql");
+const settlement = read("supabase/migrations/20261102233529_reconcile_waveos_production_baseline.sql");
+
+test("the locked preview card shows only safe details and sends the client to the invoice area", () => {
+  assert.match(lockedCard, /DELIVERY_PAY_TO_OPEN_COPY/);
+  assert.match(lockedCard, /to="\/home"\s+hash=\{invoiceHash\}/);
+  assert.match(lockedCard, /View invoice &amp; pay/);
+  // Generic drawn cover: nothing is fetched from a provider while locked.
+  assert.doesNotMatch(lockedCard, /<img|<video|https?:\/\/|thumbnail|href=/);
+  assert.match(lockedCard, /canViewClientFinancials/);
+});
+
+test("every delivery entry point renders the locked preview instead of hiding the delivery", () => {
+  const overview = read("src/components/app/layer1-overview.tsx");
+  const library = read("src/routes/_authenticated/deliveries.tsx");
+  assert.match(overview, /if \(delivery\.locked\)\s+return \(\s+<LockedDeliveryCard/);
+  assert.match(overview, /frameioQ\.data\?\.locked && \([\s\S]*?<LockedDeliveryCard/);
+  assert.match(library, /frameioLocked \? \([\s\S]*?<LockedDeliveryCard/);
+  for (const path of ["src/components/app/wedding-overview.tsx", "src/routes/_authenticated/wedding-content.tsx"])
+    assert.match(read(path), /<DeliveryLockedAction invoiceHash="wedding-invoices"/, path);
+});
+
+test("payment alone unlocks: the hold reads live invoice status, the switch is only an override", () => {
+  const blocked = holdRule.slice(
+    holdRule.indexOf("CREATE FUNCTION public.delivery_payment_blocked"),
+    holdRule.indexOf("REVOKE ALL ON FUNCTION public.delivery_payment_blocked"),
+  );
+  // A hold exists only while an enabled invoice is neither paid nor void, so
+  // settling the balance ends it; turning the switch off is the other way out.
+  assert.match(blocked, /AND invoice\.delivery_lock_enabled\s+AND invoice\.status NOT IN \('paid', 'void'\)/);
+  assert.match(blocked, /STABLE/);
+  // Recording the payment that clears the balance marks the invoice paid in
+  // the same statement, without touching the delivery lock switch.
+  assert.match(settlement, /settled := coalesce\(invoice\.amount_cents, 0\) > 0 AND paid_now >= invoice\.amount_cents;/);
+  const update = settlement.slice(settlement.indexOf("settled := coalesce(invoice.amount_cents, 0) > 0"));
+  const statement = update.slice(update.indexOf("UPDATE public.client_invoices"), update.indexOf("WHERE id = invoice.id;"));
+  assert.match(statement, /status = CASE WHEN settled THEN 'paid'::public\.invoice_status/);
+  assert.doesNotMatch(statement, /delivery_lock_enabled/);
+  // Neither gated helper nor the open route looks at the switch directly.
+  assert.doesNotMatch(migration, /delivery_lock_enabled/);
+  assert.doesNotMatch(route, /delivery_lock_enabled/);
 });
