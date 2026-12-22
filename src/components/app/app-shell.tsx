@@ -45,7 +45,7 @@ import { WorkspaceTour } from "./workspace-tour";
 import { NotificationsBell } from "./notifications-bell";
 
 import { cn } from "@/lib/utils";
-import { accountDisplayName, visibleAccountEmail } from "@/lib/identity-display";
+import { resolveAccountIdentity, visibleAccountEmail } from "@/lib/identity-display";
 import { supabase } from "@/integrations/supabase/client";
 import { WaveLogo } from "@/components/branding/wave-logo";
 import { useCurrentUser } from "@/hooks/use-waveos";
@@ -1055,15 +1055,25 @@ function UserFooter() {
     navigate({ to: "/auth", replace: true });
   }
 
-  const displayName =
-    impersonate.on || (!user?.isStaff && activeWorkspace?.businessNameOnly)
-      ? (activeWorkspace?.name ?? "Client preview")
-      : accountDisplayName({
-          firstName: user?.firstName,
-          lastName: user?.lastName,
-          email: user?.email,
-          fallback: "WaveOS user",
-        });
+  // While staff preview a client, only the previewed person's name counts as
+  // personal; the staff profile must never stand in for the client.
+  const identity = impersonate.on
+    ? resolveAccountIdentity({
+        firstName: impersonate.name,
+        workspaceName: activeWorkspace?.name,
+        businessNameOnly: true,
+        fallback: "Client preview",
+      })
+    : resolveAccountIdentity({
+        firstName: user?.firstName,
+        lastName: user?.lastName,
+        email: user?.email,
+        isStaff: user?.isStaff,
+        workspaceName: activeWorkspace?.name,
+        businessNameOnly: activeWorkspace?.businessNameOnly,
+        fallback: "WaveOS user",
+      });
+  const displayName = identity.displayName;
   const visibleEmail = visibleAccountEmail(user?.email);
   const staffPosition = user?.isStaff
     ? user.isDreamWaveOwner
@@ -1090,7 +1100,7 @@ function UserFooter() {
               ? "Client preview"
               : staffPosition
                 ? `${staffPosition} · Staff`
-                : (visibleEmail ?? "Client account")}
+                : (identity.companyLabel ?? visibleEmail ?? "Client account")}
           </div>
         </div>
         <NotificationsBell />

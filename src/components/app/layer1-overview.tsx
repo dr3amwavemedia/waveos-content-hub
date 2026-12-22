@@ -35,6 +35,7 @@ import { isValidHttpsUrl } from "@/lib/url-validation";
 import { invoiceDiscountLabel } from "@/lib/invoice-discount";
 import { invoiceItemsFromJson, invoiceLineTotal, invoiceQuantityLabel } from "@/lib/invoice-items";
 import { cn } from "@/lib/utils";
+import { resolveAccountIdentity } from "@/lib/identity-display";
 import { STATUS_LABELS } from "@/lib/permissions";
 import type { Database } from "@/integrations/supabase/types";
 import { WorkspaceBrandmark } from "@/components/branding/workspace-brandmark";
@@ -187,9 +188,14 @@ export function Layer1Overview() {
   }, [wsId]);
   const branding = useWorkspaceBranding(wsId);
 
-  const firstName = activeWorkspace?.businessNameOnly
-    ? activeWorkspace.name
-    : user?.firstName?.trim().split(/\s+/)[0] || null;
+  const firstName = resolveAccountIdentity({
+    firstName: user?.firstName,
+    lastName: user?.lastName,
+    isStaff: user?.isStaff,
+    workspaceName: activeWorkspace?.name,
+    businessNameOnly: activeWorkspace?.businessNameOnly,
+    fallback: "",
+  }).greetingName;
 
   const brandQ = useQuery({
     queryKey: ["layer1", "brand", wsId],
