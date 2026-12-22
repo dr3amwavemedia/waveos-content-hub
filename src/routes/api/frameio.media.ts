@@ -1,7 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
+  });
 
 export const Route = createFileRoute("/api/frameio/media")({
   server: {
@@ -14,11 +17,12 @@ export const Route = createFileRoute("/api/frameio/media")({
         const auth = await requireExternalMediaWorkspace(request, workspaceId);
         if (!auth) return json({ error: "not_authorized" }, 403);
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-        const { data } = await supabaseAdmin
+        const { data, error: sourceError } = await auth.db
           .from("workspace_frameio_sources" as never)
           .select("*")
           .eq("workspace_id", workspaceId)
           .maybeSingle();
+        if (sourceError) return json({ error: "frameio_source_unavailable" }, 503);
         const source = data as unknown as {
           label: string;
           share_url: string;
@@ -84,7 +88,7 @@ export const Route = createFileRoute("/api/frameio/media")({
         if (body.action === "preview_url") {
           const assetId = typeof body.assetId === "string" ? body.assetId : "";
           if (!assetId) return json({ error: "asset_required" }, 400);
-          const { data: assetData } = await supabaseAdmin
+          const { data: assetData } = await auth.db
             .from("media_assets")
             .select("id,workspace_id,source_provider,external_file_id,mime_type")
             .eq("id", assetId)
