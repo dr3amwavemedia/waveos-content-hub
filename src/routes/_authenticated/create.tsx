@@ -43,6 +43,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { publishContentItem } from "@/lib/publish.functions";
 import { releaseContentWithoutApproval } from "@/lib/approval-bypass.functions";
+import { canBypassFromStatus } from "@/lib/approval-bypass";
 import { waveAssist } from "@/lib/wave-assist.functions";
 import { SOCIAL_PLATFORM_GUIDANCE } from "@/lib/social-platform-guidance";
 import { preflightMediaAsset } from "@/lib/media-preflight";
@@ -783,7 +784,7 @@ function CreatePost() {
       return;
     setPublishing("schedule");
     try {
-      const id = await ensureSaved();
+      const id = withoutApproval && isReview ? (existing.data?.item?.id ?? savedId) : await ensureSaved();
       if (!id) return;
       const nextStatus = withoutApproval
         ? (
@@ -835,7 +836,7 @@ function CreatePost() {
     setPublishing("now");
     try {
       const shownPlatforms = [...platforms];
-      const id = await ensureSaved();
+      const id = withoutApproval && isReview ? (existing.data?.item?.id ?? savedId) : await ensureSaved();
       if (!id) return;
       // Publish exactly what is saved, and only if it matches what is shown.
       const { data: savedVariants, error: savedVariantsError } = await supabase
@@ -1461,7 +1462,7 @@ function CreatePost() {
             {canBypassApproval && (
               <PublishWithoutApproval
                 
-                disabled={isReview || locked || publishing !== null || !caption.trim() || !platforms.length}
+                disabled={!canBypassFromStatus(status) || reviewBusy || publishing !== null || !caption.trim() || !platforms.length}
                 canSchedule={canSchedule && Boolean(scheduledAt)}
                 onSchedule={() => void scheduleLater(true)}
                 onPublish={() => void publishNow(true)}
@@ -1526,7 +1527,7 @@ function CreatePost() {
             {canBypassApproval && (
               <PublishWithoutApproval
                 compact
-                disabled={isReview || locked || publishing !== null || !caption.trim() || !platforms.length}
+                disabled={!canBypassFromStatus(status) || reviewBusy || publishing !== null || !caption.trim() || !platforms.length}
                 canSchedule={canSchedule && Boolean(scheduledAt)}
                 onSchedule={() => void scheduleLater(true)}
                 onPublish={() => void publishNow(true)}

@@ -6,6 +6,8 @@ export type GlobalRoleRow = { role: string; staff_type?: string | null };
 export type BypassAction = "publish_now" | "schedule";
 
 export const APPROVAL_BYPASS_ACTIVITY = "content_approval_bypassed";
+export const PENDING_REVIEW_SKIPPED_NOTE =
+  "Review not completed: released without approval by a Dream Wave Media Social Manager.";
 export const APPROVAL_BYPASS_DENIED =
   "Publishing without approval is only available to Dream Wave Media Social Managers.";
 
@@ -14,7 +16,14 @@ export function isSocialManager(roles: GlobalRoleRow[]): boolean {
   return roles.some((row) => row.role === "dream_wave_team" && row.staff_type === "media_manager");
 }
 
-const RELEASABLE = new Set(["draft", "changes_requested", "approved", "scheduled", "failed"]);
+// A post waiting for admin or client review can be released too: the Social
+// Manager does not have to wait for that review to finish.
+const RELEASABLE = new Set(["draft", "in_review", "changes_requested", "approved", "failed"]);
+
+/** True when the Publish without approval action applies to a post in this state. */
+export function canBypassFromStatus(status: string): boolean {
+  return RELEASABLE.has(status);
+}
 
 export function approvalBypassRefusal(input: {
   roles: GlobalRoleRow[];
@@ -24,8 +33,8 @@ export function approvalBypassRefusal(input: {
   now: number;
 }): string | null {
   if (!isSocialManager(input.roles)) return APPROVAL_BYPASS_DENIED;
-  if (input.status === "in_review")
-    return "This post is already waiting for review. An admin must finish that review first.";
+  if (input.status === "scheduled")
+    return "This post is already scheduled. Open it from the calendar to change it.";
   if (!RELEASABLE.has(input.status)) return "This post can no longer be published or scheduled.";
   if (input.action === "schedule") {
     const when = input.scheduledAt ? Date.parse(input.scheduledAt) : Number.NaN;
@@ -61,6 +70,7 @@ export function approvalBypassAudit(input: {
   at: string;
   targets: BypassTarget[];
   title: string | null;
+  previousStatus: string;
 }) {
   return {
     release: input.action === "schedule" ? "scheduled" : "published_immediately",
@@ -68,6 +78,9 @@ export function approvalBypassAudit(input: {
     bypassed_at: input.at,
     bypassed_by_role: "social_manager",
     approval: "bypassed",
+    previous_status: input.previousStatus,
+    // True when an admin or client review was still open and was skipped.
+    pending_review_skipped: input.previousStatus === "in_review",
     client_approved: false,
     admin_approved: false,
     accounts: input.targets,
@@ -86,6 +99,8 @@ export type ApprovalBypassDeps = {
   /** Database release: re-checks the staff member against the workspace and changes the status. */
   release: (action: BypassAction, scheduledAt: string | null) => Promise<string>;
   loadTargets: (workspaceId: string) => Promise<BypassTarget[]>;
+  /** Notes on the open review that it was skipped. It is never marked approved. */
+  closePendingReview: (note: string) => Promise<void>;
   writeAudit: (entry: {
     workspace_id: string;
     actor_user_id: string;
@@ -117,6 +132,7 @@ export async function runApprovalBypass(
   const targets = await deps.loadTargets(item.workspace_id);
   if (!targets.length) throw new Error("Pick at least one platform before publishing.");
   const status = await deps.release(input.action, scheduledAt);
+  if (item.status === "in_review") await deps.closePendingReview(PENDING_REVIEW_SKIPPED_NOTE);
   await deps.writeAudit({
     workspace_id: item.workspace_id,
     actor_user_id: input.userId,
@@ -129,6 +145,7 @@ export async function runApprovalBypass(
       at: new Date(now).toISOString(),
       targets,
       title: item.title,
+      previousStatus: item.status,
     }),
   });
   return { status, workspaceId: item.workspace_id };

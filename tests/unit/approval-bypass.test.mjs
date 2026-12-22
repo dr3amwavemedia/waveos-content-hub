@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   APPROVAL_BYPASS_ACTIVITY,
   APPROVAL_BYPASS_DENIED,
+  PENDING_REVIEW_SKIPPED_NOTE,
+  canBypassFromStatus,
   approvalBypassTargets,
   isSocialManager,
   runApprovalBypass,
@@ -14,7 +16,7 @@ const LATER = "2026-12-23T15:00:00.000Z";
 const SOCIAL_MANAGER = [{ role: "dream_wave_team", staff_type: "media_manager" }];
 
 function harness({ roles, status = "draft", workspaceAllowed = true }) {
-  const calls = { release: [], audit: [] };
+  const calls = { release: [], audit: [], closed: [] };
   const deps = {
     loadRoles: async () => roles,
     loadItem: async () => ({ id: "post-1", workspace_id: "ws-1", status, title: "Holiday reel" }),
@@ -27,6 +29,7 @@ function harness({ roles, status = "draft", workspaceAllowed = true }) {
       if (!workspaceAllowed) throw new Error("not assigned");
       return action === "schedule" ? "scheduled" : "approved";
     },
+    closePendingReview: async (note) => void calls.closed.push(note),
     writeAudit: async (entry) => void calls.audit.push(entry),
   };
   return { deps, calls };
@@ -64,6 +67,8 @@ test("Social Manager publishes immediately without approval and the bypass is re
     bypassed_at: "2026-12-22T12:00:00.000Z",
     bypassed_by_role: "social_manager",
     approval: "bypassed",
+    previous_status: "draft",
+    pending_review_skipped: false,
     client_approved: false,
     admin_approved: false,
     accounts: [
@@ -130,7 +135,7 @@ test("scheduling constraints and review state are preserved", async () => {
     );
     assert.equal(calls.release.length, 0);
   }
-  for (const status of ["in_review", "publishing", "published", "archived"]) {
+  for (const status of ["scheduled", "publishing", "published", "archived"]) {
     const { deps, calls } = harness({ roles: SOCIAL_MANAGER, status });
     await assert.rejects(
       runApprovalBypass(deps, { userId: "sm-1", action: "publish_now", scheduledAt: null, now: NOW }),
@@ -179,7 +184,8 @@ test("the server function is the only route to the bypass and adds no publishing
   // Releasing never publishes: the normal publish path keeps every check.
   assert.doesNotMatch(fn, /publishContentItemWithZernio|zernioRequest/);
   // Only the audit insert uses elevated access.
-  assert.equal(fn.match(/supabaseAdmin\s*\./g)?.length, 1);
+  // Elevated access is used only for the audit entry and the skipped-review note.
+  assert.equal(fn.match(/supabaseAdmin\s*\./g)?.length, 2);
 
   const page = readFileSync("src/routes/_authenticated/create.tsx", "utf8");
   assert.match(page, /Publish without approval/);
@@ -196,4 +202,47 @@ test("the server function is the only route to the bypass and adds no publishing
     "utf8",
   );
   assert.match(sql, /can_staff_manage_workspace/);
+});
+
+test("a post awaiting admin or client review is released without waiting for that review", async () => {
+  for (const [action, scheduledAt, next, release] of [
+    ["publish_now", null, "approved", "published_immediately"],
+    ["schedule", LATER, "scheduled", "scheduled"],
+  ]) {
+    const { deps, calls } = harness({ roles: SOCIAL_MANAGER, status: "in_review" });
+    const result = await runApprovalBypass(deps, { userId: "sm-1", action, scheduledAt, now: NOW });
+    assert.equal(result.status, next);
+    assert.equal(calls.release.length, 1);
+    // The open review is noted as skipped, never marked approved.
+    assert.deepEqual(calls.closed, [PENDING_REVIEW_SKIPPED_NOTE]);
+    assert.doesNotMatch(PENDING_REVIEW_SKIPPED_NOTE, /\bapproved\b(?! by)/i);
+    const meta = calls.audit[0].safe_metadata;
+    assert.equal(meta.release, release);
+    assert.equal(meta.previous_status, "in_review");
+    assert.equal(meta.pending_review_skipped, true);
+    assert.equal(meta.client_approved, false);
+    assert.equal(meta.admin_approved, false);
+  }
+  // Nobody else can skip a pending review, and nothing is touched when they try.
+  for (const roles of [[{ role: "dream_wave_team", staff_type: "sales" }], [{ role: "client_owner" }], []]) {
+    const { deps, calls } = harness({ roles, status: "in_review" });
+    await assert.rejects(
+      runApprovalBypass(deps, { userId: "u", action: "publish_now", scheduledAt: null, now: NOW }),
+      { message: APPROVAL_BYPASS_DENIED },
+    );
+    assert.deepEqual([calls.release.length, calls.closed.length, calls.audit.length], [0, 0, 0]);
+  }
+  // A draft has no review to close.
+  const { deps, calls } = harness({ roles: SOCIAL_MANAGER });
+  await runApprovalBypass(deps, { userId: "sm-1", action: "publish_now", scheduledAt: null, now: NOW });
+  assert.equal(calls.closed.length, 0);
+
+  assert.equal(canBypassFromStatus("in_review"), true);
+  for (const status of ["scheduled", "publishing", "published", "archived"])
+    assert.equal(canBypassFromStatus(status), false);
+  const fn = readFileSync("src/lib/approval-bypass.functions.ts", "utf8");
+  assert.match(fn, /\.update\(\{ note \}\)/); // decision is left as pending
+  const page = readFileSync("src/routes/_authenticated/create.tsx", "utf8");
+  assert.match(page, /withoutApproval && isReview \? \(existing\.data\?\.item\?\.id \?\? savedId\) : await ensureSaved\(\)/);
+  assert.match(page, /disabled=\{!canBypassFromStatus\(status\)/);
 });
