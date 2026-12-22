@@ -42,7 +42,7 @@ export const releaseContentWithoutApproval = createServerFn({ method: "POST" })
         loadItem: async () => {
           const { data: item, error } = await client
             .from("content_items")
-            .select("id,workspace_id,status,title")
+            .select("id,workspace_id,status,title,metadata")
             .eq("id", data.contentId)
             .maybeSingle();
           if (error) throw error;
@@ -87,10 +87,11 @@ export const releaseContentWithoutApproval = createServerFn({ method: "POST" })
         },
         closePendingReview: async (note) => {
           const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-          // The decision stays "pending": the review was skipped, not approved.
+          // Closes the open review so it can never be decided later. The decision
+          // is left untouched: the review was skipped, not approved or rejected.
           const { error } = await supabaseAdmin
             .from("approvals")
-            .update({ note })
+            .update({ note, decided_at: new Date().toISOString() })
             .eq("content_item_id", data.contentId)
             .eq("decision", "pending");
           if (error) console.error("approval bypass review note failed", error.code);

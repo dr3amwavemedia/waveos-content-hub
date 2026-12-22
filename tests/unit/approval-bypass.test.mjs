@@ -15,11 +15,11 @@ const NOW = Date.parse("2026-12-22T12:00:00Z");
 const LATER = "2026-12-23T15:00:00.000Z";
 const SOCIAL_MANAGER = [{ role: "dream_wave_team", staff_type: "media_manager" }];
 
-function harness({ roles, status = "draft", workspaceAllowed = true }) {
+function harness({ roles, status = "draft", workspaceAllowed = true, metadata = {} }) {
   const calls = { release: [], audit: [], closed: [] };
   const deps = {
     loadRoles: async () => roles,
-    loadItem: async () => ({ id: "post-1", workspace_id: "ws-1", status, title: "Holiday reel" }),
+    loadItem: async () => ({ id: "post-1", workspace_id: "ws-1", status, title: "Holiday reel", metadata }),
     loadTargets: async () => [
       { platform: "instagram", accountIds: ["ig-1"] },
       { platform: "facebook", accountIds: ["fb-1"] },
@@ -69,6 +69,7 @@ test("Social Manager publishes immediately without approval and the bypass is re
     approval: "bypassed",
     previous_status: "draft",
     pending_review_skipped: false,
+    pending_review: null,
     client_approved: false,
     admin_approved: false,
     accounts: [
@@ -241,8 +242,57 @@ test("a post awaiting admin or client review is released without waiting for tha
   for (const status of ["scheduled", "publishing", "published", "archived"])
     assert.equal(canBypassFromStatus(status), false);
   const fn = readFileSync("src/lib/approval-bypass.functions.ts", "utf8");
-  assert.match(fn, /\.update\(\{ note \}\)/); // decision is left as pending
+  // The open review is closed with a note and a time; its decision is never set.
+  assert.match(fn, /\.update\(\{ note, decided_at: new Date\(\)\.toISOString\(\) \}\)/);
+  assert.doesNotMatch(fn, /decision: "(approved|rejected|changes_requested)"/);
   const page = readFileSync("src/routes/_authenticated/create.tsx", "utf8");
   assert.match(page, /withoutApproval && isReview \? \(existing\.data\?\.item\?\.id \?\? savedId\) : await ensureSaved\(\)/);
   assert.match(page, /disabled=\{!canBypassFromStatus\(status\)/);
+});
+
+test("pending admin review and pending client review are both skipped, for Schedule and Publish now", async () => {
+  const reviews = [
+    // Staff sent it to an admin or approver for review.
+    ["staff_requested_review", { approval_request: { action: "publish_now", staff_selected_mode: "approval" } }],
+    // The workspace requires approval, so it went to the client's approvers.
+    ["workspace_requires_approval", { approval_request: { action: "schedule" } }],
+  ];
+  for (const [origin, metadata] of reviews) {
+    for (const [action, scheduledAt, next] of [
+      ["publish_now", null, "approved"],
+      ["schedule", LATER, "scheduled"],
+    ]) {
+      const { deps, calls } = harness({ roles: SOCIAL_MANAGER, status: "in_review", metadata });
+      const result = await runApprovalBypass(deps, { userId: "sm-1", action, scheduledAt, now: NOW });
+      assert.equal(result.status, next, `${origin} ${action}`);
+      assert.deepEqual(calls.release, [{ action, scheduledAt }]);
+      assert.equal(calls.closed.length, 1);
+      const [entry] = calls.audit;
+      assert.equal(entry.action, "content_approval_bypassed");
+      assert.equal(entry.safe_metadata.pending_review, origin);
+      assert.equal(entry.safe_metadata.pending_review_skipped, true);
+      assert.equal(entry.safe_metadata.client_approved, false);
+      assert.equal(entry.safe_metadata.admin_approved, false);
+    }
+  }
+});
+
+test("terminal and ineligible posts stay refused with nothing changed", async () => {
+  for (const status of ["scheduled", "publishing", "published", "archived", "deleted", "unknown"]) {
+    for (const action of ["publish_now", "schedule"]) {
+      const { deps, calls } = harness({ roles: SOCIAL_MANAGER, status });
+      await assert.rejects(
+        runApprovalBypass(deps, { userId: "sm-1", action, scheduledAt: LATER, now: NOW }),
+      );
+      assert.deepEqual([calls.release.length, calls.closed.length, calls.audit.length], [0, 0, 0]);
+    }
+  }
+  // A deleted post is simply not found.
+  const { deps, calls } = harness({ roles: SOCIAL_MANAGER });
+  deps.loadItem = async () => null;
+  await assert.rejects(
+    runApprovalBypass(deps, { userId: "sm-1", action: "publish_now", scheduledAt: null, now: NOW }),
+    /not found/i,
+  );
+  assert.equal(calls.release.length, 0);
 });

@@ -44,6 +44,23 @@ export function approvalBypassRefusal(input: {
   return null;
 }
 
+/**
+ * Which review a post in review was waiting on. WaveOS has one review state:
+ * either staff asked an admin or client approver to review it, or the
+ * workspace requires approval and it went to the client's approvers.
+ */
+export function pendingReviewOrigin(
+  status: string,
+  metadata: unknown,
+): "staff_requested_review" | "workspace_requires_approval" | null {
+  if (status !== "in_review") return null;
+  const request = (metadata as { approval_request?: { staff_selected_mode?: unknown } } | null)
+    ?.approval_request;
+  return request?.staff_selected_mode === "approval"
+    ? "staff_requested_review"
+    : "workspace_requires_approval";
+}
+
 export type BypassTarget = { platform: string; accountIds: string[] };
 
 export function approvalBypassTargets(
@@ -71,6 +88,7 @@ export function approvalBypassAudit(input: {
   targets: BypassTarget[];
   title: string | null;
   previousStatus: string;
+  pendingReview: ReturnType<typeof pendingReviewOrigin>;
 }) {
   return {
     release: input.action === "schedule" ? "scheduled" : "published_immediately",
@@ -81,6 +99,7 @@ export function approvalBypassAudit(input: {
     previous_status: input.previousStatus,
     // True when an admin or client review was still open and was skipped.
     pending_review_skipped: input.previousStatus === "in_review",
+    pending_review: input.pendingReview,
     client_approved: false,
     admin_approved: false,
     accounts: input.targets,
@@ -95,6 +114,7 @@ export type ApprovalBypassDeps = {
     workspace_id: string;
     status: string;
     title: string | null;
+    metadata?: unknown;
   } | null>;
   /** Database release: re-checks the staff member against the workspace and changes the status. */
   release: (action: BypassAction, scheduledAt: string | null) => Promise<string>;
@@ -146,6 +166,7 @@ export async function runApprovalBypass(
       targets,
       title: item.title,
       previousStatus: item.status,
+      pendingReview: pendingReviewOrigin(item.status, item.metadata),
     }),
   });
   return { status, workspaceId: item.workspace_id };
