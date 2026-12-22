@@ -42,6 +42,7 @@ import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { publishContentItem } from "@/lib/publish.functions";
+import { releaseContentWithoutApproval } from "@/lib/approval-bypass.functions";
 import { waveAssist } from "@/lib/wave-assist.functions";
 import { SOCIAL_PLATFORM_GUIDANCE } from "@/lib/social-platform-guidance";
 import { preflightMediaAsset } from "@/lib/media-preflight";
@@ -101,7 +102,7 @@ import {
   decideContentReview,
 } from "@/lib/content-review.functions";
 import { canManageContentReview } from "@/lib/content-review";
-import { useCurrentUser } from "@/hooks/use-waveos";
+import { useActualCurrentUser, useCurrentUser } from "@/hooks/use-waveos";
 
 export const Route = createFileRoute("/_authenticated/create")({
   component: () => (
@@ -492,6 +493,10 @@ function CreatePost() {
   }, [search.studio, search.media, workspaceId, search.id]);
 
   const publishFn = useServerFn(publishContentItem);
+  const releaseWithoutApproval = useServerFn(releaseContentWithoutApproval);
+  // Signed-in identity, not an acted-as one: the server checks the same person.
+  const { data: actualUser } = useActualCurrentUser();
+  const canBypassApproval = Boolean(actualUser?.isStaff && actualUser.staffType === "media_manager");
   const assist = useServerFn(waveAssist);
 
   const [publishing, setPublishing] = useState<null | "now" | "schedule">(null);
@@ -736,7 +741,10 @@ function CreatePost() {
     }
   }
 
-  async function handleScheduleLater() {
+  const handleScheduleLater = () => void scheduleLater(false);
+  const handlePublishNow = () => void publishNow(false);
+
+  async function scheduleLater(withoutApproval: boolean) {
     if (!workspaceId) return;
     if (!canSchedule)
       return toast.info(
@@ -766,15 +774,28 @@ function CreatePost() {
     if (Number.isNaN(when.getTime()) || when.getTime() < Date.now() + 60_000) {
       return toast.error("Schedule time must be in the future");
     }
+    if (
+      withoutApproval &&
+      !confirm(
+        `${destinationTitle}\n\n${destinations.map((line) => `• ${line.text}`).join("\n")}\n\nSchedule for ${when.toLocaleString()} without admin or client approval? This is recorded under your name.`,
+      )
+    )
+      return;
     setPublishing("schedule");
     try {
       const id = await ensureSaved();
       if (!id) return;
-      const nextStatus = await submitForApproval.mutateAsync({
-        contentId: id,
-        requestedAction: "schedule",
-        scheduledAt: when.toISOString(),
-      });
+      const nextStatus = withoutApproval
+        ? (
+            await releaseWithoutApproval({
+              data: { contentId: id, action: "schedule", scheduledAt: when.toISOString() },
+            })
+          ).status
+        : await submitForApproval.mutateAsync({
+            contentId: id,
+            requestedAction: "schedule",
+            scheduledAt: when.toISOString(),
+          });
       qc.invalidateQueries({ queryKey: ["content-items"] });
       if (nextStatus === "in_review") {
         toast.success(`Submitted for approval to schedule ${when.toLocaleString()}`);
@@ -790,7 +811,7 @@ function CreatePost() {
     }
   }
 
-  async function handlePublishNow() {
+  async function publishNow(withoutApproval: boolean) {
     if (!workspaceId) return;
     if (!caption.trim()) return toast.error("Add a caption before publishing");
     if (!platforms.length) return toast.error("Pick at least one platform");
@@ -841,15 +862,17 @@ function CreatePost() {
       );
       if (
         !confirm(
-          `${destinationHeadline(lines)}\n\n${lines.map((line) => `• ${line.text}`).join("\n")}\n\nPublish right now?`,
+          `${destinationHeadline(lines)}\n\n${lines.map((line) => `• ${line.text}`).join("\n")}\n\n${withoutApproval ? "Publish right now without admin or client approval? This is recorded under your name." : "Publish right now?"}`,
         )
       )
         return;
-      const nextStatus = await submitForApproval.mutateAsync({
-        contentId: id,
-        requestedAction: "publish_now",
-        scheduledAt: null,
-      });
+      const nextStatus = withoutApproval
+        ? (await releaseWithoutApproval({ data: { contentId: id, action: "publish_now" } })).status
+        : await submitForApproval.mutateAsync({
+            contentId: id,
+            requestedAction: "publish_now",
+            scheduledAt: null,
+          });
       if (nextStatus === "in_review") {
         toast.success("Submitted for approval. It will publish after an approver releases it.");
         navigate({ to: "/approvals" });
@@ -1434,6 +1457,16 @@ function CreatePost() {
                 Post now
               </button>
             </div>
+
+            {canBypassApproval && (
+              <PublishWithoutApproval
+                
+                disabled={isReview || locked || publishing !== null || !caption.trim() || !platforms.length}
+                canSchedule={canSchedule && Boolean(scheduledAt)}
+                onSchedule={() => void scheduleLater(true)}
+                onPublish={() => void publishNow(true)}
+              />
+            )}
           </div>
 
           <div className="surface-card space-y-3 p-5">
@@ -1469,7 +1502,7 @@ function CreatePost() {
             variant="secondary"
             disabled={isReview || locked || publishing !== null || !canSchedule}
             onClick={() => {
-              if (scheduledAt) void handleScheduleLater();
+              if (scheduledAt) handleScheduleLater();
               else
                 window.document
                   .getElementById("post-schedule")
@@ -1489,6 +1522,16 @@ function CreatePost() {
             Publish
           </Button>
         </div>
+
+            {canBypassApproval && (
+              <PublishWithoutApproval
+                compact
+                disabled={isReview || locked || publishing !== null || !caption.trim() || !platforms.length}
+                canSchedule={canSchedule && Boolean(scheduledAt)}
+                onSchedule={() => void scheduleLater(true)}
+                onPublish={() => void publishNow(true)}
+              />
+            )}
       </div>
 
       {duplicateGuard && (
@@ -3608,4 +3651,55 @@ function loadGooglePickerScript() {
     throw reason;
   });
   return googlePickerLoader;
+}
+
+function PublishWithoutApproval({
+  compact = false,
+  disabled,
+  canSchedule,
+  onSchedule,
+  onPublish,
+}: {
+  compact?: boolean;
+  disabled: boolean;
+  canSchedule: boolean;
+  onSchedule: () => void;
+  onPublish: () => void;
+}) {
+  return (
+    <div
+      data-testid="publish-without-approval"
+      className={compact ? "mt-2 border-t border-border pt-2" : "border-t border-border pt-4"}
+    >
+      <div className="text-xs font-semibold text-foreground">Publish without approval</div>
+      {!compact && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          Social Manager only. Skips admin and client approval and is recorded under your name.
+        </p>
+      )}
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          className="min-h-11 min-w-0"
+          disabled={disabled || !canSchedule}
+          title={canSchedule ? undefined : "Choose a date and time first"}
+          onClick={onSchedule}
+        >
+          <CalendarClock className="size-4 shrink-0" />
+          <span className="truncate">Schedule</span>
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          className="min-h-11 min-w-0"
+          disabled={disabled}
+          onClick={onPublish}
+        >
+          <Send className="size-4 shrink-0" />
+          <span className="truncate">Publish now</span>
+        </Button>
+      </div>
+    </div>
+  );
 }
