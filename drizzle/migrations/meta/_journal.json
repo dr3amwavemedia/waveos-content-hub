@@ -211,6 +211,13 @@
       "when": 1797792499870,
       "tag": "0029_add_invoice_discount_fields_and_line_total",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1797913363111,
+      "tag": "0030_enforce_client_delivery_payment_access",
+      "breakpoints": true
     }
   ]
 }
