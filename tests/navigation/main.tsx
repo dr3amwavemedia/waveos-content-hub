@@ -33,7 +33,7 @@ function GalleryFixture() {
       source_provider: "frameio",
       thumbnail_url: null,
     }));
-    cache.setQueryData(["your-content", "gallery", "synthetic", "", "all"], {
+    cache.setQueryData(["your-content", "gallery", "synthetic", "", "all", false], {
       pages: [assets],
       pageParams: [0],
     });
