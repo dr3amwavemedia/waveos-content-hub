@@ -4603,6 +4603,7 @@ export type Database = {
       }
       workspace_frameio_sources: {
         Row: {
+          assigned_at: string
           assigned_by: string | null
           created_at: string
           frameio_account_id: string | null
@@ -4616,6 +4617,7 @@ export type Database = {
           workspace_id: string
         }
         Insert: {
+          assigned_at?: string
           assigned_by?: string | null
           created_at?: string
           frameio_account_id?: string | null
@@ -4629,6 +4631,7 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          assigned_at?: string
           assigned_by?: string | null
           created_at?: string
           frameio_account_id?: string | null
@@ -5446,11 +5449,23 @@ export type Database = {
         Args: { _delivery_id: string }
         Returns: boolean
       }
+      delivery_payment_blocked: {
+        Args: {
+          _available_since: string
+          _delivery_id: string
+          _workspace_id: string
+        }
+        Returns: boolean
+      }
       ensure_production_checklist: {
         Args: { _project_id: string }
         Returns: number
       }
       expire_os_promo_trials: { Args: never; Returns: number }
+      frameio_delivery_access_unlocked: {
+        Args: { _workspace_id: string }
+        Returns: boolean
+      }
       get_access_audit_users: {
         Args: never
         Returns: {
