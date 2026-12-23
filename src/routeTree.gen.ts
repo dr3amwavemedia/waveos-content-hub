@@ -62,11 +62,13 @@ import { Route as AuthenticatedVisionStudioRouteImport } from './routes/_authent
 import { Route as AuthenticatedWeddingContentRouteImport } from './routes/_authenticated/wedding-content'
 import { Route as ApiFrameioRouteImport } from './routes/api/frameio'
 import { Route as PromoTokenRouteImport } from './routes/promo/$token'
+import { Route as ReviewTokenRouteImport } from './routes/review.$token'
 import { Route as SocialConnectionsCallbackRouteImport } from './routes/social-connections.callback'
 import { Route as StoryboardTokenRouteImport } from './routes/storyboard.$token'
 import { Route as VisionTokenRouteImport } from './routes/vision/$token'
 import { Route as DotlovableOauthConsentRouteImport } from './routes/[.]lovable.oauth.consent'
 import { Route as AuthenticatedVisionBoardBoardIdRouteImport } from './routes/_authenticated/vision-board.$boardId'
+import { Route as ApiDeliveriesOpenRouteImport } from './routes/api/deliveries.open'
 import { Route as ApiExternalMediaProviderRouteImport } from './routes/api/external-media/$provider'
 import { Route as ApiFrameioCallbackRouteImport } from './routes/api/frameio.callback'
 import { Route as ApiFrameioMediaRouteImport } from './routes/api/frameio.media'
@@ -363,6 +365,11 @@ const PromoTokenRoute = PromoTokenRouteImport.update({
   path: '/promo/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ReviewTokenRoute = ReviewTokenRouteImport.update({
+  id: '/review/$token',
+  path: '/review/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SocialConnectionsCallbackRoute =
   SocialConnectionsCallbackRouteImport.update({
     id: '/social-connections/callback',
@@ -390,6 +397,11 @@ const AuthenticatedVisionBoardBoardIdRoute =
     path: '/$boardId',
     getParentRoute: () => AuthenticatedVisionBoardRoute,
   } as any)
+const ApiDeliveriesOpenRoute = ApiDeliveriesOpenRouteImport.update({
+  id: '/api/deliveries/open',
+  path: '/api/deliveries/open',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiExternalMediaProviderRoute =
   ApiExternalMediaProviderRouteImport.update({
     id: '/api/external-media/$provider',
@@ -546,11 +558,13 @@ export interface FileRoutesByFullPath {
   '/wedding-content': typeof AuthenticatedWeddingContentRoute
   '/api/frameio': typeof ApiFrameioRouteWithChildren
   '/promo/$token': typeof PromoTokenRoute
+  '/review/$token': typeof ReviewTokenRoute
   '/social-connections/callback': typeof SocialConnectionsCallbackRoute
   '/storyboard/$token': typeof StoryboardTokenRoute
   '/vision/$token': typeof VisionTokenRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
   '/vision-board/$boardId': typeof AuthenticatedVisionBoardBoardIdRoute
+  '/api/deliveries/open': typeof ApiDeliveriesOpenRoute
   '/api/external-media/$provider': typeof ApiExternalMediaProviderRouteWithChildren
   '/api/frameio/callback': typeof ApiFrameioCallbackRoute
   '/api/frameio/media': typeof ApiFrameioMediaRoute
@@ -624,11 +638,13 @@ export interface FileRoutesByTo {
   '/wedding-content': typeof AuthenticatedWeddingContentRoute
   '/api/frameio': typeof ApiFrameioRouteWithChildren
   '/promo/$token': typeof PromoTokenRoute
+  '/review/$token': typeof ReviewTokenRoute
   '/social-connections/callback': typeof SocialConnectionsCallbackRoute
   '/storyboard/$token': typeof StoryboardTokenRoute
   '/vision/$token': typeof VisionTokenRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
   '/vision-board/$boardId': typeof AuthenticatedVisionBoardBoardIdRoute
+  '/api/deliveries/open': typeof ApiDeliveriesOpenRoute
   '/api/external-media/$provider': typeof ApiExternalMediaProviderRouteWithChildren
   '/api/frameio/callback': typeof ApiFrameioCallbackRoute
   '/api/frameio/media': typeof ApiFrameioMediaRoute
@@ -704,11 +720,13 @@ export interface FileRoutesById {
   '/_authenticated/wedding-content': typeof AuthenticatedWeddingContentRoute
   '/api/frameio': typeof ApiFrameioRouteWithChildren
   '/promo/$token': typeof PromoTokenRoute
+  '/review/$token': typeof ReviewTokenRoute
   '/social-connections/callback': typeof SocialConnectionsCallbackRoute
   '/storyboard/$token': typeof StoryboardTokenRoute
   '/vision/$token': typeof VisionTokenRoute
   '/.lovable/oauth/consent': typeof DotlovableOauthConsentRoute
   '/_authenticated/vision-board/$boardId': typeof AuthenticatedVisionBoardBoardIdRoute
+  '/api/deliveries/open': typeof ApiDeliveriesOpenRoute
   '/api/external-media/$provider': typeof ApiExternalMediaProviderRouteWithChildren
   '/api/frameio/callback': typeof ApiFrameioCallbackRoute
   '/api/frameio/media': typeof ApiFrameioMediaRoute
@@ -784,11 +802,13 @@ export interface FileRouteTypes {
     | '/wedding-content'
     | '/api/frameio'
     | '/promo/$token'
+    | '/review/$token'
     | '/social-connections/callback'
     | '/storyboard/$token'
     | '/vision/$token'
     | '/.lovable/oauth/consent'
     | '/vision-board/$boardId'
+    | '/api/deliveries/open'
     | '/api/external-media/$provider'
     | '/api/frameio/callback'
     | '/api/frameio/media'
@@ -862,11 +882,13 @@ export interface FileRouteTypes {
     | '/wedding-content'
     | '/api/frameio'
     | '/promo/$token'
+    | '/review/$token'
     | '/social-connections/callback'
     | '/storyboard/$token'
     | '/vision/$token'
     | '/.lovable/oauth/consent'
     | '/vision-board/$boardId'
+    | '/api/deliveries/open'
     | '/api/external-media/$provider'
     | '/api/frameio/callback'
     | '/api/frameio/media'
@@ -941,11 +963,13 @@ export interface FileRouteTypes {
     | '/_authenticated/wedding-content'
     | '/api/frameio'
     | '/promo/$token'
+    | '/review/$token'
     | '/social-connections/callback'
     | '/storyboard/$token'
     | '/vision/$token'
     | '/.lovable/oauth/consent'
     | '/_authenticated/vision-board/$boardId'
+    | '/api/deliveries/open'
     | '/api/external-media/$provider'
     | '/api/frameio/callback'
     | '/api/frameio/media'
@@ -981,10 +1005,12 @@ export interface RootRouteChildren {
   Char91DotwellKnownChar93OauthProtectedResourceRoute: typeof Char91DotwellKnownChar93OauthProtectedResourceRoute
   ApiFrameioRoute: typeof ApiFrameioRouteWithChildren
   PromoTokenRoute: typeof PromoTokenRoute
+  ReviewTokenRoute: typeof ReviewTokenRoute
   SocialConnectionsCallbackRoute: typeof SocialConnectionsCallbackRoute
   StoryboardTokenRoute: typeof StoryboardTokenRoute
   VisionTokenRoute: typeof VisionTokenRoute
   DotlovableOauthConsentRoute: typeof DotlovableOauthConsentRoute
+  ApiDeliveriesOpenRoute: typeof ApiDeliveriesOpenRoute
   ApiExternalMediaProviderRoute: typeof ApiExternalMediaProviderRouteWithChildren
   ApiOutlookCalendarRoute: typeof ApiOutlookCalendarRoute
   ApiOutlookCallbackRoute: typeof ApiOutlookCallbackRoute
@@ -1375,6 +1401,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PromoTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/review/$token': {
+      id: '/review/$token'
+      path: '/review/$token'
+      fullPath: '/review/$token'
+      preLoaderRoute: typeof ReviewTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/social-connections/callback': {
       id: '/social-connections/callback'
       path: '/social-connections/callback'
@@ -1409,6 +1442,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/vision-board/$boardId'
       preLoaderRoute: typeof AuthenticatedVisionBoardBoardIdRouteImport
       parentRoute: typeof AuthenticatedVisionBoardRoute
+    }
+    '/api/deliveries/open': {
+      id: '/api/deliveries/open'
+      path: '/api/deliveries/open'
+      fullPath: '/api/deliveries/open'
+      preLoaderRoute: typeof ApiDeliveriesOpenRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/api/external-media/$provider': {
       id: '/api/external-media/$provider'
@@ -1696,10 +1736,12 @@ const rootRouteChildren: RootRouteChildren = {
     Char91DotwellKnownChar93OauthProtectedResourceRoute,
   ApiFrameioRoute: ApiFrameioRouteWithChildren,
   PromoTokenRoute: PromoTokenRoute,
+  ReviewTokenRoute: ReviewTokenRoute,
   SocialConnectionsCallbackRoute: SocialConnectionsCallbackRoute,
   StoryboardTokenRoute: StoryboardTokenRoute,
   VisionTokenRoute: VisionTokenRoute,
   DotlovableOauthConsentRoute: DotlovableOauthConsentRoute,
+  ApiDeliveriesOpenRoute: ApiDeliveriesOpenRoute,
   ApiExternalMediaProviderRoute: ApiExternalMediaProviderRouteWithChildren,
   ApiOutlookCalendarRoute: ApiOutlookCalendarRoute,
   ApiOutlookCallbackRoute: ApiOutlookCallbackRoute,

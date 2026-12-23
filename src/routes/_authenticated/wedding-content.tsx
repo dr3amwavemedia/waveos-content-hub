@@ -1,3 +1,7 @@
+import { DeliveryOpenButton } from "@/components/deliveries/delivery-open-button";
+import { ShareDeliveryButton } from "@/components/deliveries/share-delivery-button";
+import { DeliveryLockedAction } from "@/components/deliveries/locked-delivery-card";
+import { canOpenDelivery } from "@/lib/delivery-access";
 import { createFileRoute } from "@tanstack/react-router";
 import { ArrowRight, Film } from "lucide-react";
 
@@ -88,15 +92,27 @@ function WeddingContentRoute() {
               {featured.description && (
                 <p className="mt-3 text-sm leading-6 text-stone-600">{featured.description}</p>
               )}
-              <a
-                href={featured.url ?? undefined}
-                target="_blank"
-                rel="noopener noreferrer"
+              {featured.locked ? (
+                <div className="mt-5">
+                  <DeliveryLockedAction invoiceHash="wedding-invoices" variant="light" />
+                </div>
+              ) : canOpenDelivery(featured) ? (
+                <DeliveryOpenButton
+                  deliveryId={featured.id}
                 className="mt-5 flex min-h-12 w-full items-center justify-center gap-2 rounded-full text-sm font-semibold text-white sm:w-auto sm:min-w-64"
                 style={{ background: palette.accent }}
-              >
+                >
                 {deliveryActionLabel(featured)} <ArrowRight className="h-4 w-4" />
-              </a>
+                </DeliveryOpenButton>
+              ) : null}
+                <ShareDeliveryButton
+                  deliveryId={featured.id}
+                  title={featured.title}
+                  locked={featured.locked}
+                  canOpen={canOpenDelivery(featured)}
+                  className="mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-full border text-sm font-semibold"
+                  style={{ borderColor: palette.border, color: palette.ink }}
+                />
             </div>
           </section>
 
@@ -115,15 +131,27 @@ function WeddingContentRoute() {
                   {d.delivered_at && (
                     <p className="mt-1 text-sm text-stone-500">{formatWeddingDate(d.delivered_at)}</p>
                   )}
-                  <a
-                    href={d.url ?? undefined}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                  {d.locked ? (
+                    <div className="mt-4">
+                  <DeliveryLockedAction invoiceHash="wedding-invoices" variant="light" />
+                </div>
+                  ) : canOpenDelivery(d) ? (
+                    <DeliveryOpenButton
+                      deliveryId={d.id}
                     className="mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-full border text-sm font-semibold"
                     style={{ borderColor: palette.border, color: palette.ink }}
-                  >
+                    >
                     {deliveryActionLabel(d)} <ArrowRight className="h-4 w-4" />
-                  </a>
+                    </DeliveryOpenButton>
+                  ) : null}
+                <ShareDeliveryButton
+                  deliveryId={d.id}
+                  title={d.title}
+                  locked={d.locked}
+                  canOpen={canOpenDelivery(d)}
+                  className="mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-full border text-sm font-semibold"
+                  style={{ borderColor: palette.border, color: palette.ink }}
+                />
                 </div>
               ))}
             </div>

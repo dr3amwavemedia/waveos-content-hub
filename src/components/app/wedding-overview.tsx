@@ -1,3 +1,7 @@
+import { DeliveryOpenButton } from "@/components/deliveries/delivery-open-button";
+import { ShareDeliveryButton } from "@/components/deliveries/share-delivery-button";
+import { DeliveryLockedAction } from "@/components/deliveries/locked-delivery-card";
+import { canOpenDelivery } from "@/lib/delivery-access";
 import { ExpandableSection } from "./expandable-section";
 import { Link } from "@tanstack/react-router";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
@@ -384,15 +388,27 @@ export function WeddingOverview() {
                   {formatWeddingDate(latest.delivered_at)}
                 </p>
               )}
-              <a
-                href={latest.url ?? undefined}
-                target="_blank"
-                rel="noopener noreferrer"
+              {latest.locked ? (
+                <div className="mt-4">
+                  <DeliveryLockedAction invoiceHash="wedding-invoices" variant="light" />
+                </div>
+              ) : canOpenDelivery(latest) ? (
+                <DeliveryOpenButton
+                  deliveryId={latest.id}
                 className="mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-full text-sm font-semibold text-white"
                 style={{ background: palette.accent }}
-              >
+                >
                 {deliveryActionLabel(latest)} <ArrowRight className="h-4 w-4" />
-              </a>
+                </DeliveryOpenButton>
+              ) : null}
+                <ShareDeliveryButton
+                  deliveryId={latest.id}
+                  title={latest.title}
+                  locked={latest.locked}
+                  canOpen={canOpenDelivery(latest)}
+                  className="mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-full border text-sm font-semibold"
+                  style={{ borderColor: palette.border, color: palette.ink }}
+                />
             </div>
           </div>
         ) : (

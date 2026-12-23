@@ -8,7 +8,16 @@ import { isValidHttpsUrl } from "@/lib/url-validation";
 import { GallerySwipeSurface } from "./gallery-swipe-surface";
 
 const PAGE_SIZE = 24;
-export function DeliveryGallery({ workspaceId, name }: { workspaceId: string; name: string }) {
+export function DeliveryGallery({
+  workspaceId,
+  name,
+  hideFrameio = false,
+}: {
+  workspaceId: string;
+  name: string;
+  /** View as Client with a held Frame.io share: leave its imported copies out. */
+  hideFrameio?: boolean;
+}) {
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("all");
@@ -26,7 +35,7 @@ export function DeliveryGallery({ workspaceId, name }: { workspaceId: string; na
     return () => clearTimeout(timer);
   }, [search]);
   const media = useInfiniteQuery({
-    queryKey: ["your-content", "gallery", workspaceId, query, kind],
+    queryKey: ["your-content", "gallery", workspaceId, query, kind, hideFrameio],
     initialPageParam: 0,
     queryFn: async ({ pageParam }) => {
       let request = supabase
@@ -38,6 +47,7 @@ export function DeliveryGallery({ workspaceId, name }: { workspaceId: string; na
         .order("id");
       if (query) request = request.ilike("name", `%${query.replace(/[\\%_]/g, "\\$&")}%`);
       if (kind !== "all") request = request.like("mime_type", `${kind}/%`);
+      if (hideFrameio) request = request.neq("source_provider", "frameio");
       const { data, error } = await request.range(pageParam, pageParam + PAGE_SIZE - 1);
       if (error) throw error;
       return (data ?? []) as MediaAsset[];

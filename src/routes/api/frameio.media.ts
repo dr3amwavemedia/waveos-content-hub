@@ -33,6 +33,26 @@ export const Route = createFileRoute("/api/frameio/media")({
         } | null;
         if (!source) return json({ configured: true, connected: false, files: [] });
 
+        // This handler reads with elevated access, so the payment hold has to be
+        // applied here as well. Clients, and staff previewing as the client, get
+        // the live answer on every request; staff managing the share are exempt.
+        if (body.action !== "sync" && (auth.manageable !== true || body.asClient === true)) {
+          const { data: unlocked } = await auth.db.rpc(
+            "frameio_delivery_access_unlocked" as never,
+            { _workspace_id: workspaceId } as never,
+          );
+          if ((unlocked as unknown) !== true)
+            // Only the share's display name accompanies the locked state: no
+            // file names, thumbnails or links are read from Frame.io.
+            return json({
+              configured: true,
+              connected: false,
+              locked: true,
+              label: source.label,
+              files: [],
+            });
+        }
+
         if (body.action === "status")
           return json({
             configured: true,

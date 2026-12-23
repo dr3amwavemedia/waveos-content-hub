@@ -1774,6 +1774,64 @@ export type Database = {
           },
         ]
       }
+      delivery_review_links: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          delivery_id: string | null
+          expires_at: string
+          id: string
+          last_opened_at: string | null
+          open_count: number
+          revoked_at: string | null
+          revoked_by: string | null
+          token_hash: string
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          delivery_id?: string | null
+          expires_at?: string
+          id?: string
+          last_opened_at?: string | null
+          open_count?: number
+          revoked_at?: string | null
+          revoked_by?: string | null
+          token_hash: string
+          workspace_id: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          delivery_id?: string | null
+          expires_at?: string
+          id?: string
+          last_opened_at?: string | null
+          open_count?: number
+          revoked_at?: string | null
+          revoked_by?: string | null
+          token_hash?: string
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "delivery_review_links_delivery_id_fkey"
+            columns: ["delivery_id"]
+            isOneToOne: false
+            referencedRelation: "client_deliveries"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "delivery_review_links_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       document_templates: {
         Row: {
           body: Json
@@ -4545,6 +4603,7 @@ export type Database = {
       }
       workspace_frameio_sources: {
         Row: {
+          assigned_at: string
           assigned_by: string | null
           created_at: string
           frameio_account_id: string | null
@@ -4558,6 +4617,7 @@ export type Database = {
           workspace_id: string
         }
         Insert: {
+          assigned_at?: string
           assigned_by?: string | null
           created_at?: string
           frameio_account_id?: string | null
@@ -4571,6 +4631,7 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          assigned_at?: string
           assigned_by?: string | null
           created_at?: string
           frameio_account_id?: string | null
@@ -5388,11 +5449,23 @@ export type Database = {
         Args: { _delivery_id: string }
         Returns: boolean
       }
+      delivery_payment_blocked: {
+        Args: {
+          _available_since: string
+          _delivery_id: string
+          _workspace_id: string
+        }
+        Returns: boolean
+      }
       ensure_production_checklist: {
         Args: { _project_id: string }
         Returns: number
       }
       expire_os_promo_trials: { Args: never; Returns: number }
+      frameio_delivery_access_unlocked: {
+        Args: { _workspace_id: string }
+        Returns: boolean
+      }
       get_access_audit_users: {
         Args: never
         Returns: {
@@ -5523,6 +5596,22 @@ export type Database = {
         Args: { _user_id: string; _workspace_id: string }
         Returns: boolean
       }
+      list_client_deliveries: {
+        Args: { _as_client?: boolean; _workspace_id: string }
+        Returns: {
+          delivered_at: string
+          description: string
+          has_link: boolean
+          id: string
+          is_pinned: boolean
+          kind: Database["public"]["Enums"]["delivery_kind"]
+          link_host: string
+          locked: boolean
+          title: string
+          updated_at: string
+          workspace_id: string
+        }[]
+      }
       log_activity: {
         Args: {
           _action: string
@@ -5541,6 +5630,13 @@ export type Database = {
       notify_delivery_revisions_updated: {
         Args: { _delivery_id: string }
         Returns: number
+      }
+      open_client_delivery: {
+        Args: { _as_client?: boolean; _delivery_id: string }
+        Returns: {
+          status: string
+          url: string
+        }[]
       }
       outlook_complete_connection: {
         Args: {

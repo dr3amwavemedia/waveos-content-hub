@@ -1,20 +1,20 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { ExternalLink, File, Image as ImageIcon, Video } from "lucide-react";
+import { ExternalLink, File, Film, Image as ImageIcon, Video } from "lucide-react";
 import { DeliveryCard } from "@/components/app/layer1-overview";
 import { DeliveryGallery } from "@/components/deliveries/delivery-gallery";
 import { useWorkspace } from "@/components/app/workspace-context";
-import { supabase } from "@/integrations/supabase/client";
+import { useClientDeliveries } from "@/hooks/use-client-deliveries";
+import { useImpersonateClient } from "@/hooks/use-impersonation";
+import { LockedDeliveryCard } from "@/components/deliveries/locked-delivery-card";
+import { ShareDeliveryButton } from "@/components/deliveries/share-delivery-button";
 import {
   getFrameioWorkspaceStatus,
   listFrameioWorkspaceMedia,
   type FrameioProviderFile,
 } from "@/hooks/use-frameio";
 import { isValidHttpsUrl } from "@/lib/url-validation";
-import type { Database } from "@/integrations/supabase/types";
-
-type Delivery = Database["public"]["Tables"]["client_deliveries"]["Row"];
 export const Route = createFileRoute("/_authenticated/deliveries")({
   component: YourContentRoute,
   head: () => ({ meta: [{ title: "Your Content — WaveOS" }] }),
@@ -22,31 +22,23 @@ export const Route = createFileRoute("/_authenticated/deliveries")({
 function YourContentRoute() {
   const { activeWorkspace } = useWorkspace();
   const workspaceId = activeWorkspace?.id;
-  const deliveriesQ = useQuery({
-    queryKey: ["your-content", workspaceId],
-    enabled: !!workspaceId,
-    staleTime: 0,
-    refetchOnMount: "always",
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("client_deliveries")
-        .select("*")
-        .eq("workspace_id", workspaceId!)
-        .order("delivered_at", { ascending: false });
-      if (error) throw error;
-      return (data ?? []) as Delivery[];
-    },
-  });
+  const deliveriesQ = useClientDeliveries(workspaceId);
+  const { on: viewingAsClient } = useImpersonateClient();
   const frameioQ = useQuery({
-    queryKey: ["your-content", "frameio", workspaceId],
+    queryKey: ["your-content", "frameio", workspaceId, viewingAsClient],
     enabled: !!workspaceId,
     staleTime: 60_000,
+    refetchOnWindowFocus: "always",
+    refetchInterval: (query) => (query.state.data?.locked ? 20_000 : false),
     queryFn: async () => {
       const status = await getFrameioWorkspaceStatus(workspaceId!);
-      return status.connected ? listFrameioWorkspaceMedia(workspaceId!, "") : null;
+      if (status.locked) return { locked: true as const, files: [], label: status.label ?? null };
+      if (!status.connected) return null;
+      return { locked: false as const, ...(await listFrameioWorkspaceMedia(workspaceId!, "")) };
     },
     retry: false,
   });
+  const frameioLocked = frameioQ.data?.locked === true;
   if (!workspaceId)
     return (
       <p className="py-8 text-sm text-muted-foreground">
@@ -63,6 +55,7 @@ function YourContentRoute() {
         key={workspaceId}
         workspaceId={workspaceId}
         name={activeWorkspace?.name ?? "Your collection"}
+        hideFrameio={viewingAsClient && frameioLocked}
       />
       <section id="delivery-links" className="scroll-mt-24 space-y-3">
         <h2 className="text-lg font-semibold">Project links and deliverables</h2>
@@ -106,6 +99,17 @@ function YourContentRoute() {
             Try again
           </button>
         </div>
+      ) : frameioLocked ? (
+        <section className="space-y-3">
+          <h2 className="text-lg font-semibold">Frame.io delivery</h2>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <LockedDeliveryCard
+              title={frameioQ.data?.label ?? "Your Frame.io delivery"}
+              meta="Frame.io media"
+              icon={<Film className="h-5 w-5" />}
+            />
+          </div>
+        </section>
       ) : (
         !!frameioQ.data?.files.length && (
           <section className="space-y-3">
@@ -118,6 +122,12 @@ function YourContentRoute() {
                 {frameioQ.data.files.length} {frameioQ.data.files.length === 1 ? "file" : "files"}
               </p>
             </div>
+            <ShareDeliveryButton
+              deliveryId={null}
+              title={frameioQ.data.label ?? "Frame.io delivery"}
+              locked={false}
+              canOpen
+            />
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
               {frameioQ.data.files.map((file) => (
                 <FrameioCard key={file.id} file={file} />
