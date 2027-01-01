@@ -389,6 +389,7 @@ export async function publishContentItemWithZernio(
             request_snapshot: {
               ...requestBody,
               waveosFingerprint: fingerprints[index],
+              waveosMediaAssetIds: assets.map((asset) => asset.id),
               waveosTarget: targetSummary,
             } as unknown as NonNullable<Json>,
             attempted_at: new Date().toISOString(),
