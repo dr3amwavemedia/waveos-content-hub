@@ -1,5 +1,7 @@
 import { RequireFeature } from "@/components/app/require-feature";
 import { Button } from "@/components/ui/button";
+import { FrameioLibrary, FrameioPostedBadge } from "@/components/media/frameio-library";
+import { frameioMediaKind } from "@/lib/frameio-library";
 import { DriveAuthorizedBrowser } from "@/components/media/drive-authorized-browser";
 import {
   studioPostKey,
@@ -2435,7 +2437,9 @@ export function MediaPicker({
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search by name or tag"
+                placeholder={
+                  source === "frameio" ? "Search by file or folder name" : "Search by name or tag"
+                }
                 className="w-full rounded-lg border border-border bg-elevated px-3 py-2 text-sm outline-none focus:border-primary/60"
               />
             )}
@@ -2443,6 +2447,7 @@ export function MediaPicker({
           <div className="p-4 sm:max-h-[60vh] sm:overflow-y-auto">
             {source === "frameio" ? (
               <FrameioProviderPicker
+                key={workspaceId}
                 workspaceId={workspaceId}
                 query={search}
                 selected={selected}
@@ -2566,7 +2571,7 @@ function FrameioProviderPicker({
 
   useEffect(() => {
     let active = true;
-    const timeout = window.setTimeout(async () => {
+    async function loadFiles() {
       setLoading(true);
       setError(null);
       try {
@@ -2575,7 +2580,7 @@ function FrameioProviderPicker({
         setReady(status.connected);
         setLabel(status.label ?? "Frame.io media");
         if (!status.connected) return setFiles([]);
-        const result = await listFrameioWorkspaceMedia(workspaceId, query);
+        const result = await listFrameioWorkspaceMedia(workspaceId, "");
         if (active) {
           setFiles(result.files);
           setLabel(result.label);
@@ -2586,12 +2591,12 @@ function FrameioProviderPicker({
       } finally {
         if (active) setLoading(false);
       }
-    }, 300);
+    }
+    void loadFiles();
     return () => {
       active = false;
-      window.clearTimeout(timeout);
     };
-  }, [workspaceId, query]);
+  }, [workspaceId]);
 
   async function addChosen() {
     setImporting(true);
@@ -2615,13 +2620,13 @@ function FrameioProviderPicker({
         <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading Frame.io…
       </div>
     );
+  if (error) return <div className="py-16 text-center text-sm text-destructive">{error}</div>;
   if (!ready)
     return (
       <div className="py-16 text-center text-sm text-muted-foreground">
         Your Dream Wave team has not assigned a ready Frame.io gallery yet.
       </div>
     );
-  if (error) return <div className="py-16 text-center text-sm text-destructive">{error}</div>;
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-elevated/60 px-3 py-2">
@@ -2633,86 +2638,90 @@ function FrameioProviderPicker({
             Assigned Frame.io gallery · client-isolated
           </div>
         </div>
-        <span className="text-[11px] text-muted-foreground">JPG · PNG · MP4 · MOV only</span>
       </div>
-      {files.length ? (
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {files.map((file) => {
-            const isChosen = chosen.includes(file.id);
-            return (
-              <button
-                key={file.id}
-                type="button"
-                onClick={() =>
-                  setChosen((current) =>
-                    isChosen ? current.filter((id) => id !== file.id) : [...current, file.id],
-                  )
-                }
-                className={cn(
-                  "group relative flex min-w-0 gap-3 overflow-hidden rounded-xl border bg-elevated p-3 text-left",
-                  isChosen
-                    ? "border-primary ring-2 ring-primary/40"
-                    : "border-border hover:border-primary/40",
-                )}
-              >
-                {file.thumbnailUrl && !brokenThumbs.includes(file.id) ? (
-                  <img
-                    src={file.thumbnailUrl}
-                    alt={file.name}
-                    className="h-16 w-16 shrink-0 rounded-lg object-cover"
-                    loading="lazy"
-                    onError={() => setBrokenThumbs((current) => [...current, file.id])}
-                  />
-                ) : (
-                  <span
-                    className={cn(
-                      "flex h-16 w-16 shrink-0 items-center justify-center rounded-lg",
-                      file.mediaType.startsWith("video/")
-                        ? "bg-violet-400/10 text-violet-300"
-                        : "bg-emerald-400/10 text-emerald-300",
-                    )}
-                  >
-                    {file.mediaType.startsWith("video/") ? (
-                      <FileVideo className="h-6 w-6" />
-                    ) : (
-                      <FileImage className="h-6 w-6" />
-                    )}
-                  </span>
-                )}
-                <span className="min-w-0 flex-1">
-                  <span
-                    title={file.name}
-                    className="block truncate text-sm font-semibold text-foreground"
-                  >
-                    {file.name}
-                  </span>
-                  <span className="mt-1 block text-[11px] text-muted-foreground">
-                    {file.mediaType.startsWith("video/") ? "Video" : "Image"}
-                  </span>
-                  <span className="mt-2 block text-[11px] text-muted-foreground">
-                    {[
-                      file.width && file.height ? `${file.width}×${file.height}` : null,
-                      file.durationSeconds ? formatDuration(file.durationSeconds) : null,
-                      file.sizeBytes ? formatFileSize(file.sizeBytes) : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ") || "Details unavailable"}
-                  </span>
+      <FrameioLibrary
+        files={files}
+        query={query}
+        gridClassName="grid gap-3 sm:grid-cols-2 xl:grid-cols-3"
+        renderFile={(file) => {
+          const isChosen = chosen.includes(file.id);
+          const kind = frameioMediaKind(file.mediaType, file.name);
+          const KindIcon = kind === "video" ? FileVideo : kind === "photo" ? FileImage : FileText;
+          return (
+            <button
+              key={file.id}
+              type="button"
+              aria-pressed={isChosen}
+              onClick={() =>
+                setChosen((current) =>
+                  isChosen ? current.filter((id) => id !== file.id) : [...current, file.id],
+                )
+              }
+              className={cn(
+                "group relative flex min-w-0 gap-3 overflow-hidden rounded-xl border bg-elevated p-3 text-left",
+                isChosen
+                  ? "border-primary ring-2 ring-primary/40"
+                  : "border-border hover:border-primary/40",
+              )}
+            >
+              {file.thumbnailUrl && !brokenThumbs.includes(file.id) ? (
+                <img
+                  src={file.thumbnailUrl}
+                  alt={file.name}
+                  className="h-16 w-16 shrink-0 rounded-lg object-cover"
+                  loading="lazy"
+                  onError={() => setBrokenThumbs((current) => [...current, file.id])}
+                />
+              ) : (
+                <span
+                  className={cn(
+                    "flex h-16 w-16 shrink-0 items-center justify-center rounded-lg",
+                    kind === "video"
+                      ? "bg-violet-400/10 text-violet-300"
+                      : "bg-emerald-400/10 text-emerald-300",
+                  )}
+                >
+                  <KindIcon className="h-6 w-6" />
                 </span>
-                {isChosen && (
-                  <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-primary text-primary-foreground">
-                    <Check className="h-3 w-3" />
+              )}
+              <span className="min-w-0 flex-1">
+                <span
+                  title={file.name}
+                  className="block truncate text-sm font-semibold text-foreground"
+                >
+                  {file.name}
+                </span>
+                <span className="mt-1 block text-[11px] text-muted-foreground">
+                  {kind === "video" ? "Video" : kind === "photo" ? "Photo" : "File"}
+                </span>
+                {file.folderPath.length > 0 && (
+                  <span
+                    className="block truncate text-[11px] text-muted-foreground"
+                    title={file.folderPath.join(" / ")}
+                  >
+                    {file.folderPath.join(" / ")}
                   </span>
                 )}
-              </button>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="py-16 text-center text-sm text-muted-foreground">
-          No matching photos or videos in this Frame.io Share.
-        </div>
-      )}
+                {file.posted && <FrameioPostedBadge />}
+                <span className="mt-2 block text-[11px] text-muted-foreground">
+                  {[
+                    file.width && file.height ? `${file.width}×${file.height}` : null,
+                    file.durationSeconds ? formatDuration(file.durationSeconds) : null,
+                    file.sizeBytes ? formatFileSize(file.sizeBytes) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ") || "Details unavailable"}
+                </span>
+              </span>
+              {isChosen && (
+                <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-primary text-primary-foreground">
+                  <Check className="h-3 w-3" />
+                </span>
+              )}
+            </button>
+          );
+        }}
+      />
       {chosen.length > 0 && (
         <div className="sticky bottom-0 flex justify-end border-t border-border bg-surface/95 pt-3 backdrop-blur">
           <button

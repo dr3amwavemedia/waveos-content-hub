@@ -3,6 +3,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { ExternalLink, File, Image as ImageIcon, Video } from "lucide-react";
 import { DeliveryCard } from "@/components/app/layer1-overview";
+import { FrameioLibrary, FrameioPostedBadge } from "@/components/media/frameio-library";
+import { frameioMediaKind } from "@/lib/frameio-library";
 import { DeliveryGallery } from "@/components/deliveries/delivery-gallery";
 import { useWorkspace } from "@/components/app/workspace-context";
 import { supabase } from "@/integrations/supabase/client";
@@ -107,22 +109,22 @@ function YourContentRoute() {
           </button>
         </div>
       ) : (
-        !!frameioQ.data?.files.length && (
+        frameioQ.data && (
           <section className="space-y-3">
-            <div className="flex flex-wrap items-end justify-between gap-2">
-              <div>
-                <p className="text-xs font-medium uppercase tracking-[0.18em] text-primary">Complete Frame.io delivery</p>
-                <h2 className="mt-1 text-lg font-semibold">{frameioQ.data.label ?? "Connected media"}</h2>
-              </div>
-              <p className="text-sm text-muted-foreground">
-                {frameioQ.data.files.length} {frameioQ.data.files.length === 1 ? "file" : "files"}
+            <div>
+              <p className="text-xs font-medium uppercase tracking-[0.18em] text-primary">
+                Complete Frame.io delivery
               </p>
+              <h2 className="mt-1 text-lg font-semibold">
+                {frameioQ.data.label ?? "Connected media"}
+              </h2>
             </div>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-              {frameioQ.data.files.map((file) => (
-                <FrameioCard key={file.id} file={file} />
-              ))}
-            </div>
+            <FrameioLibrary
+              key={workspaceId}
+              files={frameioQ.data.files}
+              gridClassName="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4"
+              renderFile={(file) => <FrameioCard key={file.id} file={file} />}
+            />
           </section>
         )
       )}
@@ -131,9 +133,9 @@ function YourContentRoute() {
 }
 
 function FrameioCard({ file }: { file: FrameioProviderFile }) {
-  const isImage = file.mediaType.startsWith("image/");
-  const isVideo = file.mediaType.startsWith("video/");
-  const KindIcon = isVideo ? Video : isImage ? ImageIcon : File;
+  const kind = frameioMediaKind(file.mediaType, file.name);
+  const KindIcon = kind === "video" ? Video : kind === "photo" ? ImageIcon : File;
+  const kindLabel = kind === "video" ? "Video" : kind === "photo" ? "Photo" : "File";
   // Frame.io thumbnail links are signed and can expire; fall back to the icon.
   const [thumbFailed, setThumbFailed] = useState(false);
   return (
@@ -153,7 +155,7 @@ function FrameioCard({ file }: { file: FrameioProviderFile }) {
           </div>
         )}
         <span className="absolute left-2 top-2 rounded-full bg-background/80 px-2 py-1 text-[10px] font-semibold text-foreground backdrop-blur">
-          Frame.io
+          {kindLabel}
         </span>
       </div>
       <div className="space-y-2 p-3">
@@ -163,6 +165,7 @@ function FrameioCard({ file }: { file: FrameioProviderFile }) {
             {file.name}
           </p>
         </div>
+        {file.posted && <FrameioPostedBadge />}
         {!!file.folderPath.length && (
           <p className="truncate text-[11px] text-muted-foreground" title={file.folderPath.join(" / ")}>
             {file.folderPath.join(" / ")}

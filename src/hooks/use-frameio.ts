@@ -39,6 +39,7 @@ export type FrameioProviderFile = {
   height: number | null;
   durationSeconds: number | null;
   folderPath: string[];
+  posted?: boolean;
 };
 
 export const getFrameioWorkspaceStatus = (workspaceId: string) =>

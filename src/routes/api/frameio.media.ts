@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { matchesFrameioSearch } from "@/lib/frameio-library";
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -155,11 +156,26 @@ export const Route = createFileRoute("/api/frameio/media")({
         }
 
         const query = typeof body.query === "string" ? body.query.trim().toLowerCase() : "";
-        const files = query
-          ? allFiles.filter((file) => file.name.toLowerCase().includes(query))
-          : allFiles;
+        const files = allFiles.filter((file) => matchesFrameioSearch(file, query));
 
-        if (body.action === "list") return json({ files, label: source.label });
+        if (body.action === "list") {
+          const { listPostedFrameioFileIds } = await import("@/lib/frameio-posted.server");
+          try {
+            const posted = await listPostedFrameioFileIds(
+              auth.db,
+              workspaceId,
+              source.frameio_account_id,
+              source.frameio_share_id,
+              new Set(files.map((file) => file.id)),
+            );
+            return json({
+              files: files.map((file) => ({ ...file, posted: posted.has(file.id) })),
+              label: source.label,
+            });
+          } catch {
+            return json({ files, label: source.label });
+          }
+        }
         if (body.action !== "import") return json({ error: "invalid_action" }, 400);
         const ids = Array.isArray(body.fileIds)
           ? body.fileIds.filter((id): id is string => typeof id === "string")
