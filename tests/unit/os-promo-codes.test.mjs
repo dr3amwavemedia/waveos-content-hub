@@ -1,8 +1,28 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { editedDateTimeToIso, isoToDateTimeLocal } from "../../src/lib/date-time.ts";
 
 const read = (path) => readFile(new URL(`../../${path}`, import.meta.url), "utf8");
+
+test("promo date edits use local time and omit unchanged dates", async () => {
+  const saved = "2026-12-03T18:30:45.123Z";
+  for (const [zone, displayed, edited] of [
+    ["America/New_York", "2026-12-03T13:30", "2026-12-03T14:30"],
+    ["Asia/Kolkata", "2026-12-04T00:00", "2026-12-04T01:00"],
+  ]) {
+    assert.equal(isoToDateTimeLocal(saved, zone), displayed);
+    assert.equal(editedDateTimeToIso(displayed, displayed, zone), undefined);
+    assert.equal(editedDateTimeToIso(edited, displayed, zone), "2026-12-03T19:30:00.000Z");
+    assert.equal(editedDateTimeToIso("", displayed, zone), null);
+    assert.equal(editedDateTimeToIso("", "", zone), undefined);
+  }
+  assert.throws(() => editedDateTimeToIso("2026-03-08T02:30", "", "America/New_York"));
+
+  const accounts = await read("src/lib/os-accounts.functions.ts");
+  assert.match(accounts, /data\.startsAt === undefined \? \{\} : \{ starts_at:/);
+  assert.match(accounts, /data\.expiresAt === undefined \? \{\} : \{ expires_at:/);
+});
 
 test("OS Data has organized and color-coded promo management", async () => {
   const clients = await read("src/routes/_authenticated/clients.tsx");

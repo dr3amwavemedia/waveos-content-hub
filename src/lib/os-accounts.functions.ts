@@ -206,8 +206,8 @@ export const updateOsPromoCode = createServerFn({ method: "POST" })
       name: string;
       bonusTrialDays: number;
       maxRedemptions: number;
-      startsAt: string;
-      expiresAt: string | null;
+      startsAt?: string;
+      expiresAt?: string | null;
     }) => data,
   )
   .handler(async ({ data, context }) => {
@@ -247,8 +247,9 @@ export const updateOsPromoCode = createServerFn({ method: "POST" })
       throw new Error(
         "Redemption limit must be at least the number already used and at most 100,000.",
       );
-    const startsAt = new Date(data.startsAt);
-    const expiresAt = data.expiresAt ? new Date(data.expiresAt) : null;
+    const startsAt = new Date(data.startsAt ?? current.starts_at);
+    const expiration = data.expiresAt === undefined ? current.expires_at : data.expiresAt;
+    const expiresAt = expiration === null ? null : new Date(expiration);
     if (Number.isNaN(startsAt.getTime()) || (expiresAt && Number.isNaN(expiresAt.getTime())))
       throw new Error("Enter valid promo dates.");
     if (expiresAt && expiresAt <= startsAt)
@@ -257,18 +258,20 @@ export const updateOsPromoCode = createServerFn({ method: "POST" })
       name,
       bonus_trial_days: data.bonusTrialDays,
       max_redemptions: data.maxRedemptions,
-      starts_at: startsAt.toISOString(),
-      expires_at: expiresAt?.toISOString() ?? null,
+      ...(data.startsAt === undefined ? {} : { starts_at: startsAt.toISOString() }),
+      ...(data.expiresAt === undefined ? {} : { expires_at: expiresAt?.toISOString() ?? null }),
     };
     const { data: updated, error } = await admin
       .from("os_promo_codes" as never)
       .update(changes as never)
       .eq("id", data.promoId)
       .eq("redemption_count", current.redemption_count)
+      .eq("starts_at", current.starts_at)
+      .filter("expires_at", current.expires_at === null ? "is" : "eq", current.expires_at)
       .select("id")
       .maybeSingle();
     if (error) throw error;
-    if (!updated) throw new Error("Promo usage changed while editing. Refresh and try again.");
+    if (!updated) throw new Error("The promo changed while editing. Refresh and try again.");
     await admin.from("activity_logs").insert({
       actor_user_id: context.userId,
       action: "os_promo_code_edited",
@@ -283,7 +286,7 @@ export const updateOsPromoCode = createServerFn({ method: "POST" })
           starts_at: current.starts_at,
           expires_at: current.expires_at,
         },
-        after: changes,
+        after: { starts_at: current.starts_at, expires_at: current.expires_at, ...changes },
       },
     });
     return { updated: true };

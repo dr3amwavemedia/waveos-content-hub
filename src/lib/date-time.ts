@@ -75,6 +75,17 @@ export function zonedDateTimeToIso(value: string, timeZone: string) {
   return new Date(candidate).toISOString();
 }
 
+/** Omit unchanged fields and distinguish clearing an optional date from leaving it alone. */
+export function editedDateTimeToIso(value: string, originalValue: string, timeZone: string) {
+  if (value === originalValue) return undefined;
+  if (!value) return null;
+  const iso = zonedDateTimeToIso(value, timeZone);
+  if (isoToDateTimeLocal(iso, timeZone) !== value) {
+    throw new Error("Choose a date and time that exists in your time zone.");
+  }
+  return iso;
+}
+
 /** Add one calendar month while preserving local wall-clock time and clamping month-end dates. */
 export function nextMonthlyChargeAt(iso: string, timeZone: string) {
   const local = isoToDateTimeLocal(iso, timeZone);

@@ -36,8 +36,36 @@ export const Route = createFileRoute("/_authenticated/home")({
 
 function HomeRoute() {
   const { access, isStaff, isLoading } = usePermissions();
-  const { activeWorkspace, workspaces, isLoading: wsLoading } = useWorkspace();
-  const { data: user } = useCurrentUser();
+  const {
+    activeWorkspace,
+    workspaces,
+    isLoading: wsLoading,
+    error: workspaceError,
+    retry,
+  } = useWorkspace();
+  const { data: user, isError: userError, refetch: retryUser } = useCurrentUser();
+
+  if (userError || workspaceError) {
+    return (
+      <div className="mx-auto max-w-lg py-16 text-center">
+        <p role="alert">We couldn’t load your workspace access.</p>
+        <button
+          type="button"
+          className="mt-3 min-h-11 rounded-xl bg-secondary px-4"
+          onClick={() => (userError ? void retryUser() : retry())}
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
+  if (!user || wsLoading) {
+    return (
+      <p role="status" className="p-6 text-muted-foreground">
+        Loading your workspace…
+      </p>
+    );
+  }
 
   if (!isStaff && !wsLoading && !isLoading && workspaces.length === 0) {
     return (

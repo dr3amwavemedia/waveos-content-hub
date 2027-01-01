@@ -338,6 +338,7 @@ function MyAgentPage() {
   const [toolError, setToolError] = useState<string | null>(null);
   const [performance, setPerformance] = useState<AgentPerformanceSnapshot | null>(null);
   const [performanceAnchorMessageId, setPerformanceAnchorMessageId] = useState<string | null>(null);
+  const [performanceExpanded, setPerformanceExpanded] = useState(true);
   const [campaignReview, setCampaignReview] = useState<AgentCampaignReview | null>(null);
   const [performanceFocus, setPerformanceFocus] = useState<string | null>(null);
   const [campaignStep, setCampaignStep] = useState(0);
@@ -495,14 +496,14 @@ function MyAgentPage() {
     setActiveTool("campaign");
   }
 
-  function startPostBuilder(prompt?: string, mediaAssetIds = agentPickedMedia) {
+  function startPostBuilder(prompt?: string, mediaAssetIds = agentPickedMedia, idea = "") {
     if (prompt) addUserMessage(prompt);
     setDraft("");
     setToolError(null);
     setPostSaved(null);
     setPostStep(0);
     setPostDraft({
-      idea: "",
+      idea,
       platforms: ["instagram"],
       placement: "feed",
       caption: "",
@@ -521,7 +522,7 @@ function MyAgentPage() {
     setActiveTool("studio");
   }
 
-  async function generatePostCaption() {
+  async function generatePostCaption(placement = postDraft.placement) {
     if (!workspaceId || !postDraft.idea.trim() || toolBusy) return;
     setToolBusy(true);
     setToolError(null);
@@ -529,11 +530,13 @@ function MyAgentPage() {
       const result = await assist({
         data: {
           mode: "caption_suite",
-          input: postDraft.idea,
+          input: `Format: ${placement}\nPost brief: ${postDraft.idea}`,
           workspaceId,
           platforms: postDraft.platforms,
           mediaAssetIds: postDraft.mediaAssetIds,
-          conversation: messages.slice(-6).map((message) => ({ ...message, content: message.content.slice(0, 2000) })),
+          conversation: messages
+            .slice(-6)
+            .map((message) => ({ ...message, content: message.content.slice(0, 2000) })),
           context: JSON.stringify({
             workspace: activeWorkspace?.name ?? "WaveOS",
             surface: "My Agent Post Builder",
@@ -545,9 +548,7 @@ function MyAgentPage() {
         ...current,
         caption: result.primaryCaption ?? result.suggestion,
         variants: result.variants
-          .filter((variant) =>
-            postDraft.platforms.includes(variant.platform as AgentPostPlatform),
-          )
+          .filter((variant) => postDraft.platforms.includes(variant.platform as AgentPostPlatform))
           .map((variant) => ({
             platform: variant.platform as AgentPostPlatform,
             caption: variant.caption,
@@ -731,6 +732,7 @@ function MyAgentPage() {
     setToolError(null);
     setActiveTool("performance");
     setPerformanceFocus(null);
+    setPerformanceExpanded(true);
     setToolBusy(true);
     try {
       const result = await getPerformance({
@@ -844,7 +846,7 @@ function MyAgentPage() {
     const normalized = input.toLowerCase();
     let handled = false;
     let nextStep = campaignStep;
-    let nextDraft = { ...campaignDraft };
+    const nextDraft = { ...campaignDraft };
 
     const nameMatch = input.match(
       /(?:call|name)(?:\s+the campaign)?\s+(?:it\s+)?["“]?(.+?)["”]?$/i,
@@ -1002,6 +1004,7 @@ function MyAgentPage() {
                         ? "shares"
                         : metric,
       );
+      setPerformanceExpanded(true);
       const focusLabel = metricFocus[1].replace(/s$/, "");
       setMessages((current) =>
         [
@@ -1015,6 +1018,9 @@ function MyAgentPage() {
       );
       setDraft("");
       return;
+    }
+    if (activeTool === "performance" && performance) {
+      setPerformanceExpanded(false);
     }
     const requestedCampaignIntent = campaignIntent(input);
     if (requestedCampaignIntent === "review_existing") {
@@ -1046,7 +1052,7 @@ function MyAgentPage() {
         normalized,
       ) || /\b(?:let'?s|we should|can you)\s+(?:make|keep|have)\b/.test(normalized);
     if (explicitNewPostRequest && !isRevision) {
-      startPostBuilder(input);
+      startPostBuilder(input, agentPickedMedia, input.slice(0, 500));
       return;
     }
     if (
@@ -1174,8 +1180,17 @@ function MyAgentPage() {
   function PerformanceSnapshotPanel() {
     return (
       <section className="mr-auto w-full max-w-xl rounded-2xl border border-cyan-300/20 bg-cyan-300/[.05] p-4">
-        <div className="flex items-center gap-2 text-sm font-semibold text-cyan-100">
-          <BarChart3 className="h-4 w-4" /> Performance Snapshot
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-cyan-100">
+            <BarChart3 className="h-4 w-4" /> Performance Snapshot
+          </div>
+          <button
+            type="button"
+            className="text-[11px] font-semibold text-cyan-200/75 hover:text-cyan-100"
+            onClick={() => setPerformanceExpanded(false)}
+          >
+            Collapse
+          </button>
         </div>
         {toolBusy ? (
           <div className="mt-4 flex items-center gap-2 text-sm text-slate-400">
@@ -1323,6 +1338,7 @@ function MyAgentPage() {
               setActiveTool(null);
               setPerformance(null);
               setPerformanceAnchorMessageId(null);
+              setPerformanceExpanded(true);
               setCampaignReview(null);
               setToolError(null);
               setCampaignSaved(null);
@@ -1424,9 +1440,22 @@ function MyAgentPage() {
                     </span>
                   )}
                 </article>
-                {activeTool === "performance" && performanceAnchorMessageId === message.id && (
-                  <PerformanceSnapshotPanel />
-                )}
+                {activeTool === "performance" &&
+                  performanceAnchorMessageId === message.id &&
+                  (performanceExpanded ? (
+                    <PerformanceSnapshotPanel />
+                  ) : (
+                    <button
+                      type="button"
+                      className="mr-auto flex w-full max-w-xl items-center justify-between rounded-2xl border border-cyan-300/15 bg-cyan-300/[.04] px-4 py-3 text-left text-sm text-cyan-100 hover:bg-cyan-300/[.08]"
+                      onClick={() => setPerformanceExpanded(true)}
+                    >
+                      <span className="flex items-center gap-2 font-semibold">
+                        <BarChart3 className="h-4 w-4" /> Performance snapshot
+                      </span>
+                      <span className="text-xs text-cyan-200/70">Show</span>
+                    </button>
+                  ))}
               </div>
             ))}
             {activeTool === "campaign_review" && campaignReview?.campaign && (
@@ -1775,6 +1804,7 @@ function MyAgentPage() {
                         <Button
                           key={platform}
                           size="sm"
+                          aria-pressed={postDraft.platforms.includes(platform)}
                           variant={postDraft.platforms.includes(platform) ? "secondary" : "outline"}
                           className="capitalize"
                           onClick={() => {
@@ -1807,11 +1837,13 @@ function MyAgentPage() {
                       {(["feed", "story", "reel"] as const).map((placement) => (
                         <Button
                           key={placement}
+                          disabled={toolBusy}
+                          aria-pressed={postDraft.placement === placement}
                           variant={postDraft.placement === placement ? "secondary" : "outline"}
                           className="capitalize"
                           onClick={() => {
                             setPostDraft((current) => ({ ...current, placement }));
-                            void generatePostCaption();
+                            void generatePostCaption(placement);
                           }}
                         >
                           {placement}
@@ -1833,12 +1865,23 @@ function MyAgentPage() {
                       </p>
                       <textarea
                         value={postDraft.caption}
-                        onChange={(event) =>
-                          setPostDraft((current) => ({ ...current, caption: event.target.value }))
-                        }
+                        onChange={(event) => {
+                          const caption = event.currentTarget.value;
+                          setPostDraft((current) => ({
+                            ...current,
+                            caption,
+                            // Edited text takes precedence over every generated adaptation.
+                            variants: [],
+                          }));
+                        }}
                         rows={6}
                         className="mt-2 w-full resize-y bg-transparent text-sm leading-6 text-slate-200 outline-none"
                       />
+                      {postDraft.caption.trim() && postDraft.variants.length === 0 && (
+                        <p className="mt-2 text-xs text-slate-400">
+                          This caption will be used for all selected platforms.
+                        </p>
+                      )}
                       {postDraft.variants.length > 1 && (
                         <div className="mt-3 flex flex-wrap gap-1.5">
                           {postDraft.variants.map((variant) => (
@@ -1913,8 +1956,7 @@ function MyAgentPage() {
                     <Button
                       className="w-full"
                       disabled={
-                        toolBusy ||
-                        (postDraft.timing === "schedule" && !postDraft.scheduledAt)
+                        toolBusy || (postDraft.timing === "schedule" && !postDraft.scheduledAt)
                       }
                       onClick={() => void finishPostDraft()}
                     >

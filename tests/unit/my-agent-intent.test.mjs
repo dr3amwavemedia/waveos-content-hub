@@ -21,3 +21,15 @@ test("only explicit creation language starts the new campaign builder", () => {
   assert.equal(campaignIntent("How are my campaigns doing?"), null);
   assert.equal(campaignIntent("Make this caption shorter"), null);
 });
+
+test("campaign goals do not route a new campaign into saved-campaign review", () => {
+  for (const prompt of [
+    "Create a new campaign to improve brand awareness",
+    "Build a campaign to update customers about our sale",
+    "I'd like to draft a social media campaign to improve sales",
+  ]) {
+    assert.equal(campaignIntent(prompt), "create_new", prompt);
+  }
+  assert.equal(campaignIntent("Review the new campaign"), "review_existing");
+  assert.equal(campaignIntent("Don't create a new campaign"), null);
+});

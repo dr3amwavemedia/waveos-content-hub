@@ -2,35 +2,49 @@ import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Bell, Check, CheckCheck, Loader2, RotateCw } from "lucide-react";
 import { toast } from "sonner";
-import { useNotifications, useMarkNotificationRead } from "@/hooks/use-content";
-import { supabase } from "@/integrations/supabase/client";
+import {
+  markNotificationsRead,
+  notificationQueryKey,
+  useNotifications,
+  type NotificationScope,
+} from "@/hooks/use-content";
+import { useActualCurrentUser } from "@/hooks/use-waveos";
+import { useImpersonateClient } from "@/hooks/use-impersonation";
+import { useWorkspace } from "@/components/app/workspace-context";
 import { cn } from "@/lib/utils";
 
 export function NotificationsBell() {
+  const { activeWorkspace } = useWorkspace();
+  const user = useActualCurrentUser();
+  const preview = useImpersonateClient();
+  if (!activeWorkspace || !user.data || preview.on || user.data.actingAsStaff) return null;
+  const scope = {
+    userId: user.data.actualUserId,
+    workspaceId: activeWorkspace.id,
+    includePersonal: user.data.isStaff && activeWorkspace.role === "staff",
+  };
+  return <ScopedNotificationsBell key={scope.userId + ":" + scope.workspaceId} scope={scope} />;
+}
+
+function ScopedNotificationsBell({ scope }: { scope: NotificationScope }) {
   const [open, setOpen] = useState(false);
-  const q = useNotifications();
-  const mark = useMarkNotificationRead();
+  const q = useNotifications(scope);
+  const queryKey = notificationQueryKey(scope);
   const queryClient = useQueryClient();
   const items = q.data ?? [];
   const unread = items.filter((n) => !n.read_at).length;
+  const mark = useMutation({
+    mutationFn: (id: string) => markNotificationsRead(scope, id),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey }),
+    onError: () => toast.error("Notification could not be marked as read."),
+  });
   const clearAll = useMutation({
-    mutationFn: async () => {
-      const { data: auth, error: authError } = await supabase.auth.getUser();
-      if (authError || !auth.user) throw authError ?? new Error("Please sign in again.");
-      const readAt = new Date().toISOString();
-      const { error } = await supabase
-        .from("notifications")
-        .update({ read_at: readAt })
-        .eq("user_id", auth.user.id)
-        .is("read_at", null);
-      if (error) throw error;
-      return readAt;
-    },
+    mutationFn: () => markNotificationsRead(scope),
     onMutate: async () => {
-      await queryClient.cancelQueries({ queryKey: ["notifications"] });
-      const previous = queryClient.getQueryData<typeof items>(["notifications"]);
+      await queryClient.cancelQueries({ queryKey });
+      const previous = queryClient.getQueryData<typeof items>(queryKey);
       const readAt = new Date().toISOString();
-      queryClient.setQueryData<typeof items>(["notifications"], (current) =>
+      queryClient.setQueryData<typeof items>(queryKey, (current) =>
         (current ?? []).map((notification) =>
           notification.read_at ? notification : { ...notification, read_at: readAt },
         ),
@@ -38,11 +52,11 @@ export function NotificationsBell() {
       return { previous };
     },
     onError: (error, _variables, context) => {
-      if (context?.previous) queryClient.setQueryData(["notifications"], context.previous);
+      if (context?.previous) queryClient.setQueryData(queryKey, context.previous);
       toast.error(error instanceof Error ? error.message : "Notifications could not be cleared.");
     },
     onSuccess: () => toast.success("Notifications marked as read."),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["notifications"] }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey }),
   });
 
   useEffect(() => {

@@ -215,12 +215,12 @@ function BrandVoicePage() {
             <StepTitle n={2} title="Audience & goals" />
             <Field label="Target audience">
               <textarea className={textarea} rows={3} value={draft.target_audience}
-                placeholder="Who are you speaking to? Demographics, interests, pain points."
+                placeholder="Who usually hires you? What are they trying to do, and what do they ask before they buy?"
                 onChange={(e) => setDraft({ ...draft, target_audience: e.target.value })} />
             </Field>
-            <Field label="Brand summary — 1 to 3 sentences">
+            <Field label="Brand story and current goal">
               <textarea className={textarea} rows={3} value={draft.brand_summary}
-                placeholder="What you do, who you help, what makes you different."
+                placeholder="What makes your work different? Which service or outcome should your next month of content focus on?"
                 onChange={(e) => setDraft({ ...draft, brand_summary: e.target.value })} />
             </Field>
           </>
@@ -254,8 +254,8 @@ function BrandVoicePage() {
               </div>
             </Field>
             <TwoCol>
-              <Field label="Preferred phrases">
-                <textarea className={textarea} rows={3} value={draft.preferred_phrases}
+              <Field label="Favorite phrases or a caption that sounds like you">
+                <textarea className={textarea} rows={3} placeholder="Paste a caption you loved, or a few lines you would actually say." value={draft.preferred_phrases}
                   onChange={(e) => setDraft({ ...draft, preferred_phrases: e.target.value })} />
               </Field>
               <Field label="Words to avoid">

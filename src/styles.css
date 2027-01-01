@@ -490,6 +490,20 @@ select {
   }
 }
 
+/* Keep browser-native pickers usable on touch screens and with a keyboard. */
+@layer base {
+  select:not([multiple]):not([size]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  @media (pointer: coarse) {
+    select:not([multiple]):not([size]):not([aria-hidden="true"]) {
+      min-height: 2.75rem;
+    }
+  }
+}
+
 /* Vision Studio presentation experience */
 .vision-grid {
   background-image:
