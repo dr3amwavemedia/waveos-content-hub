@@ -102,8 +102,8 @@ async function frameioGet<T>(path: string) {
   return result;
 }
 
-function frameioPagePath(path: string, stickyQuery: Record<string, string>) {
-  const url = new URL(path, "https://api.frame.io");
+function frameioPagePath(path: string, stickyQuery: Record<string, string>, previousPath = "/") {
+  const url = new URL(path, `https://api.frame.io${previousPath}`);
   if (url.origin !== "https://api.frame.io" || !url.pathname.startsWith("/v4/")) {
     throw new Error("frameio_invalid_pagination_link");
   }
@@ -123,12 +123,12 @@ async function frameioPages<T>(
   const seen = new Set<string>();
   for (let page = 0; next; page += 1) {
     if (page >= 500) throw new Error("frameio_pagination_limit");
-    const requestPath = frameioPagePath(next, stickyQuery);
-    if (seen.has(requestPath)) throw new Error("frameio_pagination_loop");
-    seen.add(requestPath);
-    const result: FrameioPage<T> = await frameioGet<FrameioPage<T>>(requestPath);
+    if (seen.has(next)) throw new Error("frameio_pagination_loop");
+    seen.add(next);
+    const result: FrameioPage<T> = await frameioGet<FrameioPage<T>>(next);
     items.push(...(Array.isArray(result.data) ? result.data : []));
-    next = typeof result.links?.next === "string" ? result.links.next : null;
+    const link = result.links?.next;
+    next = typeof link === "string" && link ? frameioPagePath(link, stickyQuery, next) : null;
   }
   return items;
 }
@@ -186,12 +186,12 @@ const FRAMEIO_LIST_QUERY = {
   include: "media_links.thumbnail",
 };
 
-function frameioEntryFile(entry: Record<string, unknown>, folderPath: string[]): FrameioFile | null {
+function frameioEntryFile(
+  entry: Record<string, unknown>,
+  folderPath: string[],
+): FrameioFile | null {
   if (entry.type !== "file" || !entry.id) return null;
-  const links = (entry.media_links ?? {}) as Record<
-    string,
-    Record<string, unknown> | undefined
-  >;
+  const links = (entry.media_links ?? {}) as Record<string, Record<string, unknown> | undefined>;
   const metadata =
     entry.metadata && typeof entry.metadata === "object"
       ? (entry.metadata as Record<string, unknown>)
@@ -211,47 +211,31 @@ function frameioEntryFile(entry: Record<string, unknown>, folderPath: string[]):
 }
 
 export async function listFrameioShareFiles(accountId: string, shareId: string) {
-  const rootEntries = await frameioPages<Record<string, unknown>>(
+  // The share endpoint recursively lists shared descendants. Rebuild paths from
+  // those rows so separately shared files keep the assigned share as their scope.
+  const entries = await frameioPages<Record<string, unknown>>(
     `/v4/accounts/${encodeURIComponent(accountId)}/shares/${encodeURIComponent(shareId)}/assets`,
     { stickyQuery: FRAMEIO_LIST_QUERY },
   );
+  const containers = new Map(
+    entries
+      .filter((entry) => (entry.type === "folder" || entry.type === "version_stack") && entry.id)
+      .map((entry) => [entry.id, entry] as const),
+  );
   const files = new Map<string, FrameioFile>();
-  const containers: Array<{ type: "folder" | "version_stack"; id: string; path: string[] }> = [];
-  const visitedContainers = new Set<string>();
 
-  const collect = (entries: Record<string, unknown>[], folderPath: string[]) => {
-    for (const entry of entries) {
-      const file = frameioEntryFile(entry, folderPath);
-      if (file) {
-        if (!files.has(file.id)) files.set(file.id, file);
-        continue;
-      }
-      const type = entry.type;
-      if ((type === "folder" || type === "version_stack") && entry.id) {
-        containers.push({
-          type,
-          id: String(entry.id),
-          path: [...folderPath, String(entry.name ?? (type === "folder" ? "Folder" : "Versions"))],
-        });
-      }
+  for (const entry of entries) {
+    if (entry.type !== "file" || !entry.id || files.has(String(entry.id))) continue;
+    const folderPath: string[] = [];
+    const visited = new Set<unknown>();
+    let parent = containers.get(entry.parent_id);
+    while (parent && !visited.has(parent.id)) {
+      visited.add(parent.id);
+      folderPath.push(String(parent.name ?? (parent.type === "folder" ? "Folder" : "Versions")));
+      parent = containers.get(parent.parent_id);
     }
-  };
-
-  collect(rootEntries, []);
-  for (let index = 0; index < containers.length; index += 1) {
-    if (containers.length > 10_000 || files.size > 100_000) {
-      throw new Error("frameio_share_too_large");
-    }
-    const container = containers[index]!;
-    const key = `${container.type}:${container.id}`;
-    if (visitedContainers.has(key)) continue;
-    visitedContainers.add(key);
-    const segment = container.type === "folder" ? "folders" : "version_stacks";
-    const children = await frameioPages<Record<string, unknown>>(
-      `/v4/accounts/${encodeURIComponent(accountId)}/${segment}/${encodeURIComponent(container.id)}/children`,
-      { stickyQuery: FRAMEIO_LIST_QUERY },
-    );
-    collect(children, container.path);
+    const file = frameioEntryFile(entry, folderPath.reverse());
+    if (file) files.set(file.id, file);
   }
 
   return [...files.values()];
