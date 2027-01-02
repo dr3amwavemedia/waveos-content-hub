@@ -1180,6 +1180,30 @@ function CreatePost() {
             </div>
           )}
           <div className="order-2 space-y-3 border-b border-border pb-5 lg:rounded-2xl lg:border lg:bg-surface/60 lg:p-4 xl:p-5">
+            <div className="hidden items-center gap-3 lg:flex">
+              <span className="sr-only">Post to</span>
+              <div className="grid w-full max-w-[26rem] grid-cols-9 gap-1" role="group" aria-label="Post destinations">
+                {ALL_PLATFORMS.filter((platform) => SOCIAL_PLATFORM_GUIDANCE[platform].available).map((platform) => {
+                  const label = PLATFORM_LABEL[platform];
+                  const selected = platforms.includes(platform);
+                  return <Button
+                    key={platform}
+                    size="icon"
+                    variant={selected ? "secondary" : "outline"}
+                    type="button"
+                    title={label}
+                    aria-label={label}
+                    aria-pressed={selected}
+                    className={cn("relative h-9 w-full min-w-0", selected && "border border-primary/50 bg-primary/15 text-primary")}
+                    disabled={locked}
+                    onClick={() => togglePlatform(platform)}
+                  >
+                    <PostPlatformLogo platform={platform} />
+                    {selected && <span aria-hidden="true" className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-primary" />}
+                  </Button>;
+                })}
+              </div>
+            </div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Post title
             </label>
@@ -1235,30 +1259,6 @@ function CreatePost() {
               <Button variant="outline" disabled={locked} onClick={() => setShowLibrary(true)}>
                 <ImagePlus className="h-4 w-4" /> Add Media
               </Button>
-            </div>
-            <div className="hidden items-center gap-3 mb-3 lg:flex">
-              <span className="sr-only">Post to</span>
-              <div className="grid w-full max-w-[26rem] grid-cols-9 gap-1" role="group" aria-label="Post destinations">
-                {ALL_PLATFORMS.filter((platform) => SOCIAL_PLATFORM_GUIDANCE[platform].available).map((platform) => {
-                  const label = PLATFORM_LABEL[platform];
-                  const selected = platforms.includes(platform);
-                  return <Button
-                    key={platform}
-                    size="icon"
-                    variant={selected ? "secondary" : "outline"}
-                    type="button"
-                    title={label}
-                    aria-label={label}
-                    aria-pressed={selected}
-                    className={cn("relative h-9 w-full min-w-0", selected && "border border-primary/50 bg-primary/15 text-primary")}
-                    disabled={locked}
-                    onClick={() => togglePlatform(platform)}
-                  >
-                    <PostPlatformLogo platform={platform} />
-                    {selected && <span aria-hidden="true" className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-primary" />}
-                  </Button>;
-                })}
-              </div>
             </div>
             <MediaPreviewRow
               workspaceId={workspaceId}
