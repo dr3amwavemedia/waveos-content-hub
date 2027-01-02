@@ -1,3 +1,5 @@
+import { carouselDragSource, isCarouselDrag, startCarouselDrag } from "@/lib/carousel-drag";
+import { PostPlatformLogo } from "@/components/social/post-platform-logo";
 import { RequireFeature } from "@/components/app/require-feature";
 import { Button } from "@/components/ui/button";
 import { FrameioLibrary, FrameioPostedBadge } from "@/components/media/frameio-library";
@@ -1000,10 +1002,30 @@ function CreatePost() {
     });
   }
 
+  const togglePlatform = (p: SocialPlatform) => {
+                setPlatforms((current) => {
+                  const isEnabled = current.includes(p);
+
+                  const nextPlatforms = isEnabled
+                    ? current.filter((platform) => platform !== p)
+                    : [...current, p];
+
+                  if (activePlatform === p && isEnabled) {
+                    setActivePlatform(nextPlatforms[0] ?? p);
+                  }
+
+                  if (!isEnabled) {
+                    setActivePlatform(p);
+                  }
+
+                  return nextPlatforms;
+                });
+              };
+
   return (
     <div
       className={cn(
-        "space-y-4 lg:space-y-6 lg:pb-0",
+        "space-y-4 lg:mx-auto lg:max-w-[92rem] lg:space-y-4 lg:pb-0",
         // Room for the phone action bar, which also shows the destinations.
         "pb-24",
       )}
@@ -1144,7 +1166,7 @@ function CreatePost() {
           </p>
         </section>
       )}
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(16rem,.45fr)] xl:gap-5">
         <div className="flex min-w-0 flex-col gap-4 lg:gap-6">
           {locked && (
             <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 text-sm text-amber-100">
@@ -1157,7 +1179,7 @@ function CreatePost() {
                     : "This post is in review. Editing is paused until changes are requested."}
             </div>
           )}
-          <div className="order-2 space-y-3 border-b border-border pb-5">
+          <div className="order-2 space-y-3 border-b border-border pb-5 lg:rounded-2xl lg:border lg:bg-surface/60 lg:p-4 xl:p-5">
             <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Post title
             </label>
@@ -1202,7 +1224,7 @@ function CreatePost() {
             </div>
           </div>
 
-          <div className="order-1 min-w-0 border-b border-border pb-5">
+          <div className="order-1 min-w-0 border-b border-border pb-5 lg:rounded-2xl lg:border lg:bg-surface/60 lg:p-4 xl:p-5">
             <div className="mb-3 flex items-center justify-between">
               <div>
                 <div className="text-sm font-semibold text-foreground">Media</div>
@@ -1213,6 +1235,30 @@ function CreatePost() {
               <Button variant="outline" disabled={locked} onClick={() => setShowLibrary(true)}>
                 <ImagePlus className="h-4 w-4" /> Add Media
               </Button>
+            </div>
+            <div className="hidden items-center gap-3 mb-3 lg:flex">
+              <span className="sr-only">Post to</span>
+              <div className="grid w-full max-w-[26rem] grid-cols-9 gap-1" role="group" aria-label="Post destinations">
+                {ALL_PLATFORMS.filter((platform) => SOCIAL_PLATFORM_GUIDANCE[platform].available).map((platform) => {
+                  const label = PLATFORM_LABEL[platform];
+                  const selected = platforms.includes(platform);
+                  return <Button
+                    key={platform}
+                    size="icon"
+                    variant={selected ? "secondary" : "outline"}
+                    type="button"
+                    title={label}
+                    aria-label={label}
+                    aria-pressed={selected}
+                    className={cn("relative h-9 w-full min-w-0", selected && "border border-primary/50 bg-primary/15 text-primary")}
+                    disabled={locked}
+                    onClick={() => togglePlatform(platform)}
+                  >
+                    <PostPlatformLogo platform={platform} />
+                    {selected && <span aria-hidden="true" className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-primary" />}
+                  </Button>;
+                })}
+              </div>
             </div>
             <MediaPreviewRow
               workspaceId={workspaceId}
@@ -1271,7 +1317,7 @@ function CreatePost() {
             </details>
           </div>
 
-          <details className="order-3 border-b border-border pb-5" open={undefined}>
+          <details className="order-3 border-b border-border pb-5 lg:rounded-2xl lg:border lg:bg-surface/60 lg:px-4 lg:py-1 xl:px-5" open={undefined}>
             <summary className="cursor-pointer py-2 text-sm font-semibold">
               Platform settings{platforms.length ? ` · ${platforms.join(", ")}` : ""}
             </summary>
@@ -1287,25 +1333,7 @@ function CreatePost() {
               platforms={platforms}
               active={activePlatform}
               onActive={setActivePlatform}
-              onTogglePlatform={(p) => {
-                setPlatforms((current) => {
-                  const isEnabled = current.includes(p);
-
-                  const nextPlatforms = isEnabled
-                    ? current.filter((platform) => platform !== p)
-                    : [...current, p];
-
-                  if (activePlatform === p && isEnabled) {
-                    setActivePlatform(nextPlatforms[0] ?? p);
-                  }
-
-                  if (!isEnabled) {
-                    setActivePlatform(p);
-                  }
-
-                  return nextPlatforms;
-                });
-              }}
+              onTogglePlatform={togglePlatform}
               locked={locked}
             />
             {platforms.length > 0 ? (
@@ -1353,8 +1381,8 @@ function CreatePost() {
           </details>
         </div>
 
-        <aside className="space-y-6">
-          <div id="post-schedule" className="surface-card space-y-3 p-5">
+        <aside className="space-y-6 lg:sticky lg:top-4 lg:space-y-0 lg:divide-y lg:divide-border lg:rounded-2xl lg:border lg:border-border lg:bg-surface/60">
+          <div id="post-schedule" className="surface-card space-y-3 p-5 lg:rounded-none lg:border-0 lg:bg-transparent lg:p-4 lg:shadow-none">
             <div className="text-sm font-semibold text-foreground">Schedule</div>
             <label className="block text-xs uppercase tracking-wider text-muted-foreground">
               Publish at ({activeWorkspace.timezone})
@@ -1384,7 +1412,7 @@ function CreatePost() {
             )}
           </div>
 
-          <div className="surface-card hidden space-y-4 p-5 lg:block">
+          <div className="surface-card hidden space-y-3 p-5 lg:block lg:rounded-none lg:border-0 lg:bg-transparent lg:p-4 lg:shadow-none">
             <div>
               <div className="text-sm font-semibold text-foreground">Publish</div>
               <p className="mt-1 text-xs text-muted-foreground">
@@ -1438,7 +1466,7 @@ function CreatePost() {
             </div>
           </div>
 
-          <div className="surface-card space-y-3 p-5">
+          <div className="surface-card space-y-3 p-5 lg:rounded-none lg:border-0 lg:bg-transparent lg:p-4 lg:shadow-none">
             <div className="text-sm font-semibold text-foreground">Publishing checklist</div>
             <CheckRow line={caption.trim().length > 0} label="Caption written" />
             <CheckRow line={pickedMedia.length > 0} label="Media attached" />
@@ -1764,7 +1792,7 @@ function PlatformTabs({
 }) {
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2 lg:hidden">
         {ALL_PLATFORMS.map((p) => {
           const enabled = platforms.includes(p);
           const available = SOCIAL_PLATFORM_GUIDANCE[p].available;
@@ -2045,7 +2073,7 @@ function MediaPreviewRow({
 
   if (!picked.length) {
     return (
-      <div className="flex min-h-52 flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border bg-elevated/30 p-6 text-center text-sm text-muted-foreground">
+      <div className="flex min-h-52 flex-col items-center lg:min-h-60 justify-center gap-3 rounded-lg border border-dashed border-border bg-elevated/30 p-6 text-center text-sm text-muted-foreground">
         <ImagePlus className="size-8" />
         Add a photo or video
       </div>
@@ -2056,7 +2084,7 @@ function MediaPreviewRow({
     <div>
       <p className="mb-2 text-xs text-muted-foreground">
         {picked.length > 1
-          ? `One post · ${picked.length} slides. Hold and drag a photo to change the carousel order.`
+          ? `One post · ${picked.length} slides. Drag to reorder.`
           : "One post · 1 photo or video."}
       </p>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -2067,10 +2095,16 @@ function MediaPreviewRow({
               key={id}
               data-carousel-index={index}
               className="relative min-w-0"
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={(event) => {
+              onDragOver={(event) => {
+                if (locked || !isCarouselDrag(event.dataTransfer)) return;
                 event.preventDefault();
-                if (!locked && dragIndex.current !== null) onReorder(dragIndex.current, index);
+                event.dataTransfer.dropEffect = "move";
+              }}
+              onDrop={(event) => {
+                if (locked || !isCarouselDrag(event.dataTransfer)) return;
+                event.preventDefault();
+                const source = carouselDragSource(event.dataTransfer, picked);
+                if (source >= 0) onReorder(source, index);
                 dragIndex.current = null;
               }}
             >
@@ -2085,8 +2119,7 @@ function MediaPreviewRow({
                   aria-label={`Move carousel slide ${index + 1}. Drag or use arrow keys.`}
                   draggable
                   onDragStart={(event) => {
-                    dragIndex.current = index;
-                    event.dataTransfer.effectAllowed = "move";
+                    startCarouselDrag(event.dataTransfer, id);
                   }}
                   onDragEnd={() => {
                     dragIndex.current = null;
@@ -2094,6 +2127,7 @@ function MediaPreviewRow({
                   onTouchStart={() => {
                     dragIndex.current = index;
                   }}
+                  onTouchCancel={() => { dragIndex.current = null; }}
                   onTouchEnd={(event) => {
                     const touch = event.changedTouches[0];
                     const target =
